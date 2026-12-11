@@ -1,7 +1,8 @@
 // usage: RUSTFN_TOKEN=<session token> node tools/check-challenges.js [challenge-file.js...] [--only substr] [--no-run] [-v]
+//        node tools/check-challenges.js --playground [...]   grade through the public Rust Playground instead
 // With no files, checks every challenge file.
 // Validates challenge data, then runs each challenge's STARTER (must fail grading) and SOLUTION (must pass).
-const fs = require("fs"), vm = require("vm"), http = require("http"), path = require("path");
+const fs = require("fs"), vm = require("vm"), http = require("http"), https = require("https"), path = require("path");
 const ROOT = path.join(__dirname, "../assets/js/");
 const ALL = ["fix.js", "concurrency.js", "implement.js"];
 const TOKEN = process.env.RUSTFN_TOKEN;
@@ -10,9 +11,9 @@ const RUNNER = new URL(process.env.RUSTFN_RUNNER || "http://127.0.0.1:7171");
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : null; };
 const flag = (k) => { const i = args.indexOf(k); if (i >= 0) { args.splice(i, 1); return true; } return false; };
-const only = opt("--only"), noRun = flag("--no-run"), verbose = flag("-v");
+const only = opt("--only"), noRun = flag("--no-run"), verbose = flag("-v"), viaPlayground = flag("--playground");
 global.window = global;
-for (const f of ["labs/_core.js", "challenges/_grade.js", "labs/ownership.js", "labs/borrowing.js", "labs/traits.js", "labs/patterns.js", "labs/closures.js", "labs/smart.js", "labs/threads.js", "labs/async.js"])
+for (const f of ["labs/_core.js", "challenges/_grade.js", "playground.js", "labs/ownership.js", "labs/borrowing.js", "labs/traits.js", "labs/patterns.js", "labs/closures.js", "labs/smart.js", "labs/threads.js", "labs/async.js"])
   vm.runInThisContext(fs.readFileSync(ROOT + f, "utf8"), { filename: f });
 for (const f of args.length ? args : ALL) vm.runInThisContext(fs.readFileSync(path.isAbsolute(f) ? f : ROOT + "challenges/" + f, "utf8"), { filename: f });
 let problems = 0;
@@ -32,8 +33,14 @@ for (const c of sel) {
 }
 console.log(`data: ${sel.length} challenges checked, ${problems} problems`);
 if (noRun) process.exit(problems ? 1 : 0);
-if (!TOKEN) { console.error("set RUSTFN_TOKEN to the session token printed by rustfn-runner (or pass --no-run)"); process.exit(2); }
-const post = (code) => new Promise((res, rej) => {
+if (!TOKEN && !viaPlayground) { console.error("set RUSTFN_TOKEN to the session token printed by rustfn-runner (or pass --no-run)"); process.exit(2); }
+const postPlayground = (code) => new Promise((res, rej) => {
+  const q = RFPlayground.request(code), t0 = Date.now();
+  const req = https.request(RFPlayground.API + "/execute", { method: "POST", headers: { "content-type": "application/json" } },
+    (r) => { let d = ""; r.on("data", (x) => (d += x)); r.on("end", () => { try { res(RFPlayground.response(JSON.parse(d), code, { watchdog: q.watchdog, ms: Date.now() - t0 })); } catch (e) { rej(new Error(`${r.statusCode} ${d.slice(0, 200)}`)); } }); });
+  req.on("error", rej); req.end(JSON.stringify(q.body));
+});
+const post = viaPlayground ? postPlayground : (code) => new Promise((res, rej) => {
   const req = http.request({ host: RUNNER.hostname, port: RUNNER.port, path: "/run", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` } },
     (r) => { let d = ""; r.on("data", (x) => (d += x)); r.on("end", () => (r.statusCode === 200 ? res(JSON.parse(d)) : rej(new Error(`${r.statusCode} ${d}`)))); });
   req.on("error", rej); req.end(JSON.stringify({ code }));

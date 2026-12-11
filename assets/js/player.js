@@ -257,7 +257,7 @@
       if (!b) return;
       const st = RFRunner.status;
       b.classList.toggle("needs-setup", st !== "ready");
-      b.title = st === "ready" ? `Compile and run with ${RFRunner.info.rustc}` : st === "warming" ? "Runner is warming up (compiling dependencies)…" : st === "token" ? "Paste the runner's session token to run for real" : "Connect a runner to compile and run this code for real";
+      b.title = st === "ready" ? `Compile and run with ${RFRunner.info.rustc}${RFRunner.playground ? " on the Rust Playground" : ""}` : st === "warming" ? "Runner is warming up (compiling dependencies)…" : st === "token" ? "Paste the runner's session token to run for real" : "Choose where to compile and run this code for real";
     }
 
     async runReal() {

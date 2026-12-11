@@ -1,4 +1,4 @@
-/* Local runner client + real execution trace view. */
+/* Runner client (Rust Playground, local runner or remote runner) + real execution trace view. */
 (function () {
   const esc = (s) => rfEsc(s);
   const K = { ALLOC: 1, FREE: 2, SPAWN: 3, START: 4, END: 5, JOIN_WAIT: 6, JOIN_DONE: 7, SLEEP: 8, WAKE: 9, LOCK_WAIT: 10, LOCK_ACQ: 11, UNLOCK: 12, SEND: 13, RECV_WAIT: 14, RECV_DONE: 15, RECV_CLOSED: 16, SENDER_NEW: 17, SENDER_DROP: 18, MAIN_START: 19, MAIN_END: 20, PANIC: 21 };
@@ -8,7 +8,8 @@
   const LOCAL_URL = "http://127.0.0.1:7171";
   const DEFAULT_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1):4173$/;
   const Runner = {
-    mode: localStorage.getItem("rustfn:runner-mode") === "remote" ? "remote" : "local",
+    // playground: no install, no trace · local: rustfn-runner on this computer · remote: someone's hosted runner
+    mode: ["local", "remote"].includes(localStorage.getItem("rustfn:runner-mode")) ? localStorage.getItem("rustfn:runner-mode") : "playground",
     url: localStorage.getItem("rustfn:runner") || LOCAL_URL,
     // the token lives only in this tab: a new tab, or a restarted runner, needs it pasted again
     token: sessionStorage.getItem("rustfn:runner-token") || "",
@@ -17,6 +18,8 @@
     _timer: null,
     configure({ mode, url, token }) {
       this.mode = mode;
+      localStorage.setItem("rustfn:runner-mode", mode);
+      if (mode === "playground") return this.check();
       this.url = (url || LOCAL_URL).trim().replace(/\/+$/, "");
       this.token = (token || "").trim();
       localStorage.setItem("rustfn:runner-mode", mode);
@@ -28,7 +31,9 @@
     headers(extra = {}) {
       return this.token ? { ...extra, authorization: `Bearer ${this.token}` } : extra;
     },
+    get playground() { return this.mode === "playground"; },
     async check() {
+      if (this.playground) return this.checkPlayground();
       try {
         const ctl = new AbortController();
         const to = setTimeout(() => ctl.abort(), 2000);
@@ -47,7 +52,22 @@
       this._timer = setTimeout(() => this.check(), { ready: 30000, warming: 3000, token: 20000 }[this.status] || 15000);
       return this.status;
     },
+    async checkPlayground() {
+      try {
+        this.info = { rustc: await RFPlayground.version(), ready: true };
+        this.status = "ready";
+        this.lastError = null;
+      } catch (e) {
+        this.status = "offline";
+        this.lastError = String(e.message || e);
+      }
+      document.dispatchEvent(new CustomEvent("rustfn:runner"));
+      clearTimeout(this._timer);
+      if (this.status !== "ready") this._timer = setTimeout(() => this.check(), 30000);
+      return this.status;
+    },
     async run(code, timeout_ms) {
+      if (this.playground) return RFPlayground.run(code, timeout_ms);
       const r = await fetch(this.url + "/run", {
         method: "POST",
         headers: this.headers({ "content-type": "application/json" }),
@@ -71,9 +91,15 @@
     },
     badgeHTML() {
       const s = this.status;
+      const ver = esc((this.info?.rustc || "").replace(/\s*\(.*\)$/, ""));
+      if (this.playground) {
+        const label = { ready: "Rust Playground", offline: "Playground unreachable" }[s] || "Checking Playground…";
+        const sub = s === "ready" ? `${ver} · no install` : s === "offline" ? "Click for other ways to run" : "";
+        return `<button class="runner-badge rb-${s}" data-runner-setup title="Code runs on play.rust-lang.org. Click to change."><i></i><span><b>${label}</b>${sub}</span></button>`;
+      }
       const where = this.mode === "remote" ? "Remote runner" : "Runner";
       const label = { ready: `${where} connected`, warming: `${where} warming up…`, token: `${where} found`, offline: `${where} offline` }[s] || "Checking runner…";
-      const sub = s === "ready" ? esc((this.info?.rustc || "").replace(/\s*\(.*\)$/, "")) : s === "token" ? "Paste its session token" : s === "offline" ? "Click to set up real runs" : "";
+      const sub = s === "ready" ? `${ver} · with trace` : s === "token" ? "Paste its session token" : s === "offline" ? "Click to set up real runs" : "";
       return `<button class="runner-badge rb-${s}" data-runner-setup title="${esc(this.url)}"><i></i><span><b>${label}</b>${sub}</span></button>`;
     },
 
@@ -85,7 +111,7 @@
       const start = `rustfn-runner${allow}`;
       const fromSrc = `cargo run --release -p rustfn-runner${allow ? ` --${allow}` : ""}`;
       let mode = this.mode;
-      const localUrl = this.mode === "local" ? this.url : LOCAL_URL;
+      const localUrl = this.mode === "local" ? this.url : this.url || LOCAL_URL;
       const remoteUrl = this.mode === "remote" ? this.url : "";
 
       const cmd = (label, text) => `<div class="cmd-box"><div class="cmd-top"><span>${ICON.term}${label}</span><button class="btn sm" data-copy="${esc(text)}">Copy</button></div><code>${esc(text)}</code></div>`;
@@ -94,11 +120,22 @@
       wrap.innerHTML = `<div class="modal rs" role="dialog" aria-modal="true" aria-labelledby="rs-title">
         <aside class="rs-side"><canvas width="220" height="190" aria-hidden="true"></canvas><p>Real <code>rustc</code>.<br>Real threads.<br>Real trace.</p></aside>
         <div class="rs-main">
-          <div class="modal-h"><h3 id="rs-title">Connect a runner</h3><button class="btn sm icon" data-close aria-label="Close">✕</button></div>
-          <p class="rs-sub">Compile and run labs with a real Rust toolchain, and record which thread waited on what, at which line.</p>
+          <div class="modal-h"><h3 id="rs-title">Where should code run?</h3><button class="btn sm icon" data-close aria-label="Close">✕</button></div>
+          <p class="rs-sub">Every option compiles your code with the real <code>rustc</code>. The runner on your computer also records which thread waited on what, at which line.</p>
           <div class="seg rs-tabs" role="tablist">
+            <button role="tab" data-mode="playground">${ICON.spark} No install</button>
             <button role="tab" data-mode="local">${ICON.term} This computer</button>
-            <button role="tab" data-mode="remote">${ICON.globe} Remote runner</button>
+            <button role="tab" data-mode="remote">${ICON.globe} Remote</button>
+          </div>
+
+          <div data-pane="playground" hidden>
+            <ul class="rs-compare">
+              <li class="ok">Works right now, in any browser</li>
+              <li class="ok">Real compiler errors, output, panics and hangs</li>
+              <li class="ok">Grades challenges</li>
+              <li class="no">No thread, lock or heap trace</li>
+            </ul>
+            <p class="small" style="margin:0">Your code is sent to the public <a href="https://play.rust-lang.org" target="_blank" rel="noopener">Rust Playground</a>, which compiles and runs it on stable Rust. It's a shared community service: please run code when you mean to, not in a loop.</p>
           </div>
 
           <div data-pane="local">
@@ -119,7 +156,7 @@
           </div>
 
           <div class="rs-msg" data-msg aria-live="polite"></div>
-          <p class="small rs-note">The token stays in this tab, and stopping the runner revokes it. A runner on your computer runs code with your user's permissions: only run code you trust.</p>
+          <p class="small rs-note" data-note>The token stays in this tab, and stopping the runner revokes it. A runner on your computer runs code with your user's permissions: only run code you trust.</p>
           <div class="rs-foot"><button class="btn sm" data-close>Cancel</button><button class="btn sm primary" data-connect>Connect</button></div>
         </div>
       </div>`;
@@ -131,12 +168,15 @@
         mode = m;
         wrap.querySelectorAll("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-selected", b.dataset.mode === m); });
         wrap.querySelectorAll("[data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== m));
+        $("[data-note]").hidden = m === "playground";
+        $("[data-connect]").textContent = m === "playground" ? "Use the Playground" : "Connect";
         $(`[data-pane="${m}"] input`)?.focus();
       };
       const describe = (st) => {
-        if (st === "ready") return say("ok", `✓ Connected · ${esc(this.info.rustc)}`);
+        if (st === "ready") return say("ok", `✓ ${this.playground ? "Using the Rust Playground" : "Connected"} · ${esc(this.info.rustc)}`);
         if (st === "warming") return say("ok", "✓ Connected. Warming up: compiling dependencies…");
         if (st === "token") return say("warn", this.token ? "The runner is up, but this token doesn't match. Tokens change on every restart." : "The runner is up. Paste the session token from its terminal.");
+        if (st === "offline" && this.playground) return say("err", `Can't reach the Rust Playground${this.lastError ? ` (${esc(this.lastError)})` : ""}. Try again, or run code on this computer instead.`);
         if (st === "offline") return say("err", `Can't reach ${esc(this.url)}${this.lastError ? ` (${esc(this.lastError)})` : ""}. ${this.mode === "local" ? "Is the runner started? If it says your origin isn't allowed, start it with the command above." : ""}`);
       };
       wrap.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
@@ -152,6 +192,13 @@
       wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
       wrap.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
       const connect = async () => {
+        if (mode === "playground") {
+          say("", "Checking the Playground…");
+          const st = await this.configure({ mode });
+          describe(st);
+          if (st === "ready") setTimeout(close, 700);
+          return;
+        }
         const url = $(`[data-url="${mode}"]`).value.trim();
         if (!url) return say("err", "Enter the runner's address.");
         if (!/^https?:\/\//.test(url)) return say("err", "The address must start with http:// or https://");
@@ -165,7 +212,7 @@
       let crab = null;
       try { crab = window.Crab ? Crab($(".rs-side canvas")) : null; } catch { crab = null; }
       setMode(mode);
-      if (this.status !== "unknown") describe(this.status);
+      if (this.status !== "unknown" && mode === this.mode) describe(this.status);
     },
   };
 
@@ -322,15 +369,17 @@
 
   function traceHTML(resp) {
     if (!resp) return "";
-    if (resp.loading) return `<div class="empty"><div><div class="ic spin">${ICON.spark}</div><h3>Compiling and running…</h3><p>The first run after starting the runner can take a few seconds.</p></div></div>`;
-    if (resp.netError) return `<div class="empty"><div><h3>${Runner.status === "token" ? "Session token needed" : "Couldn't reach the runner"}</h3><p>${esc(resp.netError)}</p><button class="btn sm" data-runner-setup>Connect a runner</button></div></div>`;
+    if (resp.loading) return `<div class="empty"><div><div class="ic spin">${ICON.spark}</div><h3>Compiling and running…</h3><p>${Runner.playground ? "On the Rust Playground. This takes a couple of seconds." : "The first run after starting the runner can take a few seconds."}</p></div></div>`;
+    if (resp.netError) return `<div class="empty"><div><h3>${Runner.status === "token" ? "Session token needed" : Runner.playground ? "Couldn't run it on the Playground" : "Couldn't reach the runner"}</h3><p>${esc(resp.netError)}</p><button class="btn sm" data-runner-setup>Choose where code runs</button></div></div>`;
     if (resp.error && !resp.compile_ok && !resp.diagnostics?.length) return `<div class="empty"><div><h3>Build failed</h3><p><code>${esc(resp.error)}</code></p></div></div>`;
     if (!resp.compile_ok) {
       const errs = resp.diagnostics.filter((d) => d.level === "error");
       return `<div class="empty"><div><div class="ic">${ICON.spark}</div><h3>rustc rejected it: nothing ran</h3><p>${errs.map((d) => `<code>${esc(d.code || "error")}</code> ${esc(d.message)}`).join("<br>")}</p><p class="small">This is the real compiler output, shown in the output panel below.</p></div></div>`;
     }
     if (!resp.trace) {
-      return `<div class="empty"><div><h3>Ran without a trace</h3><p>${esc(resp.instrument_note || "The runner couldn't record this program.")}</p><p class="small">The real output is in the output panel below.</p></div></div>`;
+      const pg = resp.backend === "playground";
+      const verdict = !resp.compile_ok ? "" : resp.timed_out ? `<div class="banner amber"><b>Never finished.</b> The program was stopped after ${resp.run_ms} ms: a deadlock, or a wait that never ends.</div>` : resp.exit_code === 101 ? `<div class="banner">Panicked. See the output panel for the message and line.</div>` : resp.exit_code === 0 ? `<div class="trace-sum"><span>✓ Exited 0</span></div>` : "";
+      return `<div class="empty"><div>${verdict}<h3>${pg ? "Real run, no trace" : "Ran without a trace"}</h3><p>${esc(resp.instrument_note || "The runner couldn't record this program.")}</p><p class="small">The real output is in the output panel below.</p>${pg ? `<button class="btn sm" data-runner-setup>Run on this computer</button>` : ""}</div></div>`;
     }
     const m = buildModel(resp.trace);
     const zoomed = m.view < m.end;
@@ -380,9 +429,10 @@
 
   function consoleHTML(resp, diag) {
     if (!resp) return { html: "", status: ["READY", ""] };
-    if (resp.loading) return { html: `<span class="cmd">$ cargo run   # real · ${esc(Runner.info?.rustc || "")}</span>\n<span class="cmd">   Compiling rustfn v0.1.0 …</span>`, status: ["RUNNING", "run"] };
-    if (resp.netError) return { html: `<span class="d-err">runner unreachable</span>: ${esc(resp.netError)}`, status: ["OFFLINE", "err"] };
-    let html = `<span class="cmd">$ cargo run   # real · ${esc(Runner.info?.rustc || "")}</span>\n<span class="cmd">   Compiling rustfn v0.1.0</span>\n`;
+    const where = resp.backend === "playground" || (resp.loading && Runner.playground) ? " · Rust Playground" : "";
+    if (resp.loading) return { html: `<span class="cmd">$ cargo run   # real · ${esc(Runner.info?.rustc || "")}${where}</span>\n<span class="cmd">   Compiling rustfn v0.1.0 …</span>`, status: ["RUNNING", "run"] };
+    if (resp.netError) return { html: `<span class="d-err">${Runner.playground ? "couldn't run" : "runner unreachable"}</span>: ${esc(resp.netError)}`, status: ["OFFLINE", "err"] };
+    let html = `<span class="cmd">$ cargo run   # real · ${esc(Runner.info?.rustc || "")}${where}</span>\n<span class="cmd">   Compiling rustfn v0.1.0</span>\n`;
     for (const d of resp.diagnostics || []) html += diag(d.rendered) + "\n\n";
     if (!resp.compile_ok) {
       const n = (resp.diagnostics || []).filter((d) => d.level === "error").length;
@@ -393,7 +443,7 @@
     html += `<span class="cmd">    Finished in ${resp.check_ms + resp.build_ms} ms · Running \`target/debug/rustfn\`${resp.instrumented ? " (traced)" : ""}</span>\n`;
     if (resp.stdout) html += `<span class="o">${esc(resp.stdout.replace(/\n$/, ""))}</span>\n`;
     if (resp.stderr) html += `<span class="${resp.exit_code === 101 ? "d-err" : "cmd"}">${esc(resp.stderr.replace(/\n$/, ""))}</span>\n`;
-    if (resp.timed_out) html += `\n<span class="d-hang">⏳ stopped after ${resp.run_ms} ms: the program didn't finish (deadlock or a wait that never ends). See the Real trace tab.</span>\n`;
+    if (resp.timed_out) html += `\n<span class="d-hang">⏳ stopped after ${resp.run_ms} ms: the program didn't finish (deadlock or a wait that never ends).${resp.backend === "playground" ? " The runner on your computer shows which thread waits on what." : " See the Real trace tab."}</span>\n`;
     if (resp.error) html += `<span class="d-err">${esc(resp.error)}</span>\n`;
     const status = resp.timed_out ? ["TIMED OUT", "warn"] : resp.exit_code === 0 ? [`EXITED 0 · ${resp.run_ms} ms`, "ok"] : resp.exit_code === 101 ? ["PANICKED · exit 101", "err"] : [`EXIT ${resp.exit_code ?? "?"}`, "err"];
     return { html, status };

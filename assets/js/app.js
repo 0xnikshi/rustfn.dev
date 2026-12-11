@@ -135,7 +135,7 @@
         <section class="block" id="practice">
           <div class="sec-head">
             <div><div class="kicker">Practice</div><h2>Then fix it yourself.</h2>
-            <p>${RF.challenges.length} challenges: broken programs to repair and functions to finish, graded by the real compiler on your machine.</p></div>
+            <p>${RF.challenges.length} challenges: broken programs to repair and functions to finish, graded by the real compiler. Nothing to install.</p></div>
             <a class="btn" href="#/challenges">Open challenges ${ICON.arrow}</a>
           </div>
           <div class="lab-cards">${RF.tracks.map((t) => {
@@ -176,7 +176,8 @@
         <section class="block" id="faq">
           <div class="sec-head"><div><div class="kicker">Before you start</div><h2>Questions</h2></div></div>
           <div class="faq">
-            <details><summary>Does my code run in the browser?</summary><p>No. Each lab is a hand-written, step-by-step model of what <code>rustc</code> and the runtime do, built to make ownership visible. The code, errors and output match what real Rust produces. Use the Playground button to compile and run any variant for real.</p></details>
+            <details><summary>Is it real Rust?</summary><p>The step-through views are hand-written models of what <code>rustc</code> and the runtime do, built to make ownership visible. Their code, errors and output match real Rust. <b>Run for real</b>, Scratch and challenge <b>Check</b> compile with the real compiler: by default on the public Rust Playground, with nothing to install.</p></details>
+            <details><summary>Why install the runner, then?</summary><p>The optional <code>rustfn-runner</code> runs code on your own computer and records a <b>real trace</b>: which thread waited on which lock, at which line, and every heap allocation. The Playground can't record that.</p></details>
             <details><summary>Why can't it trace any Rust program?</summary><p>Ownership and borrows are compile-time concepts. They're checked and then erased, so a running binary has no record of who owned what. Go's runtime can record its own trace. Rust has nothing comparable for ownership, so rustfn models it explicitly.</p></details>
             <details><summary>What does the timeline show?</summary><p>In memory labs, each lane is a variable: owners are orange, <code>&amp;</code> borrows blue, <code>&amp;mut</code> borrows purple. Red cells are where the rules are broken. In thread and async labs, each lane is a thread or task: running, blocked, sleeping or finished.</p></details>
             <details><summary>What do I need to know first?</summary><p>Basic Rust syntax: <code>let</code>, functions and <code>println!</code>. Start with <b>Move semantics</b> and work down the sidebar. Later labs build on earlier ones.</p></details>
@@ -357,7 +358,7 @@
         <a class="btn primary" href="#/lab/${next.id}">${ICON.play} ${solved(next.id) === null && next !== RF.labs[0] ? "Continue" : "Start"}: ${esc(next.title)}</a>
         <a class="btn" href="#/lab/arc-mutex">${ICON.threads} Jump to threads</a>
       </div>
-      <div class="notice"><span class="ic">${ICON.flask}</span><span>The step-through views are interactive models that run in your browser. Connect the <b>local runner</b> to compile any lab with your own <code>rustc</code> and get a <b>real trace</b> of its threads, locks, channels and allocations. Or try your own code in <a href="#/scratch" style="color:var(--accent)">Scratch</a>.</span><button class="btn sm" data-runner-setup style="margin-left:auto">${ICON.term} Runner</button></div>
+      <div class="notice"><span class="ic">${ICON.flask}</span><span>The step-through views are interactive models that run in your browser. <b>Run for real</b> compiles any lab with the real <code>rustc</code> on the Rust Playground, no install needed. Start the local runner to also get a <b>real trace</b> of threads, locks, channels and allocations. Or try your own code in <a href="#/scratch" style="color:var(--accent)">Scratch</a>.</span><button class="btn sm" data-runner-setup style="margin-left:auto">${ICON.term} Runner</button></div>
       ${blocks}
     </div></div>`);
   }
@@ -532,7 +533,7 @@ fn main() {
       <header class="ch-head">
         <div>
           <h1>Challenges</h1>
-          <p>Fix and finish real Rust programs. <b>Check</b> compiles and runs your code with <code>rustc</code> through the runner, then grades it.</p>
+          <p>Fix and finish real Rust programs. <b>Check</b> compiles and runs your code with the real <code>rustc</code>, right in your browser, then grades it.</p>
         </div>
         <div class="ch-progress" data-progress></div>
       </header>
@@ -632,9 +633,9 @@ fn main() {
     };
 
     function resultHTML(state) {
-      if (!state) return `<div class="ch-res idle">${RFRunner.status === "ready" ? `Press <b>Check</b> or ⌘/Ctrl + Enter to compile, run and grade your code.` : `<b>Check</b> needs the runner on your computer. <button class="linkish" data-runner-setup>Connect a runner</button>, or try your code in the Playground.`}</div>`;
+      if (!state) return `<div class="ch-res idle">${RFRunner.status === "ready" ? `Press <b>Check</b> or ⌘/Ctrl + Enter to compile, run and grade your code${RFRunner.playground ? " on the Rust Playground" : ""}.` : `<b>Check</b> needs somewhere to run Rust. <button class="linkish" data-runner-setup>Choose where code runs</button>: the Rust Playground works with no install.`}</div>`;
       if (state.loading) return `<div class="ch-res"><div class="ch-checks">${["Compiles", "Finishes without hanging", "Exits cleanly (no panic)", "Prints the expected output"].map((l) => `<div class="chk wait"><i></i>${l}</div>`).join("")}</div></div>`;
-      if (state.netError) return `<div class="ch-res bad"><b>Couldn't run it.</b> ${esc(state.netError)} <button class="linkish" data-runner-setup>Connect a runner</button></div>`;
+      if (state.netError) return `<div class="ch-res bad"><b>Couldn't run it.</b> ${esc(state.netError)} <button class="linkish" data-runner-setup>Choose where code runs</button></div>`;
       const g = state.grade;
       const checks = g.checks.map((c) => `<div class="chk ${c.ok === true ? "ok" : c.ok === false ? "no" : "skip"}"><i></i>${md(c.label)}${c.detail ? `<span>${esc(c.detail)}</span>` : ""}</div>`).join("");
       const diff = g.checks.find((c) => c.id === "stdout" && c.ok === false)

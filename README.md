@@ -8,18 +8,19 @@
 
 Step through Rust programs line by line and watch values move, borrows start and end,<br>
 heap memory get freed and threads wait on locks. Then fix broken programs yourself,<br>
-graded by the real compiler.
+graded by the real compiler, right in your browser. Nothing to install.
 
 [**Open the lab →**](https://0xnikshi.github.io/rustfn.dev/) &nbsp;·&nbsp;
 [Challenges](https://0xnikshi.github.io/rustfn.dev/#/challenges) &nbsp;·&nbsp;
 [Run it locally](#run-it-locally) &nbsp;·&nbsp;
-[Real runs](#real-runs-with-the-local-runner)
+[Real runs](#real-runs)
 
 <br>
 
 ![45 labs](https://img.shields.io/badge/labs-45-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
+![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
 ![no build step](https://img.shields.io/badge/build%20step-none-1f1f23?style=flat-square)
 ![no dependencies](https://img.shields.io/badge/dependencies-0-1f1f23?style=flat-square)
 
@@ -75,7 +76,7 @@ Reading about the borrow checker is one thing; satisfying it is another. 19 chal
 | **Concurrency bugs** | 6 | Programs that hang, deadlock or won't compile across threads and tasks. Make them finish with the right result. |
 | **Implement it** | 6 | Fill in the `todo!()`s and pick the right ownership for each signature, so `main`'s checks pass. |
 
-Press **Check** and your code is compiled and run by `rustc` through the [local runner](#real-runs-with-the-local-runner), then graded:
+Press **Check** and your code is compiled and run by the real `rustc` ([on the Rust Playground by default](#real-runs)), then graded:
 
 ```
 ✓ No .clone()      ✓ Compiles      ✓ No compiler warnings
@@ -98,9 +99,22 @@ python3 -m http.server 4173
 
 Any static host works (GitHub Pages, Netlify, Vercel, S3). Routes are hash-based, so no rewrites are needed. On GitHub Pages, keep the `.nojekyll` file: Jekyll would otherwise drop `assets/js/labs/_core.js`.
 
-## Real runs with the local runner
+## Real runs
 
-The site works without it. Start it, and **Run for real**, **Scratch** and challenge **Check** compile and run code on your machine with your own toolchain.
+**Run for real**, **Scratch** and challenge **Check** compile and run code with the real compiler. Pick where in the sidebar's runner badge:
+
+| | Rust Playground *(default)* | Local runner | Remote runner |
+| --- | :-: | :-: | :-: |
+| Install | nothing | `cargo install` | nothing |
+| Real compiler errors, output, panics | ✓ | ✓ | ✓ |
+| Hangs and deadlocks stopped after 3 s | ✓ | ✓ | ✓ |
+| Grades challenges | ✓ | ✓ | ✓ |
+| Real trace: threads, locks, heap | | ✓ | ✓ |
+| Where your code goes | [play.rust-lang.org](https://play.rust-lang.org) | stays on your machine | the host you choose |
+
+**The Playground** is the public service behind the Rust Book's *Run* buttons. rustfn sends your code there only when you press Run or Check. To keep line numbers exact while still catching hangs, `main` is renamed in place to a same-length name and a small wrapper is appended that stops the program after the timeout (see [`assets/js/playground.js`](assets/js/playground.js)). It's a shared community resource, so please be kind to it.
+
+### The local runner
 
 ```sh
 cargo install --git https://github.com/0xnikshi/rustfn.dev rustfn-runner
@@ -176,6 +190,7 @@ Moves and borrows are checked at compile time and erased, so there's nothing to 
 ```sh
 RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 45 labs, 91 variants
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
+node tools/check-challenges.js --playground                  # same, graded through the Playground
 ```
 
 Thread interleavings in the models show one plausible run; **Run for real** shows the one your machine produced.
@@ -192,7 +207,8 @@ assets/
   js/
     app.js                  router, landing page, sidebar, scratch, challenges
     player.js               lab player: code, memory view, timeline, console, stepper
-    runner.js               runner client, connect dialog, real trace view
+    runner.js               runner client, "where should code run?" dialog, real trace view
+    playground.js           Rust Playground backend: watchdog wrapper, output → diagnostics
     crab.js                 dithered crab mascot (canvas)
     highlight.js            tiny Rust syntax highlighter
     icons.js                inline SVG icons
