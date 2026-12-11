@@ -38,16 +38,23 @@ Any static host works: GitHub Pages, Netlify, Vercel or S3. Routing is hash-base
 The site works without it. With it, the **Run for real** button and the **Scratch** page compile and execute code on your machine.
 
 ```sh
-cd runner
-cargo run --release -p rustfn-runner
+# once, from a clone of this repo
+cargo install --path runner/server
+
+rustfn-runner
 # rustfn-runner listening on http://127.0.0.1:7171
+#   session token: 3f9c…
 # ready.
 ```
 
-Needs a recent stable Rust (tested with 1.95). The first start builds the dependencies (`tokio` and the trace runtime), which takes about a minute. After that a run takes well under a second plus your program's run time. The sidebar shows **Runner connected** once it's up. Click the badge to change the address.
+Or run it without installing: `cd runner && cargo run --release -p rustfn-runner`.
+
+Then click **Run for real** (or the runner badge in the sidebar), and paste the **session token** into the *Connect a runner* dialog. The dialog shows the exact start command for the site you're on, with a copy button.
+
+Needs a recent stable Rust (tested with 1.95). The first start builds the dependencies (`tokio` and the trace runtime), which takes about a minute. After that a run takes well under a second plus your program's run time.
 
 ```
-rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH]
+rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T]
 ```
 
 | Flag | Default | |
@@ -55,6 +62,7 @@ rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH]
 | `--port` | `7171` | Always binds `127.0.0.1` |
 | `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173` | Repeat it to allow the site from another origin, such as your deployed URL |
 | `--work-dir` | `~/.cache/rustfn/work` | Cargo project and build cache reused between runs |
+| `--token` | new random token on every start | Fixed token instead (at least 16 characters). Also read from `RUSTFN_TOKEN` |
 
 ### What a run does
 
@@ -62,7 +70,7 @@ rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH]
 2. **Traced build.** The code is rewritten without moving any line: `std::thread` → `rustfn_rt::thread` and `std::sync` → `rustfn_rt::sync`, plus a tracking `#[global_allocator]`. `rustfn-rt` (in `runner/rt`) wraps `spawn`/`join`/`sleep`, `Mutex::lock` and `mpsc` send/recv. It records events into a preallocated lock-free ring, and gets each event's source line from `#[track_caller]`. If the traced build fails, the original code runs without a trace.
 3. **Run** with a timeout (3 s by default, at most 15 s). On timeout a watchdog dumps the trace before the process exits, so a deadlock shows exactly which thread waits on which lock, held by whom, at which line.
 
-`POST /run {"code": "...", "timeout_ms": 3000}` returns diagnostics, stdout, stderr, the exit code, timings and the trace. `GET /health` returns the rustc version and whether the warm-up build has finished.
+`POST /run {"code": "...", "timeout_ms": 3000}` with `Authorization: Bearer <token>` returns diagnostics, stdout, stderr, the exit code, timings and the trace. `GET /health` needs no token. It returns the rustc version, whether the warm-up build has finished, and `authorized` (whether the token sent, if any, is right), so the site can tell "runner is down" apart from "wrong token".
 
 **What's traced:** threads, `Mutex`, `mpsc`, and heap allocations and frees. **Not yet traced:** async tasks (tokio worker threads appear as runtime lanes), `RwLock`, `Condvar`, atomics, and `std::sync::mpsc::sync_channel`. Ownership and borrows are never traced, because they don't exist at runtime. That's what the step-through models are for.
 
@@ -74,6 +82,7 @@ The runner executes arbitrary code **with your user's permissions**, just like `
 - It rejects requests whose `Host` isn't loopback, which blocks DNS rebinding.
 - It rejects any `Origin` that isn't on the allow-list, so other websites you visit can't use it.
 - It requires `Content-Type: application/json`, which forces a CORS preflight.
+- `/run` requires the **session token**: 32 random bytes, generated on every start, compared in constant time. Even a page on an allowed origin can't run code without it. The site keeps the token in `sessionStorage`, so it lives in that one tab, and stopping the runner revokes it.
 - One run at a time: a global lock and one shared work directory.
 
 **Don't expose it to a network or run it as a shared service.** It has no sandbox.
@@ -81,13 +90,13 @@ The runner executes arbitrary code **with your user's permissions**, just like `
 ## Deploying
 
 - **The site:** deploy the static files anywhere. Every visitor gets an independent copy. Labs, predictions and Scratch code live in their own browser (`localStorage`), and there is no backend.
-- **Real runs on a deployed site:** each visitor runs their own runner locally and starts it with `--allow-origin https://your-site.example`. Their code never leaves their machine.
+- **Real runs on a deployed site:** each visitor runs their own runner locally and starts it with `--allow-origin https://your-site.example`. The dialog fills that flag in for them. Their code never leaves their machine.
 - **A hosted runner** for visitors without Rust would need a separate service. It would need:
   - a sandbox per run: a container or microVM with no network, a read-only filesystem, and CPU, memory, PID and time limits;
   - a pool of pre-warmed workers with the dependencies already compiled;
   - a job queue, per-IP rate limits and output size caps.
 
-  The `/run` API and the trace format can stay the same. Only what's behind them changes.
+  The `/run` API, the bearer token and the trace format can stay the same. The dialog's **Remote runner** tab already connects to one: an address plus an access token from whoever hosts it. The bundled `rustfn-runner` is local-only: it binds `127.0.0.1` and rejects non-loopback `Host` headers, so it can't be used as a remote runner.
 
 ## How it works
 

@@ -38,6 +38,7 @@ struct AppState {
     lock: Mutex<()>,
     ready: AtomicBool,
     rustc: String,
+    token: String,
 }
 
 /* ------------------------------------------------------------------ args */
@@ -45,6 +46,30 @@ struct Args {
     port: u16,
     origins: Vec<String>,
     work: PathBuf,
+    token: Option<String>,
+}
+
+/// 32 random bytes as hex. Reads the OS RNG; falls back to std's randomly seeded hasher keys.
+fn new_token() -> String {
+    let mut buf = [0u8; 32];
+    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_ok();
+    if !ok {
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in buf.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            h.write_u32(std::process::id());
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Constant-time comparison so the token can't be guessed byte by byte from timings.
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn parse_args() -> Args {
@@ -55,17 +80,21 @@ fn parse_args() -> Args {
     ];
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let mut work = home.join(".cache").join("rustfn").join("work");
+    let mut token = std::env::var("RUSTFN_TOKEN").ok().filter(|t| !t.is_empty());
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => port = it.next().and_then(|v| v.parse().ok()).expect("--port <number>"),
             "--allow-origin" => origins.push(it.next().expect("--allow-origin <origin>").trim_end_matches('/').to_string()),
             "--work-dir" => work = PathBuf::from(it.next().expect("--work-dir <path>")),
+            "--token" => token = Some(it.next().expect("--token <string>")),
             "-h" | "--help" => {
                 println!(
                     "rustfn-runner — compile and trace Rust code for the rustfn lab\n\n\
-                     USAGE: rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH]\n\n\
-                     Allowed origins by default: http://localhost:4173, http://127.0.0.1:4173"
+                     USAGE: rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T]\n\n\
+                     Allowed origins by default: http://localhost:4173, http://127.0.0.1:4173\n\
+                     A new session token is generated on every start unless --token or RUSTFN_TOKEN is set.\n\
+                     Paste it into the site's runner dialog. Stopping the runner revokes it."
                 );
                 std::process::exit(0);
             }
@@ -75,7 +104,13 @@ fn parse_args() -> Args {
             }
         }
     }
-    Args { port, origins, work }
+    if let Some(t) = &token {
+        if t.len() < 16 {
+            eprintln!("--token / RUSTFN_TOKEN must be at least 16 characters");
+            std::process::exit(2);
+        }
+    }
+    Args { port, origins, work, token }
 }
 
 /* ------------------------------------------------------------------ sandbox project */
@@ -378,12 +413,20 @@ async fn do_run(st: &AppState, req: &RunReq, resp: &mut RunResp) -> std::io::Res
 }
 
 /* ------------------------------------------------------------------ http */
-async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(str::trim)
+}
+
+/// Open, so the site can tell "runner is up" apart from "token is wrong".
+async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
+    let authorized = bearer(&headers).is_some_and(|t| token_eq(t, &st.token));
     Json(serde_json::json!({
         "name": "rustfn-runner",
         "version": env!("CARGO_PKG_VERSION"),
         "rustc": st.rustc,
         "ready": st.ready.load(Ordering::SeqCst),
+        "auth": "token",
+        "authorized": authorized,
     }))
 }
 
@@ -392,7 +435,7 @@ fn cors(headers: &mut HeaderMap, origin: &str) {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
     }
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type"));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, authorization"));
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     headers.insert("access-control-allow-private-network", HeaderValue::from_static("true"));
 }
@@ -411,7 +454,13 @@ async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Res
             return (StatusCode::FORBIDDEN, format!("rustfn-runner: origin {o} is not allowed; restart with --allow-origin {o}")).into_response();
         }
     }
-    let mut resp = if req.method() == Method::OPTIONS { StatusCode::NO_CONTENT.into_response() } else { next.run(req).await };
+    let mut resp = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else if req.uri().path() != "/health" && !bearer(req.headers()).is_some_and(|t| token_eq(t, &st.token)) {
+        (StatusCode::UNAUTHORIZED, "rustfn-runner: missing or wrong session token; copy it from the runner's terminal").into_response()
+    } else {
+        next.run(req).await
+    };
     if let Some(o) = origin {
         cors(resp.headers_mut(), &o);
     }
@@ -438,6 +487,7 @@ async fn main() {
         lock: Mutex::new(()),
         ready: AtomicBool::new(false),
         rustc: rustc.clone(),
+        token: args.token.clone().unwrap_or_else(new_token),
     });
 
     // warm up: compile tokio + rustfn-rt once so the first real run is fast
@@ -459,7 +509,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/run", post(run_handler))
         .layer(middleware::from_fn_with_state(st.clone(), guard))
-        .with_state(st);
+        .with_state(st.clone());
 
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -471,12 +521,27 @@ async fn main() {
     };
     eprintln!("rustfn-runner listening on http://{addr}  ({rustc})");
     eprintln!("allowed origins: {}", args.origins.join(", "));
+    eprintln!();
+    eprintln!("  session token: {}", st.token);
+    eprintln!("  paste it into the rustfn runner dialog. stopping the runner revokes it.");
+    eprintln!("  only run code you trust: it runs with your user's permissions.");
+    eprintln!();
     axum::serve(listener, app).await.unwrap();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens() {
+        let a = new_token();
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, new_token());
+        assert!(token_eq(&a, &a.clone()));
+        assert!(!token_eq(&a, &a[..63]));
+        assert!(!token_eq(&a, &new_token()));
+    }
 
     #[test]
     fn instrument_preserves_lines() {

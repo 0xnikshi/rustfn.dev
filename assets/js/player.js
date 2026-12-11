@@ -257,14 +257,11 @@
       if (!b) return;
       const st = RFRunner.status;
       b.classList.toggle("needs-setup", st !== "ready");
-      b.title = st === "ready" ? `Compile and run with ${RFRunner.info.rustc}` : st === "warming" ? "Runner is warming up (compiling dependencies)…" : "Set up the local runner to compile and run this code for real";
+      b.title = st === "ready" ? `Compile and run with ${RFRunner.info.rustc}` : st === "warming" ? "Runner is warming up (compiling dependencies)…" : st === "token" ? "Paste the runner's session token to run for real" : "Connect a runner to compile and run this code for real";
     }
 
     async runReal() {
-      if (RFRunner.status !== "ready") {
-        await RFRunner.check();
-        if (RFRunner.status !== "ready") { RFRunner.showSetup(); return; }
-      }
+      if (!(await RFRunner.ensure())) return;
       this.stop();
       const token = {};
       this._realToken = token;

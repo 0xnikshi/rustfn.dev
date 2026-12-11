@@ -460,10 +460,7 @@ fn main() {
     };
     let token = 0;
     async function run() {
-      if (RFRunner.status !== "ready") {
-        await RFRunner.check();
-        if (RFRunner.status !== "ready") { RFRunner.showSetup(); return; }
-      }
+      if (!(await RFRunner.ensure())) return;
       const my = ++token;
       const show = (resp) => {
         viz.innerHTML = RFTrace.traceHTML(resp);

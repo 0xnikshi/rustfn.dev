@@ -5,79 +5,167 @@
   const WATCHDOG = 0xfffff0;
 
   /* ---------------------------------------------------------- client */
+  const LOCAL_URL = "http://127.0.0.1:7171";
+  const DEFAULT_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1):4173$/;
   const Runner = {
-    url: localStorage.getItem("rustfn:runner") || "http://127.0.0.1:7171",
-    status: "unknown", // unknown | offline | warming | ready
+    mode: localStorage.getItem("rustfn:runner-mode") === "remote" ? "remote" : "local",
+    url: localStorage.getItem("rustfn:runner") || LOCAL_URL,
+    // the token lives only in this tab: a new tab, or a restarted runner, needs it pasted again
+    token: sessionStorage.getItem("rustfn:runner-token") || "",
+    status: "unknown", // unknown | offline | token | warming | ready
     info: null,
     _timer: null,
-    setUrl(u) {
-      this.url = u.replace(/\/+$/, "");
+    configure({ mode, url, token }) {
+      this.mode = mode;
+      this.url = (url || LOCAL_URL).trim().replace(/\/+$/, "");
+      this.token = (token || "").trim();
+      localStorage.setItem("rustfn:runner-mode", mode);
       localStorage.setItem("rustfn:runner", this.url);
+      if (this.token) sessionStorage.setItem("rustfn:runner-token", this.token);
+      else sessionStorage.removeItem("rustfn:runner-token");
       return this.check();
+    },
+    headers(extra = {}) {
+      return this.token ? { ...extra, authorization: `Bearer ${this.token}` } : extra;
     },
     async check() {
       try {
         const ctl = new AbortController();
-        const to = setTimeout(() => ctl.abort(), 1500);
-        const r = await fetch(this.url + "/health", { signal: ctl.signal });
+        const to = setTimeout(() => ctl.abort(), 2000);
+        const r = await fetch(this.url + "/health", { signal: ctl.signal, headers: this.headers() });
         clearTimeout(to);
         if (!r.ok) throw new Error(await r.text());
         this.info = await r.json();
-        this.status = this.info.ready ? "ready" : "warming";
+        this.status = this.info.authorized === false ? "token" : this.info.ready ? "ready" : "warming";
         this.lastError = null;
       } catch (e) {
         this.status = "offline";
-        this.lastError = String(e.message || e);
+        this.lastError = e.name === "AbortError" ? "no answer" : String(e.message || e);
       }
       document.dispatchEvent(new CustomEvent("rustfn:runner"));
       clearTimeout(this._timer);
-      this._timer = setTimeout(() => this.check(), this.status === "ready" ? 30000 : this.status === "warming" ? 3000 : 15000);
+      this._timer = setTimeout(() => this.check(), { ready: 30000, warming: 3000, token: 20000 }[this.status] || 15000);
       return this.status;
     },
     async run(code, timeout_ms) {
       const r = await fetch(this.url + "/run", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: this.headers({ "content-type": "application/json" }),
         body: JSON.stringify({ code, timeout_ms }),
       });
+      if (r.status === 401) {
+        this.status = "token";
+        document.dispatchEvent(new CustomEvent("rustfn:runner"));
+        this.showSetup();
+        throw new Error("the runner didn't accept the session token. It changes every time the runner restarts: copy the new one from its terminal.");
+      }
       if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
       return r.json();
     },
+    /** Resolves true when runs can go ahead; otherwise opens the dialog. */
+    async ensure() {
+      if (this.status !== "ready") await this.check();
+      if (this.status === "ready") return true;
+      this.showSetup();
+      return false;
+    },
     badgeHTML() {
       const s = this.status;
-      const label = s === "ready" ? "Runner connected" : s === "warming" ? "Runner warming up…" : s === "offline" ? "Runner offline" : "Checking runner…";
-      const sub = s === "ready" ? esc((this.info && this.info.rustc || "").replace(/\s*\(.*\)$/, "")) : s === "offline" ? "Click to set up real runs" : "";
-      return `<button class="runner-badge rb-${s}" data-runner-setup title="Local runner: ${esc(this.url)}"><i></i><span><b>${label}</b>${sub}</span></button>`;
+      const where = this.mode === "remote" ? "Remote runner" : "Runner";
+      const label = { ready: `${where} connected`, warming: `${where} warming up…`, token: `${where} found`, offline: `${where} offline` }[s] || "Checking runner…";
+      const sub = s === "ready" ? esc((this.info?.rustc || "").replace(/\s*\(.*\)$/, "")) : s === "token" ? "Paste its session token" : s === "offline" ? "Click to set up real runs" : "";
+      return `<button class="runner-badge rb-${s}" data-runner-setup title="${esc(this.url)}"><i></i><span><b>${label}</b>${sub}</span></button>`;
     },
+
     showSetup() {
       document.querySelector(".modal-wrap")?.remove();
       const origin = location.origin;
-      const defaultOrigin = /^http:\/\/(localhost|127\.0\.0\.1):4173$/.test(origin);
+      const allow = DEFAULT_ORIGIN.test(origin) ? "" : ` --allow-origin ${origin}`;
+      const install = "cargo install --path runner/server";
+      const start = `rustfn-runner${allow}`;
+      const fromSrc = `cargo run --release -p rustfn-runner${allow ? ` --${allow}` : ""}`;
+      let mode = this.mode;
+      const localUrl = this.mode === "local" ? this.url : LOCAL_URL;
+      const remoteUrl = this.mode === "remote" ? this.url : "";
+
+      const cmd = (label, text) => `<div class="cmd-box"><div class="cmd-top"><span>${ICON.term}${label}</span><button class="btn sm" data-copy="${esc(text)}">Copy</button></div><code>${esc(text)}</code></div>`;
       const wrap = document.createElement("div");
       wrap.className = "modal-wrap";
-      wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="rs-title">
-        <div class="modal-h"><h3 id="rs-title">Run labs with real rustc</h3><button class="btn sm icon" data-close aria-label="Close">✕</button></div>
-        <p>The local runner compiles code with your own Rust toolchain, runs it, and records a real trace: threads, lock waits, channel receives and heap allocations, each tied to a source line.</p>
-        <div class="term"><div class="bar"><span>from the rustfn repo</span></div><pre><span class="p">$</span> cd runner
-<span class="p">$</span> cargo run --release -p rustfn-runner${defaultOrigin ? "" : ` -- --allow-origin ${esc(origin)}`}</pre></div>
-        <p class="small">Needs a recent stable Rust (tested with 1.95). The first start compiles its dependencies (about a minute). The runner listens on 127.0.0.1 only, rejects other websites, and runs code with your user's permissions, just like <code>cargo run</code>.</p>
-        <label class="small" for="rs-url">Runner address</label>
-        <div style="display:flex;gap:8px;margin-top:6px"><input id="rs-url" class="input" value="${esc(this.url)}"><button class="btn sm primary" data-connect>Connect</button></div>
-        <p class="small" data-msg style="margin-top:10px">${this.status === "ready" ? `✓ Connected: ${esc(this.info.rustc)}` : this.lastError ? `Not reachable: ${esc(this.lastError)}` : ""}</p>
+      wrap.innerHTML = `<div class="modal rs" role="dialog" aria-modal="true" aria-labelledby="rs-title">
+        <aside class="rs-side"><canvas width="220" height="190" aria-hidden="true"></canvas><p>Real <code>rustc</code>.<br>Real threads.<br>Real trace.</p></aside>
+        <div class="rs-main">
+          <div class="modal-h"><h3 id="rs-title">Connect a runner</h3><button class="btn sm icon" data-close aria-label="Close">✕</button></div>
+          <p class="rs-sub">Compile and run labs with a real Rust toolchain, and record which thread waited on what, at which line.</p>
+          <div class="seg rs-tabs" role="tablist">
+            <button role="tab" data-mode="local">${ICON.term} This computer</button>
+            <button role="tab" data-mode="remote">${ICON.globe} Remote runner</button>
+          </div>
+
+          <div data-pane="local">
+            <ol class="rs-steps">
+              <li><b>Install once</b>, from a clone of the rustfn repo. Needs stable Rust.${cmd("Terminal", install)}</li>
+              <li><b>Start it.</b> The first start compiles its dependencies (about a minute).${cmd("Terminal", start)}
+                <details class="small rs-alt"><summary>Without installing</summary>From the repo's <code>runner/</code> folder:${cmd("Terminal", fromSrc)}</details></li>
+              <li><b>Paste the session token</b> it prints.
+                <div class="rs-token"><input class="input" data-token="local" type="password" spellcheck="false" autocomplete="off" placeholder="session token from the terminal" value="${mode === "local" ? esc(this.token) : ""}"><button class="btn sm icon" data-reveal title="Show or hide">${ICON.eye}</button></div>
+                <details class="small rs-alt"><summary>Runner address</summary><input class="input" data-url="local" value="${esc(localUrl)}"></details></li>
+            </ol>
+          </div>
+
+          <div data-pane="remote" hidden>
+            <p class="small" style="margin-top:0">A runner someone else hosts for your class or team. Ask them for its address and an access token. Your code is sent to that server.</p>
+            <label class="small">Address</label><input class="input rs-field" data-url="remote" placeholder="https://runner.example.com" value="${esc(remoteUrl)}">
+            <label class="small">Access token</label><div class="rs-token"><input class="input" data-token="remote" type="password" spellcheck="false" autocomplete="off" placeholder="token from the runner's host" value="${mode === "remote" ? esc(this.token) : ""}"><button class="btn sm icon" data-reveal title="Show or hide">${ICON.eye}</button></div>
+          </div>
+
+          <div class="rs-msg" data-msg aria-live="polite"></div>
+          <p class="small rs-note">The token stays in this tab, and stopping the runner revokes it. A runner on your computer runs code with your user's permissions: only run code you trust.</p>
+          <div class="rs-foot"><button class="btn sm" data-close>Cancel</button><button class="btn sm primary" data-connect>Connect</button></div>
+        </div>
       </div>`;
       document.body.appendChild(wrap);
-      const close = () => wrap.remove();
-      wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
-      wrap.querySelector("[data-close]").addEventListener("click", close);
-      wrap.querySelector("[data-connect]").addEventListener("click", async () => {
-        const msg = wrap.querySelector("[data-msg]");
-        msg.textContent = "Connecting…";
-        const st = await this.setUrl(wrap.querySelector("#rs-url").value.trim());
-        msg.textContent = st === "ready" ? `✓ Connected: ${this.info.rustc}` : st === "warming" ? "Connected. Warming up (compiling dependencies)…" : `Not reachable: ${this.lastError}`;
-        if (st === "ready") setTimeout(close, 700);
-      });
-      const onKey = (e) => { if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } };
+      const $ = (q) => wrap.querySelector(q);
+      const msg = $("[data-msg]");
+      const say = (kind, html) => { msg.className = "rs-msg " + kind; msg.innerHTML = html; };
+      const setMode = (m) => {
+        mode = m;
+        wrap.querySelectorAll("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-selected", b.dataset.mode === m); });
+        wrap.querySelectorAll("[data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== m));
+        $(`[data-pane="${m}"] input`)?.focus();
+      };
+      const describe = (st) => {
+        if (st === "ready") return say("ok", `✓ Connected · ${esc(this.info.rustc)}`);
+        if (st === "warming") return say("ok", "✓ Connected. Warming up: compiling dependencies…");
+        if (st === "token") return say("warn", this.token ? "The runner is up, but this token doesn't match. Tokens change on every restart." : "The runner is up. Paste the session token from its terminal.");
+        if (st === "offline") return say("err", `Can't reach ${esc(this.url)}${this.lastError ? ` (${esc(this.lastError)})` : ""}. ${this.mode === "local" ? "Is the runner started? If it says your origin isn't allowed, start it with the command above." : ""}`);
+      };
+      wrap.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+      wrap.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; }
+        catch { b.textContent = "Select it"; }
+        setTimeout(() => (b.textContent = "Copy"), 1400);
+      }));
+      wrap.querySelectorAll("[data-reveal]").forEach((b) => b.addEventListener("click", () => { const i = b.previousElementSibling; i.type = i.type === "password" ? "text" : "password"; }));
+      const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); crab?.destroy?.(); };
+      const onKey = (e) => { if (e.key === "Escape") close(); };
       document.addEventListener("keydown", onKey);
+      wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
+      wrap.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
+      const connect = async () => {
+        const url = $(`[data-url="${mode}"]`).value.trim();
+        if (!url) return say("err", "Enter the runner's address.");
+        if (!/^https?:\/\//.test(url)) return say("err", "The address must start with http:// or https://");
+        say("", "Connecting…");
+        const st = await this.configure({ mode, url, token: $(`[data-token="${mode}"]`).value });
+        describe(st);
+        if (st === "ready") setTimeout(close, 800);
+      };
+      $("[data-connect]").addEventListener("click", connect);
+      wrap.querySelectorAll("[data-token]").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter") connect(); }));
+      let crab = null;
+      try { crab = window.Crab ? Crab($(".rs-side canvas")) : null; } catch { crab = null; }
+      setMode(mode);
+      if (this.status !== "unknown") describe(this.status);
     },
   };
 
@@ -235,7 +323,7 @@
   function traceHTML(resp) {
     if (!resp) return "";
     if (resp.loading) return `<div class="empty"><div><div class="ic spin">${ICON.spark}</div><h3>Compiling and running…</h3><p>The first run after starting the runner can take a few seconds.</p></div></div>`;
-    if (resp.netError) return `<div class="empty"><div><h3>Couldn't reach the runner</h3><p>${esc(resp.netError)}</p><button class="btn sm" data-runner-setup>Set up the runner</button></div></div>`;
+    if (resp.netError) return `<div class="empty"><div><h3>${Runner.status === "token" ? "Session token needed" : "Couldn't reach the runner"}</h3><p>${esc(resp.netError)}</p><button class="btn sm" data-runner-setup>Connect a runner</button></div></div>`;
     if (resp.error && !resp.compile_ok && !resp.diagnostics?.length) return `<div class="empty"><div><h3>Build failed</h3><p><code>${esc(resp.error)}</code></p></div></div>`;
     if (!resp.compile_ok) {
       const errs = resp.diagnostics.filter((d) => d.level === "error");
