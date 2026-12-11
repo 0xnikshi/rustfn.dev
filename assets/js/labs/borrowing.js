@@ -864,3 +864,233 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ two-phase borrows */
+const tpOld = (val, m, s = "live") => hp("h1", "[usize]", val, m, s);
+const tpNew = (val, m) => hp("h2", "[usize]", val, m);
+RF.lab({
+  id: "two-phase", cat: "borrowing", title: "Two-phase borrows: why v.push(v.len()) compiles",
+  q: "`v.push(v.len())` needs `&mut v` for `push` and `&v` for `len`. Does it compile?",
+  opts: ["No: E0502, `v` is borrowed as mutable and immutable at once", "Yes: the `&mut v` is only reserved while the arguments run, and activated after", "Yes, because `len()` returns a `Copy` value"],
+  ans: 1,
+  why: "For a method call with an automatic `&mut self`, rustc creates the `&mut v` in two phases. First it is *reserved*: it behaves like a shared borrow, so `v.len()` may read `v`. Once the arguments are evaluated it is *activated* and becomes exclusive. The two borrows never overlap as exclusive and shared.",
+  key: "In `v.push(v.len())` the `&mut v` is reserved first and activated only after the arguments are evaluated. A `&mut` you store in a variable is active at once.",
+  explain: `<p>Read <code>v.push(v.len())</code> as <code>Vec::push(&amp;mut v, Vec::len(&amp;v))</code>. Evaluated strictly left to right, the <code>&amp;mut v</code> would exist while <code>&amp;v</code> is taken, which breaks the "one writer or many readers" rule. That made code like this fail before Rust 2018.</p>
+<p>The borrow checker now treats the auto-ref of the receiver as a <b>two-phase borrow</b>. In the <b>Works</b> variant, watch <code>self</code> at line 3: it starts as a <b>reserved</b> borrow that only reads (blue, like <code>&amp;</code>), <code>v.len()</code> runs and returns 2, and only then does <code>self</code> become an active <code>&amp;mut</code> (purple) and <code>push</code> writes.</p>
+<p>Two-phase borrows only apply to these compiler-made borrows: method receivers, <code>+=</code> and similar. In the <b>Broken</b> variant, <code>let r = &amp;mut v;</code> is an ordinary borrow, active from line 3. Reading <code>v.len()</code> while <code>r</code> is still used is E0502. The <b>Split</b> variant shows the plain fix: compute the length first.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let mut v = vec![10, 20];
+    v.push(v.len());
+    println!("{v:?}");
+}`,
+      steps: [
+        S(2, [f("main", [v("v", "Vec<usize>", "own", null, "h1")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "`v` holds 2 elements and its buffer is full. `v.len()` returns `usize`, so this is a `Vec<usize>`." }),
+        S(3, [f("main", [v("v", "Vec<usize>", "own", null, "h1"), v("self", "&mut Vec<usize>", "ref", "reserved", "@v")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "Phase 1: the receiver `&mut v` is created but only *reserved*. Until it is activated it may only read, like a `&`." }),
+        S(3, [f("main", [v("v", "Vec<usize>", "own", null, "h1"), v("self", "&mut Vec<usize>", "ref", "reserved", "@v"), v("len", "&Vec<usize>", "ref", "v.len() → 2", "@v")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "The argument runs next. `v.len()` takes a shared borrow of `v`. Two readers at once is fine, so this is allowed. It returns 2 and the shared borrow ends." }),
+        S(3, [f("Vec::push", [v("self", "&mut Vec<usize>", "mut", "activated", "@main.v"), v("value", "usize", "val", "2")]), f("main", [v("v", "Vec<usize>", "own", null, "h2")])], [tpOld("[10, 20]", "old buffer", "freed"), tpNew("[10, 20, 2, _]", "len 3 · cap 4")],
+          { n: "Phase 2: all arguments are evaluated, so `self` is *activated* as a real `&mut`. Now it is exclusive. `push` grows the buffer and writes 2." }),
+        S(4, [f("main", [v("v", "Vec<usize>", "own", null, "h2")])], [tpNew("[10, 20, 2, _]", "len 3 · cap 4")],
+          { o: "[10, 20, 2]" }),
+        S(5, [f("main", [v("v", "Vec<usize>", "dropped")])], [hp("h2", "[usize]", "[10, 20, 2, _]", "len 3 · cap 4", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let mut v = vec![10, 20];
+    let r = &mut v;
+    r.push(v.len());
+    println!("{v:?}");
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0502]: cannot borrow \`v\` as immutable because it is also borrowed as mutable
+ --> src/main.rs:4:12
+  |
+3 |     let r = &mut v;
+  |             ------ mutable borrow occurs here
+4 |     r.push(v.len());
+  |       ---- ^ immutable borrow occurs here
+  |       |
+  |       mutable borrow later used by call`,
+      },
+      steps: [
+        S(2, [f("main", [v("v", "Vec<usize>", "own", null, "h1")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")]),
+        S(3, [f("main", [v("v", "Vec<usize>", "own", null, "h1"), v("r", "&mut Vec<usize>", "mut", "active", "@v")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "You wrote this `&mut` yourself, so there is no reservation phase. `r` is an active, exclusive borrow from this line on." }),
+        S(4, [f("main", [v("v", "Vec<usize>", "own", null, "h1"), v("r", "&mut Vec<usize>", "bad", "active", "@v"), v("len", "&Vec<usize>", "bad", "v.len()", "@v")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "`v.len()` needs `&v` while `r` is active and about to be used by `push`. A shared borrow inside an exclusive one is E0502." }),
+      ],
+    },
+    {
+      id: "split", name: "Split",
+      code: `fn main() {
+    let mut v = vec![10, 20];
+    let n = v.len();
+    v.push(n);
+    println!("{v:?}");
+}`,
+      steps: [
+        S(2, [f("main", [v("v", "Vec<usize>", "own", null, "h1")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")]),
+        S(3, [f("main", [v("v", "Vec<usize>", "own", null, "h1"), v("n", "usize", "val", "2")])], [tpOld("[10, 20]", "len 2 · cap 2 (full)")],
+          { n: "The shared borrow for `len()` starts and ends on this line. `n` is a plain copy of the number 2." }),
+        S(4, [f("main", [v("v", "Vec<usize>", "own", null, "h2"), v("n", "usize", "val", "2")])], [tpOld("[10, 20]", "old buffer", "freed"), tpNew("[10, 20, 2, _]", "len 3 · cap 4")],
+          { n: "No borrow is live, so `&mut v` for `push` is trivially fine. This is what two-phase borrows let you skip writing." }),
+        S(5, [f("main", [v("v", "Vec<usize>", "own", null, "h2"), v("n", "usize", "val", "2")])], [tpNew("[10, 20, 2, _]", "len 3 · cap 4")],
+          { o: "[10, 20, 2]" }),
+        S(6, [f("main", [v("v", "Vec<usize>", "dropped"), v("n", "usize", "dropped")])], [hp("h2", "[usize]", "[10, 20, 2, _]", "len 3 · cap 4", "freed")]),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ nll limit */
+const nlTable = (val, m = "hash table") => hp("h1", "HashMap buckets", val, m);
+const nlMain = () => f("main", [v("map", "HashMap<String, i32>", "own", null, "h1")]);
+RF.lab({
+  id: "nll-limit", cat: "borrowing", title: "When the borrow checker is too strict: conditional returns",
+  q: "`first_or_insert` returns `v` from `map.get_mut(k)` if the key exists, and otherwise calls `map.insert`. Does it compile?",
+  opts: ["Yes: on the insert path `v` doesn't exist, so `map` is free", "No: E0499, the `get_mut` borrow is treated as live on the insert path too", "No: you can't return a reference from inside `if let`"],
+  ans: 1,
+  why: "Because `v` may be returned, its borrow of `*map` must last for the whole caller lifetime `'a`. Today's checker (NLL) gives a borrow one lifetime for all paths, so it still counts as live on the path where `get_mut` returned `None`. The program is actually safe: this is a known limitation, not a bug in your code.",
+  key: "Returning a borrow on one branch can keep it alive on every branch. The current checker rejects this safe pattern. Use the entry API or check first.",
+  explain: `<p>The code in the <b>Broken</b> variant is memory safe: when <code>get_mut</code> returns <code>None</code>, no reference into the map exists, so inserting is fine. But the borrow checker (NLL) gives the loan from line 4 one lifetime. Since <code>v</code> is returned on one path, that lifetime must cover all of <code>'a</code>, which includes lines 7 and 8. So <code>map.insert</code> looks like a second <code>&amp;mut</code>: E0499.</p>
+<p>This is a well known case ("NLL problem case #3"). The next-generation borrow checker, <b>Polonius</b>, tracks which loans can reach each point and accepts it. It isn't stable yet, so for now you rewrite the code.</p>
+<ul><li><b>Works</b>: the entry API (see the lab <i>HashMap and the entry API</i>). <code>map.entry(k.to_string()).or_insert(0)</code> does the lookup and the insert under one borrow. It builds a <code>String</code> key even when the entry exists.</li><li><b>Check first</b>: <code>contains_key</code>, then insert, then <code>get_mut</code>. No borrow is returned from a branch, so the checker is happy. It hashes the key twice.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::HashMap;
+
+fn first_or_insert<'a>(map: &'a mut HashMap<String, i32>, k: &str) -> &'a mut i32 {
+    map.entry(k.to_string()).or_insert(0)
+}
+
+fn main() {
+    let mut map = HashMap::new();
+    map.insert(String::from("a"), 1);
+    *first_or_insert(&mut map, "a") += 10;
+    *first_or_insert(&mut map, "b") += 5;
+    println!("a = {}, b = {}", map["a"], map["b"]);
+}`,
+      steps: [
+        S(8, [f("main", [v("map", "HashMap<String, i32>", "own", "empty, no allocation yet")])], [],
+          { n: "`HashMap::new()` doesn't allocate until the first insert." }),
+        S(9, [nlMain()], [nlTable('{"a": 1}')]),
+        S(4, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"a"'), v("ret", "&mut i32", "mut", "→ value of \"a\"", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "`entry` takes the `&mut` once. `\"a\"` exists, so `or_insert` returns a `&mut i32` to its value. One borrow, one path." }),
+        S(10, [nlMain()], [nlTable('{"a": 11}')],
+          { n: "`+= 10` writes through the returned reference, then the borrow ends." }),
+        S(4, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"b"'), v("ret", "&mut i32", "mut", "→ value of \"b\"", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 11, "b": 0}')],
+          { n: "`\"b\"` is missing, so `or_insert(0)` inserts it and returns a reference to the new 0." }),
+        S(11, [nlMain()], [nlTable('{"a": 11, "b": 5}')]),
+        S(12, [nlMain()], [nlTable('{"a": 11, "b": 5}')], { o: "a = 11, b = 5" }),
+        S(13, [f("main", [v("map", "HashMap<String, i32>", "dropped")])], [hp("h1", "HashMap buckets", '{"a": 11, "b": 5}', "hash table", "freed")],
+          { n: "Dropping the map frees the table and both `String` keys." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::collections::HashMap;
+
+fn first_or_insert<'a>(map: &'a mut HashMap<String, i32>, k: &str) -> &'a mut i32 {
+    if let Some(v) = map.get_mut(k) {
+        return v;
+    }
+    map.insert(k.to_string(), 0);
+    map.get_mut(k).unwrap()
+}
+
+fn main() {
+    let mut map = HashMap::new();
+    map.insert(String::from("a"), 1);
+    *first_or_insert(&mut map, "a") += 10;
+    *first_or_insert(&mut map, "b") += 5;
+    println!("a = {}, b = {}", map["a"], map["b"]);
+}`,
+      err: {
+        kind: "compile", lines: [7, 8],
+        text: `error[E0499]: cannot borrow \`*map\` as mutable more than once at a time
+ --> src/main.rs:7:5
+  |
+3 | fn first_or_insert<'a>(map: &'a mut HashMap<String, i32>, k: &str) -> &'a mut i32 {
+  |                    -- lifetime \`'a\` defined here
+4 |     if let Some(v) = map.get_mut(k) {
+  |                      --- first mutable borrow occurs here
+5 |         return v;
+  |                - returning this value requires that \`*map\` is borrowed for \`'a\`
+6 |     }
+7 |     map.insert(k.to_string(), 0);
+  |     ^^^ second mutable borrow occurs here
+
+error[E0499]: cannot borrow \`*map\` as mutable more than once at a time
+ --> src/main.rs:8:5
+  |
+3 | fn first_or_insert<'a>(map: &'a mut HashMap<String, i32>, k: &str) -> &'a mut i32 {
+  |                    -- lifetime \`'a\` defined here
+4 |     if let Some(v) = map.get_mut(k) {
+  |                      --- first mutable borrow occurs here
+5 |         return v;
+  |                - returning this value requires that \`*map\` is borrowed for \`'a\`
+...
+8 |     map.get_mut(k).unwrap()
+  |     ^^^ second mutable borrow occurs here`,
+      },
+      steps: [
+        S(13, [nlMain()], [nlTable('{"a": 1}')]),
+        S(4, [f("first_or_insert", [v("map", "&mut HashMap", "mut", "lent to get_mut", "@main.map"), v("k", "&str", "ref", '"a"'), v("v", "&mut i32", "mut", "borrowed for 'a", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "`get_mut` reborrows `*map`. Because `v` may be returned as `&'a mut i32`, that reborrow must last for all of `'a`: until the caller is done with the result." }),
+        S(5, [f("first_or_insert", [v("map", "&mut HashMap", "mut", "lent to get_mut", "@main.map"), v("k", "&str", "ref", '"a"'), v("v", "&mut i32", "mut", "returned", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "On the `Some` path this is exactly right: the caller gets a reference into the table." }),
+        S(7, [f("first_or_insert", [v("map", "&mut HashMap", "bad", "still lent for 'a?", "@main.map"), v("k", "&str", "ref", '"b"'), v("v", "&mut i32", "end", "never existed")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "Now the `None` path, for `\"b\"`. No `v` exists, so `insert` would be safe. But NLL gives the line 4 loan one lifetime for every path, and that lifetime covers `'a`, so `*map` still counts as borrowed: E0499." }),
+        S(8, [f("first_or_insert", [v("map", "&mut HashMap", "bad", "still lent for 'a?", "@main.map"), v("k", "&str", "ref", '"b"'), v("v", "&mut i32", "end", "never existed")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "Same error for the second `get_mut`. Polonius, the next borrow checker, sees that the loan only reaches the `return` path and accepts this. Today, rewrite it with the entry API." }),
+      ],
+    },
+    {
+      id: "check-first", name: "Check first",
+      code: `use std::collections::HashMap;
+
+fn first_or_insert<'a>(map: &'a mut HashMap<String, i32>, k: &str) -> &'a mut i32 {
+    if !map.contains_key(k) {
+        map.insert(k.to_string(), 0);
+    }
+    map.get_mut(k).unwrap()
+}
+
+fn main() {
+    let mut map = HashMap::new();
+    map.insert(String::from("a"), 1);
+    *first_or_insert(&mut map, "a") += 10;
+    *first_or_insert(&mut map, "b") += 5;
+    println!("a = {}, b = {}", map["a"], map["b"]);
+}`,
+      steps: [
+        S(12, [nlMain()], [nlTable('{"a": 1}')]),
+        S(4, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"a"')]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "`contains_key` takes a short shared borrow and returns a `bool`. Nothing borrowed escapes the `if`." }),
+        S(7, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"a"'), v("ret", "&mut i32", "mut", "→ value of \"a\"", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 1}')],
+          { n: "The only borrow that is returned is taken on the last line, after any insert. One path, so NLL accepts it." }),
+        S(13, [nlMain()], [nlTable('{"a": 11}')]),
+        S(5, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"b"')]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 11, "b": 0}')],
+          { n: "`\"b\"` is missing, so it is inserted. The `&mut` for `insert` ends on this line." }),
+        S(7, [f("first_or_insert", [v("map", "&mut HashMap", "mut", null, "@main.map"), v("k", "&str", "ref", '"b"'), v("ret", "&mut i32", "mut", "→ value of \"b\"", "h1")]), f("main", [v("map", "HashMap<String, i32>", "own", "on hold", "h1")])], [nlTable('{"a": 11, "b": 0}')],
+          { n: "Second lookup for the same key: the price of this version." }),
+        S(14, [nlMain()], [nlTable('{"a": 11, "b": 5}')]),
+        S(15, [nlMain()], [nlTable('{"a": 11, "b": 5}')], { o: "a = 11, b = 5" }),
+        S(16, [f("main", [v("map", "HashMap<String, i32>", "dropped")])], [hp("h1", "HashMap buckets", '{"a": 11, "b": 5}', "hash table", "freed")]),
+      ],
+    },
+  ],
+});
+}

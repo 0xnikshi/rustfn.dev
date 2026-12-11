@@ -809,3 +809,104 @@ note: \`TooBig\` needs to implement \`std::error::Error\`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ slice patterns */
+const spBuf = (s = "live") => hp("h1", "[i32]", "[3, 5, 7]", "len 3 · cap 3", s);
+const spMain = () => f("main", [v("v", "Vec<i32>", "own", null, "h1")]);
+const spSum = (off, len, more = []) => f("sum", [v("s", "&[i32]", len ? "ref" : "val", `ptr +${off} · len ${len}`, len ? "h1" : undefined), ...more]);
+RF.lab({
+  id: "slice-patterns", cat: "patterns", title: "Slice patterns: [first, .., last]",
+  q: "In `match s { [head, tail @ ..] => ... }` with `s: &[i32]`, what is `tail`?",
+  opts: ["A new `Vec<i32>` with the remaining elements", "A `&[i32]` pointing into the same buffer, one element further in", "An iterator over the rest"],
+  ans: 1,
+  why: "`tail @ ..` binds the part matched by `..` as a sub-slice. It is a fat pointer (address, length) into the same memory, starting right after `head`. Nothing is copied or allocated.",
+  key: "Slice patterns match on length and position. `rest @ ..` binds a sub-slice that borrows the same buffer.",
+  explain: `<p>A slice has a length only known at runtime, so slice patterns match on <b>shape</b>: <code>[]</code> is length 0, <code>[x]</code> is length 1, <code>[first, .., last]</code> is length 2 or more. <code>..</code> matches any number of elements in the middle, and <code>name @ ..</code> binds them as a sub-slice.</p>
+<p>Matching on <code>&amp;[i32]</code> binds elements like <code>first</code> as <code>&amp;i32</code> pointers into the buffer. A rest binding like <code>tail</code> in <code>[head, tail @ ..]</code> (or <code>rest</code> in <code>[first, rest @ ..]</code>) is a <code>&amp;[i32]</code>: in the Memory view, each recursive call's <code>s</code> points at the same buffer with a larger offset and a smaller length.</p>
+<p>The compiler checks exhaustiveness for slices too. In the <b>Broken</b> variant, <code>[head, tail @ ..]</code> needs at least one element, so the empty slice is not covered: E0004. The recursion would reach it on every call, because <code>tail</code> eventually has length 0. Compare the lab <i>Exhaustive matching</i> for enums.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn describe(s: &[i32]) -> String {
+    match s {
+        [] => String::from("empty"),
+        [x] => format!("one: {x}"),
+        [first, .., last] => format!("{first}..{last}"),
+    }
+}
+
+fn sum(s: &[i32]) -> i32 {
+    match s {
+        [] => 0,
+        [head, tail @ ..] => head + sum(tail),
+    }
+}
+
+fn main() {
+    let v = vec![3, 5, 7];
+    println!("{}", describe(&v));
+    println!("{}", describe(&v[..1]));
+    println!("{}", describe(&[]));
+    println!("sum = {}", sum(&v));
+}`,
+      steps: [
+        S(17, [spMain()], [spBuf()]),
+        S(5, [f("describe", [v("s", "&[i32]", "ref", "ptr +0 · len 3", "h1"), v("first", "&i32", "ref", "ptr +0 → 3", "h1"), v("last", "&i32", "ref", "ptr +2 → 7", "h1")]), spMain()], [spBuf()],
+          { n: "Length 3: `[]` and `[x]` don't fit, `[first, .., last]` does. `..` skips the 5. `first` and `last` point at elements 0 and 2." }),
+        S(18, [spMain()], [spBuf()], { o: "3..7" }),
+        S(4, [f("describe", [v("s", "&[i32]", "ref", "ptr +0 · len 1", "h1"), v("x", "&i32", "ref", "ptr +0 → 3", "h1")]), spMain()], [spBuf()],
+          { n: "`&v[..1]` is a slice of length 1, so `[x]` matches. `[first, .., last]` needs at least 2." }),
+        S(19, [spMain()], [spBuf()], { o: "one: 3" }),
+        S(3, [f("describe", [v("s", "&[i32]", "val", "len 0")]), spMain()], [spBuf()],
+          { n: "`&[]` is an empty slice that doesn't point into `v` at all. `[]` matches length 0." }),
+        S(20, [spMain()], [spBuf()], { o: "empty" }),
+        S(12, [spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1"), v("tail", "&[i32]", "ref", "ptr +1 · len 2", "h1")]), spMain()], [spBuf()],
+          { n: "`[head, tail @ ..]`: `head` is element 0, and `tail` is a sub-slice of the same buffer starting at offset 1. No copy." }),
+        S(12, [spSum(1, 2, [v("head", "&i32", "ref", "→ 5", "h1"), v("tail", "&[i32]", "ref", "ptr +2 · len 1", "h1")]), spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1")]), spMain()], [spBuf()],
+          { n: "The recursive call gets `tail`. Same buffer, offset 1, length 2. It splits again." }),
+        S(12, [spSum(2, 1, [v("head", "&i32", "ref", "→ 7", "h1"), v("tail", "&[i32]", "val", "len 0")]), spSum(1, 2, [v("head", "&i32", "ref", "→ 5", "h1")]), spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1")]), spMain()], [spBuf()]),
+        S(11, [spSum(3, 0), spSum(2, 1, [v("head", "&i32", "ref", "→ 7", "h1")]), spSum(1, 2, [v("head", "&i32", "ref", "→ 5", "h1")]), spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1")]), spMain()], [spBuf()],
+          { n: "Length 0: the `[]` arm returns 0. The calls unwind: 7 + 0, 5 + 7, 3 + 12." }),
+        S(21, [spMain()], [spBuf()], { o: "sum = 15" }),
+        S(22, [f("main", [v("v", "Vec<i32>", "dropped")])], [spBuf("freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn sum(s: &[i32]) -> i32 {
+    match s {
+        [head, tail @ ..] => head + sum(tail),
+    }
+}
+
+fn main() {
+    let v = vec![3, 5, 7];
+    println!("sum = {}", sum(&v));
+}`,
+      err: {
+        kind: "compile", lines: [2],
+        text: `error[E0004]: non-exhaustive patterns: \`&[]\` not covered
+ --> src/main.rs:2:11
+  |
+2 |     match s {
+  |           ^ pattern \`&[]\` not covered
+  |
+  = note: the matched value is of type \`&[i32]\`
+help: ensure that all possible cases are being handled by adding a match arm with a wildcard pattern or an explicit pattern as shown
+  |
+3 ~         [head, tail @ ..] => head + sum(tail),
+4 ~         &[] => todo!(),
+  |`,
+      },
+      steps: [
+        S(8, [spMain()], [spBuf()]),
+        S(3, [spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1"), v("tail", "&[i32]", "ref", "ptr +1 · len 2", "h1")]), spMain()], [spBuf()],
+          { n: "`[head, tail @ ..]` matches any slice with at least one element." }),
+        S(2, [f("sum", [v("s", "&[i32]", "bad", "len 0 · no arm")]), spSum(2, 1, [v("head", "&i32", "ref", "→ 7", "h1")]), spSum(1, 2, [v("head", "&i32", "ref", "→ 5", "h1")]), spSum(0, 3, [v("head", "&i32", "ref", "→ 3", "h1")]), spMain()], [spBuf()],
+          { n: "Every recursion shortens the slice, so it reaches length 0, and no arm matches `&[]`. rustc sees this from the patterns alone and rejects the `match`: E0004. Add `[] => 0`." }),
+      ],
+    },
+  ],
+});
+}

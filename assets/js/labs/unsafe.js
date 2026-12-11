@@ -398,3 +398,130 @@ note: required by a bound in \`spawn\``,
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ EXTERN C */
+const ecBuf = (s = "live") => hp("h1", "[u8; 7]", "f e r r i s \\0", "CString · 6 chars + NUL", s);
+
+RF.lab({
+  id: "extern-c", cat: "unsafe", title: "Calling C: extern \"C\" and CString",
+  q: "C's `strlen` is declared in an `extern \"C\"` block, and you pass it a valid `CString`. Do you still need `unsafe` to call it?",
+  opts: ["No: the pointer comes from a `CString`, so the compiler knows it's valid", "Yes: every function in an `extern` block is unsafe to call, because rustc can't check what C does with the pointer", "Only on edition 2024"],
+  ans: 1,
+  why: "rustc never sees C's source. It only has the signature you wrote, and it can't check that the signature is right, that the pointer is still alive, or that the string ends in a NUL byte. So every call to a foreign function is `unsafe`, and the `// SAFETY:` comment says why this call is fine.",
+  key: "Foreign functions are always `unsafe` to call. `CString` gives you a NUL-terminated heap buffer for C, and it must outlive every pointer you hand out with `as_ptr()`.",
+  explain: `<p>An <code>extern "C"</code> block declares functions that live in another library and use the C calling convention. <code>strlen</code> and <code>abs</code> come from the C standard library, which Rust programs link by default, so no build script is needed. Types come from <code>std::ffi</code>: <code>c_char</code> and <code>c_int</code> match the platform's C types.</p>
+<p>C strings end with a 0 byte and have no length. Rust's <code>&amp;str</code> has a length and no terminator. <code>CString::new("ferris")</code> copies the bytes into a new heap buffer and adds the <code>\\0</code>: 7 bytes for 6 characters. It fails if the input already contains a 0 byte. <code>.as_ptr()</code> gives C a <code>*const c_char</code> to that buffer, and <code>CStr::from_ptr</code> goes the other way, reading up to the NUL.</p>
+<ul><li><b>Every call is <code>unsafe</code></b>. rustc trusts the signature you wrote and can't see what C does. Calling outside <code>unsafe</code> is E0133 (<b>No unsafe</b> variant).</li><li><b>The classic bug</b>: <code>CString::new("hi").unwrap().as_ptr()</code>. The <code>CString</code> is a temporary, dropped at the end of the statement, so the pointer dangles at once. rustc warns (<b>Dangling</b> variant). The fix is to bind the <code>CString</code> to a variable that outlives the pointer, as <code>name</code> does.</li><li>Edition 2024 writes the block as <code>unsafe extern "C" { .. }</code>, to make clear that you vouch for the signatures. These labs use edition 2021, where plain <code>extern</code> is fine.</li></ul>
+<p>Raw pointers themselves are covered in <b>Raw pointers: *const T and *mut T</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::ffi::{c_char, c_int, CStr, CString};
+
+extern "C" {
+    fn strlen(s: *const c_char) -> usize;
+    fn abs(x: c_int) -> c_int;
+}
+
+fn main() {
+    let name = CString::new("ferris").unwrap();
+    println!("bytes: {:?}", name.as_bytes_with_nul());
+    let p = name.as_ptr();
+    // SAFETY: p points into \`name\`, which is alive and ends in a NUL byte.
+    let n = unsafe { strlen(p) };
+    println!("strlen: {n}");
+    // SAFETY: abs takes a plain int. -42 is not INT_MIN, so it can't overflow.
+    let a = unsafe { abs(-42) };
+    println!("abs: {a}");
+    // SAFETY: p is still valid and NUL-terminated, and \`name\` outlives \`back\`.
+    let back = unsafe { CStr::from_ptr(p) };
+    println!("back in Rust: {}", back.to_str().unwrap());
+}`,
+      steps: [
+        S(9, [f("main", [v("name", "CString", "own", null, "h1")])], [ecBuf()],
+          { n: "`CString::new` copies `\"ferris\"` to the heap and appends a 0 byte. 6 characters, 7 bytes. It returns a `Result` because a string with a 0 byte inside can't be a C string." }),
+        S(10, [f("main", [v("name", "CString", "own", null, "h1")])], [ecBuf()],
+          { o: "bytes: [102, 101, 114, 114, 105, 115, 0]", n: "The trailing `0` is the NUL terminator. That's how C finds the end." }),
+        S(11, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1")])], [ecBuf()],
+          { n: "`as_ptr()` is safe: it just returns the buffer's address. `name` still owns the buffer, and the borrow checker doesn't track `p`." }),
+        S(13, [f("strlen (C)", [v("s", "*const c_char", "ref", "raw → buffer", "h1")]), f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "uninit")])], [ecBuf()],
+          { n: "Calling into C needs `unsafe`. C's `strlen` walks the bytes until it hits the 0. If the buffer were freed or had no NUL, it would read past the end, and rustc can't check either." }),
+        S(14, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "val", "6")])], [ecBuf()],
+          { o: "strlen: 6", n: "6: `strlen` doesn't count the terminator." }),
+        S(16, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "val", "6"), v("a", "c_int", "val", "42")])], [ecBuf()],
+          { n: "`abs` takes no pointers, but it's still `unsafe` to call: every foreign function is. The SAFETY comment notes the one way C's `abs` can misbehave: `abs(INT_MIN)` overflows." }),
+        S(17, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "val", "6"), v("a", "c_int", "val", "42")])], [ecBuf()],
+          { o: "abs: 42" }),
+        S(19, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "val", "6"), v("a", "c_int", "val", "42"), v("back", "&CStr", "ref", null, "h1")])], [ecBuf()],
+          { n: "`CStr::from_ptr` is the way back: it scans for the NUL and gives a borrowed `&CStr`. No copy. It's `unsafe` for the same reason as `strlen`, and the returned reference must not outlive `name`." }),
+        S(20, [f("main", [v("name", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1"), v("n", "usize", "val", "6"), v("a", "c_int", "val", "42"), v("back", "&CStr", "ref", null, "h1")])], [ecBuf()],
+          { o: "back in Rust: ferris", n: "`to_str()` checks the bytes are UTF-8 and returns a `&str` without the NUL." }),
+        S(21, [f("main", [v("name", "CString", "dropped"), v("p", "*const c_char", "end"), v("n", "usize", "dropped"), v("a", "c_int", "dropped"), v("back", "&CStr", "end")])], [ecBuf("freed")],
+          { n: "`name` drops and frees the buffer. `p` and `back` were last used before this, so nothing dangles while in use." }),
+      ],
+    },
+    {
+      id: "dangling", name: "Dangling",
+      code: `use std::ffi::CString;
+
+fn main() {
+    let p = CString::new("hi").unwrap().as_ptr();
+    println!("p is null: {}", p.is_null());
+}`,
+      err: {
+        kind: "warn", lines: [4],
+        text: `warning: this creates a dangling pointer because temporary \`CString\` is dropped at end of statement
+ --> src/main.rs:4:41
+  |
+4 |     let p = CString::new("hi").unwrap().as_ptr();
+  |             --------------------------- ^^^^^^ pointer created here
+  |             |
+  |             this \`CString\` is dropped at end of statement
+  |
+  = help: bind the \`CString\` to a variable such that it outlives the pointer returned by \`as_ptr\`
+  = note: a dangling pointer is safe, but dereferencing one is undefined behavior
+  = note: \`#[warn(dangling_pointers_from_temporaries)]\` on by default`,
+      },
+      steps: [
+        S(4, [f("main", [v("(temp)", "CString", "own", null, "h1"), v("p", "*const c_char", "ref", "raw → buffer", "h1")])], [hp("h1", "[u8; 3]", "h i \\0", "CString · 2 chars + NUL")],
+          { n: "The `CString` is never bound to a variable. It's a temporary, and it lives only until the end of this statement. `as_ptr()` takes its address." }),
+        S(4, [f("main", [v("(temp)", "CString", "dropped"), v("p", "*const c_char", "bad", "dangling", "h1")])], [hp("h1", "[u8; 3]", "h i \\0", "CString · 2 chars + NUL", "freed")],
+          { n: "At the `;` the temporary drops and frees its buffer. `p` already points at freed memory. Passing it to `strlen` would be undefined behaviour. rustc's `dangling_pointers_from_temporaries` lint warns here." }),
+        S(5, [f("main", [v("p", "*const c_char", "bad", "dangling", "h1")])], [hp("h1", "[u8; 3]", "h i \\0", "CString · 2 chars + NUL", "freed")],
+          { o: "p is null: false", n: "`is_null` only looks at the address, so it's safe, and the address isn't null. A dangling pointer looks exactly like a good one. Fix: `let name = CString::new(\"hi\").unwrap(); let p = name.as_ptr();`" }),
+        S(6, [f("main", [v("p", "*const c_char", "end")])], [hp("h1", "[u8; 3]", "h i \\0", "CString · 2 chars + NUL", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "No unsafe",
+      code: `use std::ffi::{c_char, CString};
+
+extern "C" {
+    fn strlen(s: *const c_char) -> usize;
+}
+
+fn main() {
+    let name = CString::new("ferris").unwrap();
+    let n = strlen(name.as_ptr());
+    println!("strlen: {n}");
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0133]: call to unsafe function \`strlen\` is unsafe and requires unsafe function or block
+ --> src/main.rs:9:13
+  |
+9 |     let n = strlen(name.as_ptr());
+  |             ^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+  |
+  = note: consult the function's documentation for information on how to avoid undefined behavior`,
+      },
+      steps: [
+        S(8, [f("main", [v("name", "CString", "own", null, "h1")])], [ecBuf()]),
+        S(9, [f("main", [v("name", "CString", "own", null, "h1"), v("n", "usize", "bad", "call outside unsafe")])], [ecBuf()],
+          { n: "`name.as_ptr()` is fine, and the pointer is valid. But rustc can't know that `strlen` only reads up to the NUL, or that the signature on line 4 matches the real C function. Every foreign function is `unsafe` to call: wrap it in `unsafe { .. }` with a SAFETY comment." }),
+      ],
+    },
+  ],
+});
+}

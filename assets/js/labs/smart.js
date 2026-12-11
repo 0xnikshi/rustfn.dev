@@ -369,3 +369,110 @@ help: consider changing this to be a mutable reference
     },
   ],
 });
+
+{
+/* ------------------------------------------------------------------ rc-make-mut */
+const rmBox = (id, len, strong, to, s = "live") => hp(id, "RcBox<Vec<i32>>", `Vec { len ${len} }`, `strong ${strong} · weak 0`, s, to);
+const rmBuf = (id, list, s = "live") => hp(id, "Vec buffer", list, `len ${list.split(",").length}`, s);
+const rmA = () => v("a", "Rc<Vec<i32>>", "rc", null, "h3");
+const rmB = () => v("b", "Rc<Vec<i32>>", "rc", null, "h1");
+const rmOld = (strong) => [rmBox("h1", 3, strong, "h2"), rmBuf("h2", "[1, 2, 3]")];
+const rmNew = (list) => [rmBox("h3", list.split(",").length, 1, "h4"), rmBuf("h4", list)];
+const rmBefore = () => v("before", "*const Vec<i32>", "ref", null, "h3");
+RF.lab({
+  id: "rc-make-mut", cat: "smart", title: "Clone-on-write with Rc::make_mut",
+  q: "`a` and `b` are two `Rc`s to the same `vec![1, 2, 3]`. What does `Rc::make_mut(&mut a).push(4)` do?",
+  opts: ["It pushes into the shared Vec, so `b` sees `[1, 2, 3, 4]` too", "It clones the Vec into a new allocation for `a`, then pushes: `b` still sees `[1, 2, 3]`", "It panics because the `Rc` is shared"],
+  ans: 1,
+  why: "`make_mut` checks the strong count. With 2 owners, mutating in place would change `b`'s data behind its back, so it clones the value into a fresh `Rc` that only `a` owns, and returns `&mut` to that. If `a` had been the only owner, it would have mutated in place with no clone.",
+  key: "`Rc::make_mut` gives you `&mut T`: in place when the `Rc` is unique, after a clone when it's shared. You pay for a copy only when someone else is still looking.",
+  explain: `<p><code>Rc</code> only hands out shared access, so <code>a.push(4)</code> doesn't compile (the <b>Broken</b> variant). <code>RefCell</code> is one way out: every owner sees the change. <code>Rc::make_mut(&amp;mut a)</code> is the other: it's <b>clone-on-write</b>, like <code>Cow::to_mut</code> in the <code>cow</code> lab.</p>
+<ul><li>Strong count 1 (and no <code>Weak</code>s): nobody else can see the value, so <code>make_mut</code> returns <code>&amp;mut T</code> into the existing allocation.</li><li>Strong count above 1: it calls <code>T::clone</code>, puts the copy in a new <code>Rc</code>, points <code>a</code> at it and drops <code>a</code>'s share of the old one. The other owners keep the old value, unchanged.</li></ul>
+<p><code>Rc::try_unwrap(rc)</code> is the owning version of the same check: <code>Ok(T)</code> moves the value out if this was the last strong <code>Rc</code>, and <code>Err(rc)</code> hands the <code>Rc</code> back untouched if anyone else still holds one.</p>
+<p>The program never prints an address. It prints facts that don't depend on the allocator: <code>Rc::ptr_eq</code>, strong counts, and whether <code>a</code> still points at the same box after the second <code>make_mut</code>. <code>make_mut</code> needs <code>T: Clone</code>, and <code>Arc::make_mut</code> works the same way across threads.</p>`,
+  variants: [
+    {
+      id: "works", name: "make_mut",
+      code: `use std::rc::Rc;
+
+fn main() {
+    let mut a = Rc::new(vec![1, 2, 3]);
+    let b = Rc::clone(&a);
+    println!("strong before: {}", Rc::strong_count(&a));
+    Rc::make_mut(&mut a).push(4);
+    println!("a = {:?}, b = {:?}", a, b);
+    println!("same allocation: {}", Rc::ptr_eq(&a, &b));
+    println!("strong: a {}, b {}", Rc::strong_count(&a), Rc::strong_count(&b));
+    let before = Rc::as_ptr(&a);
+    Rc::make_mut(&mut a).push(5);
+    println!("a = {:?}, cloned again: {}", a, before != Rc::as_ptr(&a));
+    let c = Rc::clone(&b);
+    let r = Rc::try_unwrap(b);
+    println!("try_unwrap with strong 2: is_err = {}", r.is_err());
+    let b = r.unwrap_err();
+    drop(c);
+    let v = Rc::try_unwrap(b).unwrap();
+    println!("try_unwrap with strong 1: Ok({:?})", v);
+}`,
+      steps: [
+        S(4, [f("main", [v("a", "Rc<Vec<i32>>", "rc", null, "h1")])], rmOld(1),
+          { n: "Two allocations: the RcBox with the counts and the `Vec` header, and the buffer that holds the elements." }),
+        S(5, [f("main", [v("a", "Rc<Vec<i32>>", "rc", null, "h1"), rmB()])], rmOld(2),
+          { n: "`Rc::clone` copies the pointer. Both handles see the same Vec, and the strong count is 2." }),
+        S(6, [f("main", [v("a", "Rc<Vec<i32>>", "rc", null, "h1"), rmB()])], rmOld(2), { o: "strong before: 2" }),
+        S(7, [f("main", [v("a", "Rc<Vec<i32>>", "mut", null, "h3"), rmB()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4]")],
+          { n: "`make_mut` sees strong 2. Pushing in place would change `b`'s Vec too, so it clones the Vec into a new RcBox, points `a` at it, and drops `a`'s share of the old one. Then `push(4)` runs on the copy. Two allocations became four." }),
+        S(8, [f("main", [rmA(), rmB()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4]")], { o: "a = [1, 2, 3, 4], b = [1, 2, 3]", n: "`b` is untouched. That's the point: the write only affected the owner that asked for it." }),
+        S(9, [f("main", [rmA(), rmB()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4]")], { o: "same allocation: false", n: "`Rc::ptr_eq` compares which box each `Rc` points at, without printing addresses." }),
+        S(10, [f("main", [rmA(), rmB()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4]")], { o: "strong: a 1, b 1", n: "Each box now has exactly one owner." }),
+        S(11, [f("main", [rmA(), rmB(), rmBefore()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4]")],
+          { n: "`before` remembers which box `a` points at, so we can check whether the next `make_mut` moves it." }),
+        S(12, [f("main", [v("a", "Rc<Vec<i32>>", "mut", null, "h3"), rmB(), rmBefore()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "This time `a` is the only owner (strong 1, no `Weak`s). Nobody else can see the Vec, so `make_mut` returns `&mut` into the same box. No clone, no new RcBox." }),
+        S(13, [f("main", [rmA(), rmB(), rmBefore()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4, 5]")], { o: "a = [1, 2, 3, 4, 5], cloned again: false" }),
+        S(14, [f("main", [rmA(), rmB(), rmBefore(), v("c", "Rc<Vec<i32>>", "rc", null, "h1")])], [...rmOld(2), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "`c` shares `b`'s box, so its strong count is back to 2." }),
+        S(15, [f("main", [rmA(), v("b", "Rc<Vec<i32>>", "moved", "moved → try_unwrap"), rmBefore(), v("c", "Rc<Vec<i32>>", "rc", null, "h1"), v("r", "Result<Vec<i32>, Rc<Vec<i32>>>", "rc", "Err(Rc)", "h1")])], [...rmOld(2), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "`try_unwrap` takes `b` by value. `c` still holds the box, so the Vec can't be moved out. It returns `Err(b)`: the same `Rc`, given back unchanged." }),
+        S(16, [f("main", [rmA(), rmBefore(), v("c", "Rc<Vec<i32>>", "rc", null, "h1"), v("r", "Result<Vec<i32>, Rc<Vec<i32>>>", "rc", "Err(Rc)", "h1")])], [...rmOld(2), ...rmNew("[1, 2, 3, 4, 5]")], { o: "try_unwrap with strong 2: is_err = true" }),
+        S(17, [f("main", [rmA(), rmBefore(), v("c", "Rc<Vec<i32>>", "rc", null, "h1"), v("r", "Result<Vec<i32>, Rc<Vec<i32>>>", "moved", "unwrapped"), rmB()])], [...rmOld(2), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "`unwrap_err` takes the `Rc` back out of the `Err`. The new `b` shadows the old name." }),
+        S(18, [f("main", [rmA(), rmBefore(), v("c", "Rc<Vec<i32>>", "moved", "moved → drop()"), rmB()])], [...rmOld(1), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "Dropping `c` brings the count down to 1. `b` is the last owner." }),
+        S(19, [f("main", [rmA(), rmBefore(), v("b", "Rc<Vec<i32>>", "moved", "moved → try_unwrap"), v("v", "Vec<i32>", "own", null, "h2")])], [rmBox("h1", 3, 0, null, "freed"), rmBuf("h2", "[1, 2, 3]"), ...rmNew("[1, 2, 3, 4, 5]")],
+          { n: "Strong 1, so `try_unwrap` returns `Ok`. The `Vec` header moves out of the RcBox into `v`, and the RcBox is freed. The element buffer isn't copied: `v` now owns it." }),
+        S(20, [f("main", [rmA(), rmBefore(), v("v", "Vec<i32>", "own", null, "h2")])], [rmBox("h1", 3, 0, null, "freed"), rmBuf("h2", "[1, 2, 3]"), ...rmNew("[1, 2, 3, 4, 5]")], { o: "try_unwrap with strong 1: Ok([1, 2, 3])" }),
+        S(21, [f("main", [v("a", "Rc<Vec<i32>>", "dropped"), v("v", "Vec<i32>", "dropped")])], [rmBox("h1", 3, 0, null, "freed"), rmBuf("h2", "[1, 2, 3]", "freed"), rmBox("h3", 5, 0, "h4", "freed"), rmBuf("h4", "[1, 2, 3, 4, 5]", "freed")],
+          { n: "`v` frees its buffer. `a`'s count hits 0, so its RcBox and buffer are freed too." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::rc::Rc;
+
+fn main() {
+    let a = Rc::new(vec![1, 2, 3]);
+    let b = Rc::clone(&a);
+    a.push(4);
+    println!("a = {:?}, b = {:?}", a, b);
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0596]: cannot borrow data in an \`Rc\` as mutable
+ --> src/main.rs:6:5
+  |
+6 |     a.push(4);
+  |     ^ cannot borrow as mutable
+  |
+  = help: trait \`DerefMut\` is required to modify through a dereference, but it is not implemented for \`Rc<Vec<i32>>\``,
+      },
+      steps: [
+        S(5, [f("main", [v("a", "Rc<Vec<i32>>", "rc", null, "h1"), rmB()])], rmOld(2),
+          { n: "Two `Rc`s, one Vec, strong count 2." }),
+        S(6, [f("main", [v("a", "Rc<Vec<i32>>", "bad", "&mut via Rc", "h1"), rmB()])], rmOld(2),
+          { n: "`push` needs `&mut Vec`, and `Rc` only implements `Deref`, not `DerefMut`. If it worked, `b` would see its Vec change under it. Even with strong 1, the compiler can't know the count, so it always refuses. Use `Rc::make_mut` for copy-on-write, or `Rc<RefCell<Vec<i32>>>` if both owners should see the change." }),
+      ],
+    },
+  ],
+});
+}

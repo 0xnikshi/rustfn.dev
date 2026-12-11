@@ -942,3 +942,153 @@ help: alternatively, consider constraining \`unit\` so it does not apply to trai
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ OPERATOR OVERLOADING */
+const opPt = (n, val) => v(n, "Point", "val", val);
+const opM = (n, val, to, s = "own") => v(n, "Money", s, val, to);
+const opBuf = (id, s = "live") => hp(id, "String buf", '"EUR"', "len 3 · cap 3", s);
+
+RF.lab({
+  id: "operator-overloading", cat: "traits", title: "Operator overloading: impl Add",
+  q: "`Money` holds a `String` and has `impl Add for Money`. After `let total = m1 + m2;`, can you still use `m1`?",
+  opts: ["Yes: `+` only reads its operands", "No: `m1 + m2` is `Add::add(m1, m2)`, which takes both by value, so both are moved", "Only `m2` is moved, `m1` is borrowed as `self`"],
+  ans: 1,
+  why: "Operators are trait method calls. `a + b` becomes `Add::add(a, b)`, and `add` takes `self` and `other` by value. For a `Copy` type like `Point` that's a copy and nothing changes. For `Money`, both values move into `add`, so `m1` can't be used afterwards. Implement `Add` for `&Money` instead and write `&m1 + &m2` to borrow.",
+  key: "`a + b` is `Add::add(a, b)`: both sides by value. Fine for `Copy` types. For owning types, implement `Add` on references so `&a + &b` borrows.",
+  explain: `<p>Rust has no special operator syntax to declare. Each operator maps to a trait in <code>std::ops</code>: <code>+</code> is <code>Add</code>, <code>+=</code> is <code>AddAssign</code>, <code>==</code> is <code>PartialEq</code>, <code>[i]</code> is <code>Index</code>. Implement the trait and the operator works for your type. <code>type Output</code> says what <code>a + b</code> evaluates to.</p>
+<p><code>Add::add</code> takes <code>self</code> by value, so the operands are passed the same way as any other by-value argument (see <b>Ownership and functions</b>). <code>Point</code> is <code>Copy</code>: <code>a + b</code> copies 8 bytes each and <code>a</code> stays usable. <code>Money</code> owns a heap buffer, so in the <b>By value</b> variant <code>m1 + m2</code> moves both. That's E0382 on the next use of <code>m1</code>.</p>
+<ul><li><b>Borrow instead</b>: <code>impl Add&lt;&amp;Money&gt; for &amp;Money</code> makes <code>self</code> a <code>&amp;Money</code>. Now <code>&amp;m1 + &amp;m2</code> reads both and builds a new <code>Money</code>. The cost is one clone of the currency string.</li><li><b><code>+=</code></b> is <code>AddAssign::add_assign(&amp;mut total, &amp;m2)</code>. It changes <code>total</code> in place: no new value, no new allocation.</li></ul>
+<p>The standard library does the same for <code>String</code>: <code>s1 + &amp;s2</code> moves <code>s1</code> (and reuses its buffer) but only borrows <code>s2</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Borrowing +",
+      code: `use std::ops::{Add, AddAssign};
+
+#[derive(Debug, Clone, Copy)]
+struct Point { x: i32, y: i32 }
+
+impl Add for Point {
+    type Output = Point;
+    fn add(self, other: Point) -> Point {
+        Point { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+struct Money { cents: i64, currency: String }
+
+impl Add<&Money> for &Money {
+    type Output = Money;
+    fn add(self, other: &Money) -> Money {
+        Money { cents: self.cents + other.cents, currency: self.currency.clone() }
+    }
+}
+
+impl AddAssign<&Money> for Money {
+    fn add_assign(&mut self, other: &Money) {
+        self.cents += other.cents;
+    }
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    let b = Point { x: 10, y: 20 };
+    let c = a + b;
+    println!("{c:?}, a is still {a:?}");
+    let m1 = Money { cents: 250, currency: String::from("EUR") };
+    let m2 = Money { cents: 100, currency: String::from("EUR") };
+    let mut total = &m1 + &m2;
+    total += &m2;
+    println!("total {} {}", total.cents, total.currency);
+    println!("m1 is still {} {}", m1.cents, m1.currency);
+}`,
+      steps: [
+        S(29, [f("main", [opPt("a", "(1, 2)")])], [],
+          { n: "A `Point` is two `i32`s on the stack, 8 bytes. It derives `Copy`." }),
+        S(30, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)")])], []),
+        S(9, [f("<Point as Add>::add", [opPt("self", "(1, 2)"), opPt("other", "(10, 20)")]), f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), v("c", "Point", "uninit")])], [],
+          { n: "`a + b` is just `Add::add(a, b)`. Both parameters are by value, so `self` and `other` get **copies** of `a` and `b`. Because `Point` is `Copy`, the originals stay valid." }),
+        S(31, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)")])], [],
+          { n: "`type Output = Point`, so `a + b` evaluates to a new `Point`." }),
+        S(32, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)")])], [],
+          { o: "Point { x: 11, y: 22 }, a is still Point { x: 1, y: 2 }" }),
+        S(33, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1")])], [opBuf("h1")],
+          { n: "`Money` is not `Copy`: its `currency` owns a heap buffer. Copying the struct bit by bit would give two owners of one buffer." }),
+        S(34, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2")])], [opBuf("h1"), opBuf("h2")]),
+        S(18, [f("<&Money as Add>::add", [v("self", "&Money", "ref", null, "@main.m1"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), v("total", "Money", "uninit")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+          { n: "Here `Add` is implemented for `&Money`, so `&m1 + &m2` passes two references. Nothing moves. The new `Money` needs its own string, so `clone()` allocates a third buffer." }),
+        S(35, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "350, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+          { n: "`total` owns the new buffer. `m1` and `m2` still own theirs." }),
+        S(24, [f("<Money as AddAssign>::add_assign", [v("self", "&mut Money", "mut", null, "@main.total"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+          { n: "`total += &m2` is `AddAssign::add_assign(&mut total, &m2)`. It changes `total` in place: 350 + 100 = 450. No new `Money`, no new buffer." }),
+        S(37, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+          { o: "total 450 EUR" }),
+        S(38, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+          { o: "m1 is still 250 EUR", n: "`m1` was only borrowed by `+`, so it's still whole." }),
+        S(39, [f("main", [v("a", "Point", "dropped"), v("b", "Point", "dropped"), v("c", "Point", "dropped"), v("m1", "Money", "dropped"), v("m2", "Money", "dropped"), v("total", "Money", "dropped")])], [opBuf("h1", "freed"), opBuf("h2", "freed"), opBuf("h3", "freed")],
+          { n: "`total`, `m2`, then `m1` drop, in reverse order. Three buffers, three owners, three frees." }),
+      ],
+    },
+    {
+      id: "broken", name: "By value",
+      code: `use std::ops::Add;
+
+#[derive(Debug, Clone, Copy)]
+struct Point { x: i32, y: i32 }
+
+impl Add for Point {
+    type Output = Point;
+    fn add(self, other: Point) -> Point {
+        Point { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+struct Money { cents: i64, currency: String }
+
+impl Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Money { cents: self.cents + other.cents, currency: self.currency }
+    }
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    let b = Point { x: 10, y: 20 };
+    let c = a + b;
+    println!("{c:?}, a is still {a:?}");
+    let m1 = Money { cents: 250, currency: String::from("EUR") };
+    let m2 = Money { cents: 100, currency: String::from("EUR") };
+    let total = m1 + m2;
+    println!("total {} {}", total.cents, total.currency);
+    println!("m1 is still {} {}", m1.cents, m1.currency);
+}`,
+      err: {
+        kind: "compile", lines: [29, 31],
+        text: `error[E0382]: borrow of moved value: \`m1\`
+  --> src/main.rs:31:45
+   |
+27 |     let m1 = Money { cents: 250, currency: String::from("EUR") };
+   |         -- move occurs because \`m1\` has type \`Money\`, which does not implement the \`Copy\` trait
+28 |     let m2 = Money { cents: 100, currency: String::from("EUR") };
+29 |     let total = m1 + m2;
+   |                 ------- \`m1\` moved due to usage in operator
+30 |     println!("total {} {}", total.cents, total.currency);
+31 |     println!("m1 is still {} {}", m1.cents, m1.currency);
+   |                                             ^^^^^^^^^^^ value borrowed here after move`,
+      },
+      steps: [
+        S(25, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)")])], [],
+          { n: "Same as before: `a + b` copies both `Point`s into `add`. `a` is still fine on the next line." }),
+        S(28, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2")])], [opBuf("h1"), opBuf("h2")]),
+        S(18, [f("<Money as Add>::add", [opM("self", "250, currency", "h1"), opM("other", "100, currency", "h2")]), f("main", [opM("m1", null, null, "moved"), opM("m2", null, null, "moved"), v("total", "Money", "uninit")])], [opBuf("h1"), opBuf("h2")],
+          { n: "Now `Add` is implemented for `Money` itself. `m1 + m2` is `Add::add(m1, m2)` with both by value, and `Money` isn't `Copy`, so both **move** into `add`. `self` and `other` own the buffers now." }),
+        S(29, [f("main", [opM("m1", null, null, "moved"), opM("m2", null, null, "moved"), opM("total", "350, currency", "h1")])], [opBuf("h1"), opBuf("h2", "freed")],
+          { n: "`self.currency` moved into the result, so `total` reuses `m1`'s old buffer. `other` was dropped at the end of `add`, which freed `m2`'s buffer." }),
+        S(31, [f("main", [opM("m1", "moved: can't use", null, "bad"), opM("m2", null, null, "moved"), opM("total", "350, currency", "h1")])], [opBuf("h1"), opBuf("h2", "freed")],
+          { n: "`m1` was moved on line 29, and its buffer now belongs to `total`. Reading `m1.currency` is E0382. Fix it by implementing `Add` for `&Money` and writing `&m1 + &m2`, as in **Borrowing +**." }),
+      ],
+    },
+  ],
+});
+}

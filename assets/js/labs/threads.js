@@ -1102,3 +1102,221 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ sync-channel */
+const scT = (st, l, vars = []) => f("thread #1", vars, { st, l });
+const scM = (st, l, vars = []) => f("main", vars, { st, l });
+const scQ = (queue, senders, cap = 2, s = "live") => hp("h1", "sync_channel<i32>", queue, `capacity ${cap} · senders ${senders} · receiver 1`, s);
+const scTx = () => v("tx", "SyncSender<i32>", "rc", null, "h1");
+const scRx = () => v("rx", "Receiver<i32>", "own", null, "h1");
+const scProd = (st, val) => v("producer", "JoinHandle<()>", st, val);
+const scMain = (st, l, extra = []) => scM(st, l, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), scRx(), scProd("own", "thread #1"), ...extra]);
+const scWork = (st, l, i) => scT(st, l, [scTx(), v("i", "i32", "val", `${i}`)]);
+const scRendezvous = (ctor) => `use std::sync::mpsc;
+
+fn main() {
+    let (tx, rx) = mpsc::${ctor};
+    println!("sending");
+    tx.send(1).unwrap();
+    println!("sent");
+    println!("got {}", rx.recv().unwrap());
+}`;
+RF.lab({
+  id: "sync-channel", cat: "threads", kind: "threads", title: "Bounded channels: sync_channel and backpressure",
+  q: "A producer sends 4 messages into `mpsc::sync_channel(2)` while `main` sleeps for 50 ms. What does the producer do during that time?",
+  opts: ["It sends all 4: channels never block the sender", "It sends 2, then blocks in `send` until `main` receives one", "`send` returns `Err` for messages 3 and 4"],
+  ans: 1,
+  why: "A `sync_channel(2)` holds at most 2 messages. Once the queue is full, `send` blocks the sending thread until the receiver takes a message and frees a slot. Nothing is lost and nothing errors: the producer just waits.",
+  key: "`sync_channel(n)` caps the queue at `n` messages, so a fast producer is slowed down to the consumer's pace (backpressure). `sync_channel(0)` makes every `send` wait for a matching `recv`.",
+  explain: `<p>The <code>channels</code> lab uses <code>mpsc::channel()</code>, which is <b>unbounded</b>: <code>send</code> never waits, and if the consumer is slow the queue just keeps growing in memory. <code>mpsc::sync_channel(n)</code> is <b>bounded</b>: it has room for <code>n</code> messages, and a <code>send</code> into a full queue blocks until <code>recv</code> makes room.</p>
+<p>That blocking is <b>backpressure</b>: a fast producer can't run ahead of a slow consumer by more than <code>n</code> messages, so memory use stays fixed. In the Timeline, the producer's lane turns amber (blocked) while the queue in the heap column is full.</p>
+<p>Only <code>main</code> prints, and it receives in the order the producer sent, so the output is the same on every run even though the threads interleave differently.</p>
+<p><code>sync_channel(0)</code> is a <b>rendezvous</b> channel: it has no buffer at all, so <code>send</code> returns only when another thread is inside <code>recv</code> at the same moment. The <b>Rendezvous</b> variant sends and receives on the same thread, so <code>send</code> waits for a <code>recv</code> that can never start. The <b>Unbounded</b> variant runs the same code with <code>channel()</code> and finishes.</p>`,
+  variants: [
+    {
+      id: "works", name: "Bounded (2)",
+      code: `use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let producer = thread::spawn(move || {
+        for i in 1..=4 {
+            tx.send(i).unwrap();
+        }
+    });
+    thread::sleep(Duration::from_millis(50));
+    for msg in rx {
+        println!("got {msg}");
+    }
+    producer.join().unwrap();
+    println!("done");
+}`,
+      steps: [
+        S(6, [scM("run", 6, [scTx(), scRx()])], [scQ("[]", 1)],
+          { n: "One allocation holds the queue, with room for exactly 2 messages. `tx` is a `SyncSender`, the bounded version of `Sender`." }),
+        S(7, [scMain("run", 7), scT("ready", null, [scTx()])], [scQ("[]", 1)],
+          { n: "`tx` moves into the producer thread. `main` keeps `rx`." }),
+        S(9, [scMain("sleep", 12), scWork("run", 9, 1)], [scQ("[1]", 1)],
+          { time: "t = 0 ms", n: "`main` sleeps for 50 ms. The producer sends `1`, and there's room, so `send` returns at once." }),
+        S(9, [scMain("sleep", 12), scWork("run", 9, 2)], [scQ("[1, 2] (full)", 1)],
+          { time: "t = 0 ms", n: "`2` goes in too. The queue now holds 2 messages: it's full." }),
+        S(9, [scMain("sleep", 12), scWork("block", 9, 3)], [scQ("[1, 2] (full)", 1)],
+          { time: "t = 0 ms", n: "`send(3)` finds no free slot, so it **blocks** the producer. With `channel()` it would return at once and the queue would keep growing." }),
+        S(9, [scMain("sleep", 12), scWork("block", 9, 3)], [scQ("[1, 2] (full)", 1)],
+          { time: "t = 0 → 50 ms", n: "For the rest of the 50 ms the producer sits blocked. It uses no CPU and the queue never grows past 2." }),
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "1")]), scWork("run", 9, 3)], [scQ("[2, 3] (full)", 1)],
+          { time: "t = 50 ms", o: "got 1", n: "`main` wakes up and receives `1`. That frees a slot, so the producer's `send(3)` completes and the queue is full again." }),
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "2")]), scWork("run", 9, 4)], [scQ("[3, 4] (full)", 1)],
+          { time: "t = 50 ms", o: "got 2", n: "Each `recv` lets exactly one more `send` through. The producer can never be more than 2 messages ahead." }),
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "3")]), scT("done", null)], [scQ("[4]", 0)],
+          { time: "t = 50 ms", o: "got 3", n: "The loop ends and the producer's closure returns, dropping `tx`. No senders are left, but `4` is still queued." }),
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "4")]), scT("done", null)], [scQ("[]", 0)],
+          { time: "t = 50 ms", o: "got 4" }),
+        S(13, [scMain("run", 13), scT("done", null)], [scQ("[] (closed)", 0)],
+          { n: "The queue is empty and every sender is gone, so `recv` returns `Err` and the `for` loop ends, just like with `channel()`." }),
+        S(16, [scM("run", 16, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), v("rx", "Receiver<i32>", "moved", "consumed by for"), scProd("moved", "joined")]), scT("done", null)], [scQ("[] (closed)", 0)],
+          { n: "The producer has already finished, so `join` returns right away." }),
+        S(17, [scM("run", 17), scT("done", null)], [scQ("[] (closed)", 0)], { o: "done" }),
+        S(18, [scM("done", null), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Rendezvous (0)",
+      code: scRendezvous("sync_channel(0)"),
+      err: {
+        kind: "hang", lines: [6],
+        text: `⏳ the program never exits.
+   sync_channel(0) has no buffer: send waits until another thread is inside recv.
+   The only receiver is rx, on this same thread, and line 8 is never reached.
+   fix: receive on another thread, or use a buffer: sync_channel(1) or channel().`,
+      },
+      steps: [
+        S(4, [scM("run", 4, [scTx(), scRx()])], [scQ("[] (no buffer)", 1, 0)],
+          { n: "Capacity 0: the channel can't hold even one message. A value only passes when a sender and a receiver meet." }),
+        S(5, [scM("run", 5, [scTx(), scRx()])], [scQ("[] (no buffer)", 1, 0)], { o: "sending" }),
+        S(6, [scM("block", 6, [scTx(), v("rx", "Receiver<i32>", "bad", "never reaches recv", "h1")])], [scQ("[] (no buffer)", 1, 0)],
+          { n: "`send(1)` has nowhere to put the value, so it blocks until someone calls `recv`. The receiver is alive, but it belongs to this thread, and this thread is stuck right here." }),
+        S(6, [scM("block", 6, [scTx(), v("rx", "Receiver<i32>", "bad", "never reaches recv", "h1")])], [scQ("[] (no buffer)", 1, 0)],
+          { n: "…forever. It compiles without a warning: a thread waiting on itself is a logic bug, not a memory-safety bug." }),
+      ],
+    },
+    {
+      id: "unbounded", name: "Unbounded",
+      code: scRendezvous("channel()"),
+      steps: [
+        S(4, [scM("run", 4, [v("tx", "Sender<i32>", "rc", null, "h1"), scRx()])], [hp("h1", "channel<i32>", "[]", "unbounded · senders 1 · receiver 1")],
+          { n: "Same program with `channel()`. The queue has no fixed size: it grows as needed." }),
+        S(5, [scM("run", 5, [v("tx", "Sender<i32>", "rc", null, "h1"), scRx()])], [hp("h1", "channel<i32>", "[]", "unbounded · senders 1 · receiver 1")], { o: "sending" }),
+        S(7, [scM("run", 7, [v("tx", "Sender<i32>", "rc", null, "h1"), scRx()])], [hp("h1", "channel<i32>", "[1]", "unbounded · senders 1 · receiver 1")],
+          { o: "sent", n: "`send` on an unbounded channel never waits: `1` goes into the queue and the thread moves on." }),
+        S(8, [scM("run", 8, [v("tx", "Sender<i32>", "rc", null, "h1"), scRx()])], [hp("h1", "channel<i32>", "[]", "unbounded · senders 1 · receiver 1")],
+          { o: "got 1", n: "`recv` finds the message already waiting. The flip side: if nobody ever received, an unbounded queue would keep growing." }),
+        S(9, [scM("done", null, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "dropped")])], [hp("h1", "channel<i32>", "[]", "closed", "freed")]),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ thread-local */
+const tlT = (i, st, l, vars = []) => f(`thread #${i}`, vars, { st, l });
+const tlM = (st, l, vars = []) => f("main", vars, { st, l });
+const tlCount = (val) => val == null
+  ? v("COUNT", "Cell<u32> (this thread's)", "uninit", "not created yet")
+  : v("COUNT", "Cell<u32> (this thread's)", "val", `${val}`);
+const tlGone = () => v("COUNT", "Cell<u32> (this thread's)", "dropped");
+const tlH = (name, n, st = "own") => v(name, "JoinHandle<u32>", st, st === "own" ? `thread #${n}` : "joined");
+const tlW = (i, st, l, times, count) => tlT(i, st, l, [v("times", "u32", "val", `${times}`), tlCount(count)]);
+RF.lab({
+  id: "thread-local", cat: "threads", kind: "threads", title: "thread_local!: one copy per thread",
+  q: "Two threads each call `COUNT.with(|c| c.set(c.get() + 1))` on the same `thread_local!` static, 3 and 5 times. What do they see at the end?",
+  opts: ["8 in both: they share one counter", "3 and 5: each thread has its own `COUNT`, and `main`'s stays 0", "It doesn't compile: `Cell` isn't `Sync`"],
+  ans: 1,
+  why: "`thread_local!` gives every thread its own separate copy of the static, created the first time that thread touches it. The two threads never see each other's counter, so there is nothing to synchronize, and a plain `Cell` is fine.",
+  key: "A `thread_local!` static has the same name everywhere but one value per thread. Because no other thread can reach it, it doesn't need to be `Sync`.",
+  explain: `<p>A normal <code>static</code> is one value shared by every thread, so its type must be <code>Sync</code>. <code>Cell&lt;u32&gt;</code> isn't: its <code>get</code> and <code>set</code> are plain loads and stores, and two threads doing <code>set(get() + 1)</code> at once would lose updates. The <b>Plain static</b> variant shows the compiler rejecting it.</p>
+<p><code>thread_local!</code> declares a <code>LocalKey</code>. Each thread that calls <code>COUNT.with(...)</code> gets its own <code>Cell</code>, created from the initializer on that thread's first access and dropped when that thread exits. In the frames, each thread has its own <code>COUNT</code> row: same name, different storage.</p>
+<p>You can't take a <code>&amp;'static</code> to a thread-local: <code>with</code> only lends it to a closure, because the value dies with its thread. To get results out, return them, as <code>bump</code> does here, and collect them with <code>join</code>.</p>
+<p>Typical uses: per-thread caches, random number generators, and counters that are summed at the end. Threads print nothing here: <code>main</code> prints after each <code>join</code>, so the output is the same on every run.</p>`,
+  variants: [
+    {
+      id: "works", name: "thread_local!",
+      code: `use std::cell::Cell;
+use std::thread;
+
+thread_local! {
+    static COUNT: Cell<u32> = Cell::new(0);
+}
+
+fn bump(times: u32) -> u32 {
+    for _ in 0..times {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+    COUNT.with(|c| c.get())
+}
+
+fn main() {
+    let a = thread::spawn(|| bump(3));
+    let b = thread::spawn(|| bump(5));
+    println!("thread a counted {}", a.join().unwrap());
+    println!("thread b counted {}", b.join().unwrap());
+    println!("main counted {}", COUNT.with(|c| c.get()));
+}`,
+      steps: [
+        S(16, [tlM("run", 16, [tlH("a", 1), tlCount(null)]), tlT(1, "ready", null, [tlCount(null)])], [],
+          { n: "`thread #1` will run `bump(3)`. Every thread has a slot for its own `COUNT`, but none is created until the thread first uses it. `main` hasn't touched its copy either." }),
+        S(17, [tlM("run", 17, [tlH("a", 1), tlH("b", 2), tlCount(null)]), tlT(1, "ready", null, [tlCount(null)]), tlT(2, "ready", null, [tlCount(null)])], [],
+          { n: "`thread #2` will run `bump(5)`." }),
+        S(10, [tlM("block", 18, [tlH("a", 1), tlH("b", 2), tlCount(null)]), tlW(1, "run", 10, 3, 1), tlW(2, "run", 10, 5, 1)], [],
+          { n: "Both threads run `COUNT.with` at the same time. Each first access creates *that thread's* `Cell` from `Cell::new(0)`, then adds 1. Two `Cell`s now exist, one per thread, and each is `1`." }),
+        S(10, [tlM("block", 18, [tlH("a", 1), tlH("b", 2), tlCount(null)]), tlW(1, "run", 10, 3, 3), tlW(2, "run", 10, 5, 2)], [],
+          { n: "They run at different speeds, and it doesn't matter: neither can see the other's counter, so there is no race to lose an update." }),
+        S(12, [tlM("block", 18, [tlH("a", 1), tlH("b", 2), tlCount(null)]), tlW(1, "run", 12, 3, 3), tlW(2, "run", 10, 5, 4)], [],
+          { n: "`thread #1` is done counting. `COUNT.with(|c| c.get())` reads its own copy, `3`, and `bump` returns it." }),
+        S(18, [tlM("run", 18, [tlH("a", 1, "moved"), tlH("b", 2), tlCount(null)]), tlT(1, "done", null, [tlGone()]), tlW(2, "run", 12, 5, 5)], [],
+          { o: "thread a counted 3", n: "`thread #1` exits and its `COUNT` is dropped with it. The `3` survived because it was returned and handed to `main` by `join`." }),
+        S(19, [tlM("run", 19, [tlH("a", 1, "moved"), tlH("b", 2, "moved"), tlCount(null)]), tlT(1, "done", null, [tlGone()]), tlT(2, "done", null, [tlGone()])], [],
+          { o: "thread b counted 5", n: "`thread #2` reached `5` on its own copy, untouched by `thread #1`'s three increments." }),
+        S(20, [tlM("run", 20, [tlH("a", 1, "moved"), tlH("b", 2, "moved"), tlCount(0)]), tlT(1, "done", null, [tlGone()]), tlT(2, "done", null, [tlGone()])], [],
+          { o: "main counted 0", n: "This is `main`'s first access, so `main`'s own `COUNT` is created now, from `Cell::new(0)`. Eight increments happened in other threads, and none of them touched this one." }),
+        S(21, [tlM("done", null, [tlCount(0)]), tlT(1, "done", null, [tlGone()]), tlT(2, "done", null, [tlGone()])], []),
+      ],
+    },
+    {
+      id: "broken", name: "Plain static",
+      code: `use std::cell::Cell;
+use std::thread;
+
+static COUNT: Cell<u32> = Cell::new(0);
+
+fn main() {
+    let t = thread::spawn(|| COUNT.set(COUNT.get() + 1));
+    t.join().unwrap();
+    println!("main sees {}", COUNT.get());
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0277]: \`Cell<u32>\` cannot be shared between threads safely
+ --> src/main.rs:4:15
+  |
+4 | static COUNT: Cell<u32> = Cell::new(0);
+  |               ^^^^^^^^^ \`Cell<u32>\` cannot be shared between threads safely
+  |
+  = help: the trait \`Sync\` is not implemented for \`Cell<u32>\`
+  = note: if you want to do aliasing and mutation between multiple threads, use \`std::sync::RwLock\` or \`std::sync::atomic::AtomicU32\` instead
+  = note: shared static variables must have a type that implements \`Sync\``,
+      },
+      steps: [
+        S(4, [tlM("pending", null)], [hp("s1", "static COUNT: Cell<u32>", "0", "static memory · one copy for every thread")],
+          { n: "A plain `static` is a single value in the program's static memory. Every thread that names `COUNT` reaches the same `Cell`." }),
+        S(7, [tlM("run", 9, [v("COUNT", "&Cell<u32>", "bad", "get / set", "s1")]), tlT(1, "run", 7, [v("COUNT", "&Cell<u32>", "bad", "get + 1 / set", "s1")])], [hp("s1", "static COUNT: Cell<u32>", "0", "static memory · one copy for every thread")],
+          { n: "If this compiled, `main` and `thread #1` could use the same `Cell` at once. Its `get` and `set` are plain reads and writes with no lock, so concurrent `set(get() + 1)` calls could lose updates. That's why a shared `static` must be `Sync`, and `Cell` isn't. Fixes: `thread_local!` for one copy per thread, or `AtomicU32` for one shared counter." }),
+      ],
+    },
+  ],
+});
+}

@@ -599,3 +599,168 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ ASYNC FN IN TRAITS */
+const aftT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const aftExec = (code) => `use std::future::Future;
+use std::pin::${code.pinImport};
+use std::task::{Context, Poll, Waker};
+${code.top}
+struct Disk;
+struct Cache { hits: u32 }
+${code.impls}
+async fn show(src: ${code.param}, id: u32) {
+    let s = src.fetch(id).await;
+    println!("{s}");
+}
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+            return out;
+        }
+    }
+}
+
+fn main() {
+    block_on(show(&Disk, 1));
+    block_on(show(&Cache { hits: 3 }, 2));
+}`;
+const AFT_TOP = `
+trait Fetch {
+    async fn fetch(&self, id: u32) -> String;
+}
+`;
+const AFT_IMPLS = `
+impl Fetch for Disk {
+    async fn fetch(&self, id: u32) -> String {
+        format!("disk: item {id}")
+    }
+}
+
+impl Fetch for Cache {
+    async fn fetch(&self, id: u32) -> String {
+        format!("cache: item {id} (hits {})", self.hits)
+    }
+}
+`;
+const AFT_BOX_TOP = `
+type BoxFut<'a> = Pin<Box<dyn Future<Output = String> + Send + 'a>>;
+
+trait Fetch {
+    fn fetch(&self, id: u32) -> BoxFut<'_>;
+}
+`;
+const AFT_BOX_IMPLS = `
+impl Fetch for Disk {
+    fn fetch(&self, id: u32) -> BoxFut<'_> {
+        Box::pin(async move { format!("disk: item {id}") })
+    }
+}
+
+impl Fetch for Cache {
+    fn fetch(&self, id: u32) -> BoxFut<'_> {
+        Box::pin(async move { format!("cache: item {id} (hits {})", self.hits) })
+    }
+}
+`;
+const aftS1 = (id) => hp(id, "String buf", '"disk: item 1"', "len 12");
+const aftS2 = (id) => hp(id, "String buf", '"cache: item 2 (hits 3)"', "len 22");
+
+RF.lab({
+  id: "async-fn-trait", cat: "async", kind: "async", title: "async fn in traits",
+  q: "`trait Fetch { async fn fetch(&self, id: u32) -> String; }` compiles on stable Rust. Can a function take `&dyn Fetch`?",
+  opts: ["Yes: an async method is a method like any other", "No: each impl's `fetch` returns a different future type, so it can't go in a vtable. Use generics, or return a boxed future", "Yes, but only with `#[tokio::main]`"],
+  ans: 1,
+  why: "`async fn fetch` really returns `impl Future<Output = String>`, and every impl has its own anonymous future type with its own size. A vtable slot needs one fixed return type, so `Fetch` is not dyn compatible (E0038). Generic code (`&impl Fetch`) works, because each call site knows the concrete type. For `dyn`, make `fetch` return `Pin<Box<dyn Future>>` yourself.",
+  key: "`async fn` in a trait works with generics. For `dyn Trait`, the future must be boxed into one common type: `Pin<Box<dyn Future<Output = T> + Send + '_>>`.",
+  explain: `<p>Since Rust 1.75 a trait can declare <code>async fn</code>. It's shorthand for <code>fn fetch(&amp;self, id: u32) -&gt; impl Future&lt;Output = String&gt;</code>. Each impl's body becomes its own state machine type, as in <b>An async fn is a state machine</b>: <code>Disk</code>'s future holds <code>&amp;self</code> and <code>id</code>, <code>Cache</code>'s is a separate type that happens to hold the same fields. The types have no names and can differ in size.</p>
+<p>That's fine for <b>generics</b>. <code>show(src: &amp;impl Fetch, ..)</code> is compiled once per type (see <b>Generics are copied, dyn is looked up</b>), and each copy knows exactly which future <code>src.fetch(id)</code> returns and how big it is. There's no runtime here: a 9-line <code>block_on</code> with <code>Waker::noop()</code> polls the future once, and since nothing in it waits, the first poll returns <code>Ready</code>.</p>
+<p>With <code>&amp;dyn Fetch</code> the caller doesn't know the type. A vtable slot must return one type, and "a different future per impl" isn't one. So the trait is not dyn compatible, the same E0038 as in <b>Which traits can be dyn?</b>, this time "because method <code>fetch</code> is <code>async</code>".</p>
+<ul><li><b>Generics</b> (<code>impl Fetch</code>, <code>T: Fetch</code>): no allocation, static dispatch. Use this when you can.</li><li><b>Boxed future</b>: <code>fn fetch(&amp;self, id: u32) -&gt; Pin&lt;Box&lt;dyn Future&lt;Output = String&gt; + Send + '_&gt;&gt;</code>. Every impl now returns the same type, so the trait is dyn compatible, at the cost of one heap allocation per call. This is what the <code>async-trait</code> crate writes for you.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Generic",
+      code: aftExec({ pinImport: "pin", top: AFT_TOP, impls: AFT_IMPLS, param: "&impl Fetch" }),
+      steps: [
+        S(40, [aftT("main", "run", 40), aftT("show::<Disk>", "pending", null, [v("src", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")])], [],
+          { n: "`show` is generic, so this is `show::<Disk>`. Calling it only builds a future holding `src` and `id`. Nothing has run yet." }),
+        S(33, [aftT("block_on", "run", 33, [v("fut", "Pin<&mut _>", "mut", "state 0: not started"), v("cx", "Context", "val", "noop waker")]), aftT("main", "wait", 40), aftT("show::<Disk>", "pending", null, [v("src", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")])], [],
+          { n: "`block_on` pins the future and polls it. The waker is `Waker::noop()`: nothing here ever waits, so nobody needs to be woken." }),
+        S(25, [aftT("block_on", "wait", 33), aftT("main", "wait", 40), aftT("show::<Disk>", "run", 25, [v("src", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")]), aftT("<Disk as Fetch>::fetch", "pending", null, [v("self", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")])], [],
+          { n: "`src.fetch(id)` calls Disk's `fetch`, which returns **Disk's own** anonymous future type: a state machine holding `self` and `id`. The compiler knows this exact type here, so it can store it inside `show`'s future." }),
+        S(14, [aftT("block_on", "wait", 33), aftT("main", "wait", 40), aftT("show::<Disk>", "wait", 25, [v("src", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")]), aftT("<Disk as Fetch>::fetch", "run", 14, [v("self", "&Disk", "ref", "&Disk"), v("id", "u32", "val", "1")])], [aftS1("h1")],
+          { n: "`.await` polls it, and the body runs. `format!` allocates the result string on the heap." }),
+        S(26, [aftT("block_on", "wait", 33), aftT("main", "wait", 40), aftT("show::<Disk>", "run", 26, [v("s", "String", "own", null, "h1")]), aftT("<Disk as Fetch>::fetch", "ready", null)], [aftS1("h1")],
+          { o: "disk: item 1", n: "`fetch` returned `Ready` on its first poll, so `.await` hands the `String` to `s` without ever suspending." }),
+        S(34, [aftT("block_on", "run", 34), aftT("main", "wait", 40), aftT("show::<Disk>", "ready", null), aftT("<Disk as Fetch>::fetch", "ready", null)], [aftS1("h1", "freed")],
+          { n: "`show` finished, so `s` was dropped and its buffer freed. The poll returned `Ready(())` and `block_on` returns." }),
+        S(41, [aftT("main", "run", 41), aftT("show::<Cache>", "pending", null, [v("src", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")])], [],
+          { n: "A second copy of `show`, `show::<Cache>`, compiled separately. Its future has a different type and layout from `show::<Disk>`." }),
+        S(20, [aftT("block_on", "wait", 33), aftT("main", "wait", 41), aftT("show::<Cache>", "wait", 25, [v("src", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")]), aftT("<Cache as Fetch>::fetch", "run", 20, [v("self", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")])], [aftS2("h2")],
+          { n: "Cache's `fetch` is yet another future type. `show::<Cache>` knows that type at compile time, so again nothing is boxed." }),
+        S(26, [aftT("block_on", "wait", 33), aftT("main", "wait", 41), aftT("show::<Cache>", "run", 26, [v("s", "String", "own", null, "h2")]), aftT("<Cache as Fetch>::fetch", "ready", null)], [aftS2("h2")],
+          { o: "cache: item 2 (hits 3)" }),
+        S(42, [aftT("main", "done", null), aftT("show::<Cache>", "ready", null)], [aftS2("h2", "freed")],
+          { n: "Two impls, two future types, zero boxes. The only heap memory was the two result strings." }),
+      ],
+    },
+    {
+      id: "broken", name: "&dyn Fetch",
+      code: aftExec({ pinImport: "pin", top: AFT_TOP, impls: AFT_IMPLS, param: "&dyn Fetch" }),
+      err: {
+        kind: "compile", lines: [24, 6],
+        text: `error[E0038]: the trait \`Fetch\` is not dyn compatible
+  --> src/main.rs:24:21
+   |
+24 | async fn show(src: &dyn Fetch, id: u32) {
+   |                     ^^^^^^^^^ \`Fetch\` is not dyn compatible
+   |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+  --> src/main.rs:6:14
+   |
+ 5 | trait Fetch {
+   |       ----- this trait is not dyn compatible...
+ 6 |     async fn fetch(&self, id: u32) -> String;
+   |              ^^^^^ ...because method \`fetch\` is \`async\`
+   = help: consider moving \`fetch\` to another trait
+   = help: the following types implement \`Fetch\`:
+             Disk
+             Cache
+           consider defining an enum where each variant holds one of these types,
+           implementing \`Fetch\` for this new enum and using it instead`,
+      },
+      steps: [
+        S(6, [aftT("main", "pending", null)], [],
+          { n: "`async fn fetch` means `fn fetch(..) -> impl Future<Output = String>`. Disk's impl returns one anonymous future type, Cache's returns another, with different sizes." }),
+        S(24, [aftT("main", "pending", null), aftT("show", "pending", null, [v("src", "&dyn Fetch", "bad", "no vtable possible")])], [],
+          { n: "Through `&dyn Fetch`, `src.fetch(id)` would be a vtable call. But a vtable slot needs one return type, and the caller would need to know how many bytes the future takes. There's no single answer, so `Fetch` isn't dyn compatible: E0038. Use `&impl Fetch`, or box the future as in **Boxed future**." }),
+      ],
+    },
+    {
+      id: "boxed", name: "Boxed future",
+      code: aftExec({ pinImport: "{pin, Pin}", top: AFT_BOX_TOP, impls: AFT_BOX_IMPLS, param: "&dyn Fetch" }),
+      steps: [
+        S(42, [aftT("main", "run", 42), aftT("show", "pending", null, [v("src", "&dyn Fetch", "ref", "&Disk + vtable"), v("id", "u32", "val", "1")])], [],
+          { n: "`fetch` is now a plain method returning `BoxFut`, one concrete type for every impl. So `Fetch` is dyn compatible, and `&Disk` coerces to `&dyn Fetch`. Only one copy of `show` exists." }),
+        S(16, [aftT("block_on", "wait", 35), aftT("main", "wait", 42), aftT("show", "run", 27, [v("src", "&dyn Fetch", "ref", "&Disk + vtable"), v("id", "u32", "val", "1")]), aftT("Disk::fetch", "run", 16)], [hp("h1", "Disk's async block", "state 0 · id = 1", "behind Pin<Box<dyn Future>>")],
+          { n: "`src.fetch(id)` goes through the vtable to Disk's `fetch`. It builds the async block and `Box::pin` moves it to the heap. The caller gets a fat pointer (data + vtable), the same size whatever the impl." }),
+        S(27, [aftT("block_on", "wait", 35), aftT("main", "wait", 42), aftT("show", "wait", 27, [v("src", "&dyn Fetch", "ref", "&Disk + vtable"), v("(temp)", "Pin<Box<dyn Future>>", "own", "data + vtable", "h1")])], [hp("h1", "Disk's async block", "running", "behind Pin<Box<dyn Future>>"), aftS1("h2")],
+          { n: "`.await` polls the boxed future through its own `Future` vtable. The block runs and `format!` allocates the result." }),
+        S(28, [aftT("block_on", "wait", 35), aftT("main", "wait", 42), aftT("show", "run", 28, [v("s", "String", "own", null, "h2")])], [hp("h1", "Disk's async block", "done", "behind Pin<Box<dyn Future>>", "freed"), aftS1("h2")],
+          { o: "disk: item 1", n: "The future is done and the temporary `Box` is dropped: that's the extra allocation and free you pay per call for `dyn`." }),
+        S(22, [aftT("block_on", "wait", 35), aftT("main", "wait", 43), aftT("show", "wait", 27, [v("src", "&dyn Fetch", "ref", "&Cache + vtable"), v("id", "u32", "val", "2")]), aftT("Cache::fetch", "run", 22)], [hp("h3", "Cache's async block", "state 0 · self, id = 2", "behind Pin<Box<dyn Future>>")],
+          { n: "The same `show` runs for `Cache`. Cache's async block captures `self` too, so its box holds a reference and `id`. The `'_` in `BoxFut<'_>` ties the box to that borrow of `self`." }),
+        S(28, [aftT("block_on", "wait", 35), aftT("main", "wait", 43), aftT("show", "run", 28, [v("s", "String", "own", null, "h4")])], [hp("h3", "Cache's async block", "done", "behind Pin<Box<dyn Future>>", "freed"), aftS2("h4")],
+          { o: "cache: item 2 (hits 3)" }),
+        S(44, [aftT("main", "done", null), aftT("show", "ready", null)], [aftS2("h4", "freed")],
+          { n: "Four allocations in total: two boxed futures and two strings. The generic version needed only the strings." }),
+      ],
+    },
+  ],
+});
+}
