@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rustfn: Rust ownership, made visible</title>
+  <meta name="description" content="A visual laboratory for Rust. Step through programs line by line and watch ownership move, borrows start and end, heap memory get freed, and threads wait on locks.">
+  <meta name="theme-color" content="#0c0c0e">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/style.css?v=2">
+  <script>
+    (function () {
+      var t = localStorage.getItem("rustfn:theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <noscript><p style="padding:24px">rustfn needs JavaScript to run its interactive labs.</p></noscript>
+
+  <script src="assets/js/icons.js?v=2"></script>
+  <script src="assets/js/highlight.js?v=2"></script>
+  <script src="assets/js/labs/_core.js?v=2"></script>
+  <script src="assets/js/labs/ownership.js?v=2"></script>
+  <script src="assets/js/labs/borrowing.js?v=2"></script>
+  <script src="assets/js/labs/smart.js?v=2"></script>
+  <script src="assets/js/labs/threads.js?v=2"></script>
+  <script src="assets/js/labs/async.js?v=2"></script>
+  <script src="assets/js/crab.js?v=2"></script>
+  <script src="assets/js/player.js?v=2"></script>
+  <script src="assets/js/app.js?v=2"></script>
+</body>
+</html>
