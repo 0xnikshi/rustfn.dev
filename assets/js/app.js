@@ -276,11 +276,12 @@
       <div class="side-top">${brand}</div>
       <div class="side-scroll">
         <a class="nav-item${activeId ? "" : " active"}" href="#/lab">${ICON.home}<span>Lab home</span></a>
+        <a class="nav-item${activeId === "__scratch" ? " active" : ""}" href="#/scratch">${ICON.term}<span>Scratch</span><span class="count">real</span></a>
         <a class="nav-item" href="#/">${ICON.back}<span>Back to site</span></a>
         <div class="side-label"><span>Labs</span><span>${answered}/${RF.labs.length}</span></div>
         ${groups}
       </div>
-      <div class="side-foot"><div><b>Progress saved locally</b>Predictions are stored in this browser</div><button class="btn sm icon" data-theme-btn></button></div>
+      <div class="side-foot"><div data-runner-slot>${RFRunner.badgeHTML()}</div><button class="btn sm icon" data-theme-btn></button></div>
     </aside>`;
   }
 
@@ -312,6 +313,9 @@
     };
     document.addEventListener("rustfn:progress", onProg);
     cleanup.push(() => document.removeEventListener("rustfn:progress", onProg));
+    const onRunner = () => { const slot = app.querySelector("[data-runner-slot]"); if (slot) slot.innerHTML = RFRunner.badgeHTML(); };
+    document.addEventListener("rustfn:runner", onRunner);
+    cleanup.push(() => document.removeEventListener("rustfn:runner", onRunner));
   }
 
   function renderLabHome() {
@@ -337,7 +341,7 @@
         <a class="btn primary" href="#/lab/${next.id}">${ICON.play} ${solved(next.id) === null && next !== RF.labs[0] ? "Continue" : "Start"}: ${esc(next.title)}</a>
         <a class="btn" href="#/lab/arc-mutex">${ICON.threads} Jump to threads</a>
       </div>
-      <div class="notice"><span class="ic">${ICON.flask}</span><span>Labs are interactive models and run entirely in your browser. Use the <b>Playground</b> button in any lab to compile the same code with real <code>rustc</code>.</span></div>
+      <div class="notice"><span class="ic">${ICON.flask}</span><span>The step-through views are interactive models that run in your browser. Connect the <b>local runner</b> to compile any lab with your own <code>rustc</code> and get a <b>real trace</b> of its threads, locks, channels and allocations. Or try your own code in <a href="#/scratch" style="color:var(--accent)">Scratch</a>.</span><button class="btn sm" data-runner-setup style="margin-left:auto">${ICON.term} Runner</button></div>
       ${blocks}
     </div></div>`);
   }
@@ -356,6 +360,136 @@
     if (active) active.scrollIntoView({ block: "center" });
   }
 
+  /* ---------------------------------------------------------- scratch */
+  const SCRATCH_DEFAULT = `use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let total = Arc::new(Mutex::new(0));
+    let (tx, rx) = mpsc::channel();
+    for id in 0..3 {
+        let total = Arc::clone(&total);
+        let tx = tx.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5 * id));
+            *total.lock().unwrap() += id;
+            tx.send(format!("worker {id} done")).unwrap();
+        });
+    }
+    drop(tx);
+    for msg in rx {
+        println!("{msg}");
+    }
+    println!("total = {}", total.lock().unwrap());
+}
+`;
+
+  function renderScratch() {
+    const code = localStorage.getItem("rustfn:scratch") || SCRATCH_DEFAULT;
+    const examples = RF.labs.map((l) => `<optgroup label="${esc(l.title)}">${l.variants.map((v) => `<option value="${l.id}/${v.id}">${esc(l.title)}: ${esc(v.name)}</option>`).join("")}</optgroup>`).join("");
+    shell("__scratch", `<div class="main-scroll" style="overflow:hidden;display:flex;flex-direction:column"><div class="lab">
+      <div class="lab-head">
+        <div class="lab-title"><h1>Scratch</h1><span class="crumb">your own code · real rustc · real trace</span></div>
+        <div class="lab-tools">
+          <select class="input sm" data-example aria-label="Load an example"><option value="">Load a lab example…</option><option value="__default">Default: threads + channel + mutex</option>${examples}</select>
+          <button class="btn sm primary" data-run>${ICON.play}<span>Run for real</span></button>
+        </div>
+      </div>
+      <div class="lab-grid">
+        <section class="panel">
+          <div class="panel-head"><div class="file"><span class="rs">RS</span>src/main.rs</div><span class="small">⌘/Ctrl + Enter to run · saved in this browser</span></div>
+          <div class="editor"><div class="ed-gutter" aria-hidden="true"></div><div class="ed-hl" aria-hidden="true"></div><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Rust source code"></textarea></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><div class="tabs"><button class="on">Real trace</button></div></div>
+          <div class="viz" data-viz><div class="empty"><div><div class="ic">${ICON.term}</div><h3>Run your own Rust</h3><p>Write anything that uses <code>std::thread</code>, <code>Mutex</code> or <code>mpsc</code>, then run it. You'll see which thread waited, on what, at which line, plus every heap allocation.</p><button class="btn sm primary" data-run2>${ICON.play} Run for real</button></div></div></div>
+        </section>
+      </div>
+      <section class="panel console">
+        <div class="panel-head"><div class="console-title">OUTPUT <span class="status" data-status>READY</span></div></div>
+        <pre class="out" data-out><span class="ph">Output from the real compiler and program will appear here.</span></pre>
+      </section>
+    </div></div>`);
+
+    const ta = app.querySelector(".editor textarea");
+    const hl = app.querySelector(".ed-hl");
+    const gut = app.querySelector(".ed-gutter");
+    const viz = app.querySelector("[data-viz]");
+    const out = app.querySelector("[data-out]");
+    const status = app.querySelector("[data-status]");
+    let marks = { err: new Set(), warn: new Set(), line: null };
+    ta.value = code;
+
+    const paint = () => {
+      const lines = highlightRust(ta.value);
+      hl.innerHTML = lines.map((h, i) => {
+        const n = i + 1;
+        const cls = marks.err.has(n) ? " err" : marks.warn.has(n) ? " warnl" : "";
+        return `<div class="er${cls}${marks.line === n ? " tline" : ""}">${h || " "}</div>`;
+      }).join("") + '<div class="er"> </div>';
+      gut.innerHTML = lines.map((_, i) => `<div>${i + 1}</div>`).join("");
+      sync();
+    };
+    const sync = () => {
+      hl.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+      gut.style.transform = `translateY(${-ta.scrollTop}px)`;
+    };
+    ta.addEventListener("input", () => { marks = { err: new Set(), warn: new Set(), line: null }; paint(); localStorage.setItem("rustfn:scratch", ta.value); });
+    ta.addEventListener("scroll", sync);
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); }
+      else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); ta.setRangeText("    ", ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); }
+    });
+    app.querySelector("[data-example]").addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (!val) return;
+      if (val === "__default") ta.value = SCRATCH_DEFAULT;
+      else { const [lid, vid] = val.split("/"); ta.value = RF.byId(lid).variants.find((v) => v.id === vid).code + "\n"; }
+      e.target.value = "";
+      ta.scrollTop = 0;
+      ta.dispatchEvent(new Event("input"));
+    });
+    const goLine = (n) => {
+      marks.line = n;
+      paint();
+      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
+      const top = (n - 1) * lh;
+      if (top < ta.scrollTop || top > ta.scrollTop + ta.clientHeight - 2 * lh) ta.scrollTop = top - ta.clientHeight / 3;
+      sync();
+    };
+    let token = 0;
+    async function run() {
+      if (RFRunner.status !== "ready") {
+        await RFRunner.check();
+        if (RFRunner.status !== "ready") { RFRunner.showSetup(); return; }
+      }
+      const my = ++token;
+      const show = (resp) => {
+        viz.innerHTML = RFTrace.traceHTML(resp);
+        RFTrace.bindTrace(viz, goLine);
+        const c = RFTrace.consoleHTML(resp, rfDiag);
+        out.innerHTML = c.html;
+        status.textContent = c.status[0];
+        status.className = "status " + c.status[1];
+      };
+      show({ loading: true });
+      let resp;
+      try { resp = await RFRunner.run(ta.value); }
+      catch (e) { resp = { netError: String(e.message || e) }; RFRunner.check(); }
+      if (my !== token || !ta.isConnected) return;
+      marks = { err: new Set(), warn: new Set(), line: null };
+      for (const d of resp.diagnostics || []) for (const sp of d.spans) if (sp.is_primary) for (let l = sp.line_start; l <= sp.line_end; l++) (d.level === "error" ? marks.err : marks.warn).add(l);
+      paint();
+      show(resp);
+    }
+    app.querySelector("[data-run]").addEventListener("click", run);
+    app.querySelector("[data-run2]").addEventListener("click", run);
+    new ResizeObserver(sync).observe(ta);
+    paint();
+    document.title = "Scratch · rustfn";
+  }
+
   /* ---------------------------------------------------------- router */
   function route() {
     const hash = location.hash.replace(/^#/, "");
@@ -368,7 +502,8 @@
     cleanup = [];
     const parts = hash.split("/").filter(Boolean);
     document.title = "rustfn: Rust ownership, made visible";
-    if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2]);
+    if (parts[0] === "scratch") renderScratch();
+    else if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2]);
     else if (parts[0] === "lab") renderLabHome();
     else renderHome();
     window.scrollTo(0, 0);

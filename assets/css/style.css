@@ -508,10 +508,11 @@ svg.arrows path { fill: none; stroke-width: 1.7; }
 svg.arrows marker path { stroke: none; }
 .m-own { fill: var(--accent); } .m-rc, .m-weak { fill: var(--green); } .m-ref { fill: var(--blue); } .m-mut { fill: var(--purple); } .m-bad { fill: var(--red); }
 
-.empty { height: 100%; min-height: 260px; display: grid; place-items: center; text-align: center; padding: 30px; color: var(--muted); }
-.empty h3 { color: var(--text); margin: 10px 0 6px; font-size: 17px; }
-.empty p { max-width: 360px; margin: 0 auto 16px; font-size: 13.5px; }
-.empty .ic { color: var(--accent); }
+.empty { min-height: 100%; display: grid; place-items: center; text-align: center; padding: 18px 20px; color: var(--muted); }
+.empty h3 { color: var(--text); margin: 8px 0 6px; font-size: 16.5px; }
+.empty p { max-width: 360px; margin: 0 auto 12px; font-size: 13px; }
+.empty .ic { color: var(--accent); display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); margin-bottom: 6px; }
+.empty .ic svg { width: 22px !important; height: 22px !important; }
 
 /* timeline */
 .tl { padding: 16px; }
@@ -607,3 +608,84 @@ svg.arrows marker path { stroke: none; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
 }
+
+/* ==========================================================================
+   v2: local runner, real trace, scratch editor
+   ========================================================================== */
+.small { font-size: 12.5px; color: var(--dim); }
+.input {
+  height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2);
+  background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; flex: 1; min-width: 0;
+}
+.input.sm { height: 30px; flex: none; max-width: 260px; }
+.input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.btn.needs-setup { color: var(--muted); }
+.seg.mini button { height: 22px; font-size: 11.5px; padding: 0 8px; }
+
+.runner-badge { display: flex; align-items: center; gap: 9px; background: none; border: 0; padding: 4px 6px; margin: -4px -6px; border-radius: 8px; text-align: left; font-size: 12px; color: var(--dim); }
+.runner-badge:hover { background: var(--panel); }
+.runner-badge b { display: block; color: var(--muted); font-weight: 500; }
+.runner-badge i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+.rb-ready i { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.rb-warming i { background: var(--amber); animation: pulse 1.2s infinite; }
+.rb-offline i { background: var(--line-2); }
+
+.modal-wrap { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .55); display: grid; place-items: center; padding: 20px; animation: fadeIn .15s; }
+.modal { width: min(560px, 100%); background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; padding: 20px 22px; box-shadow: var(--shadow); }
+.modal-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.modal h3 { margin: 0; font-size: 17px; }
+.modal p { color: var(--muted); font-size: 14px; }
+.modal .term { margin: 14px 0; }
+
+.cl.tline, .er.tline { background: var(--blue-soft); box-shadow: inset 3px 0 0 var(--blue); }
+.spin svg { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* real trace */
+.trace { padding: 14px 16px 30px; font-size: 13px; }
+.trace h4 { margin: 22px 0 8px; font-size: 13px; display: flex; gap: 10px; align-items: baseline; }
+.trace .banner { margin: 0 0 12px; }
+.trace-sum, .heap-sum { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.trace-sum b, .heap-sum b { color: var(--text); }
+.trace-sum .warn-t { color: var(--amber); }
+.tgrid { display: grid; grid-template-columns: minmax(76px, 120px) 1fr; gap: 6px 10px; align-items: center; font-family: var(--mono); font-size: 11.5px; }
+.taxis { position: relative; height: 16px; border-bottom: 1px solid var(--line); }
+.taxis span { position: absolute; transform: translateX(-50%); color: var(--dim); font-size: 10px; white-space: nowrap; }
+.taxis span:first-child { transform: none; }
+.taxis span:last-child { transform: translateX(-100%); }
+.tlane-l { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tlane-l.anon, .tlane.anon { opacity: .6; }
+.tlane { position: relative; height: 42px; background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); border-radius: 4px; }
+.tlane .seg { position: absolute; top: 3px; height: 16px; border-radius: 3px; cursor: pointer; }
+.seg.tseg-run { background: var(--green); }
+.seg.tseg-block { background: var(--amber); }
+.seg.tseg-sleep { background: var(--blue); }
+.seg.tseg-ready { background: repeating-linear-gradient(135deg, var(--purple) 0 3px, transparent 3px 6px); }
+.seg.tseg-other { background: var(--line-2); }
+.seg.tseg-killed { background: repeating-linear-gradient(135deg, var(--red) 0 3px, transparent 3px 6px); }
+.seg.open { box-shadow: 0 0 0 1.5px var(--text); animation: pulse 1.6s infinite; }
+.legend .seg { position: static; display: inline-block; width: 16px; height: 10px; border-radius: 2px; }
+.tlane .holds { position: absolute; left: 0; right: 0; top: 22px; height: 11px; }
+.hold { position: absolute; height: 11px; border-radius: 2px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); color: var(--accent); font-size: 8.5px; line-height: 9px; padding-left: 2px; overflow: hidden; font-style: normal; cursor: pointer; white-space: nowrap; }
+.hold-sw { display: inline-block; width: 16px; height: 8px; border-radius: 2px; background: var(--accent-soft); border: 1px solid var(--accent); }
+.tlane .ticks { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; }
+.tick { position: absolute; bottom: 0; width: 1px; height: 6px; background: var(--accent); opacity: .8; }
+.tick.f { background: var(--dim); height: 4px; }
+.tick.sw { position: relative; display: inline-block; height: 9px; width: 2px; vertical-align: middle; margin-right: 2px; }
+.evlog { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+.evlog td { padding: 4px 8px; border-bottom: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.evlog td:nth-child(3) { color: var(--text); white-space: normal; width: 100%; }
+.evlog td:nth-child(4) { color: var(--accent); }
+.evlog tr[data-line] { cursor: pointer; }
+.evlog tr:hover td { background: var(--panel-2); }
+
+/* scratch editor */
+.editor { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--code-bg); font-family: var(--mono); font-size: 13px; line-height: 22px; font-variant-ligatures: none; }
+.editor textarea, .editor .ed-hl { position: absolute; top: 0; left: 44px; right: 0; bottom: 0; margin: 0; padding: 10px 12px 40px 0; font: inherit; line-height: inherit; tab-size: 4; white-space: pre; letter-spacing: 0; }
+.editor .ed-hl { right: auto; min-width: calc(100% - 44px); pointer-events: none; color: var(--text); }
+.editor .er { height: 22px; padding-left: 2px; }
+.editor .er.err { background: var(--red-soft); text-decoration: underline wavy var(--red); text-underline-offset: 4px; }
+.editor .er.warnl { text-decoration: underline wavy var(--amber); text-underline-offset: 4px; }
+.editor textarea { resize: none; border: 0; outline: none; background: transparent; color: transparent; caret-color: var(--accent); overflow: auto; padding-left: 2px; z-index: 1; }
+.editor textarea::selection { background: var(--accent-soft); color: transparent; }
+.editor .ed-gutter { position: absolute; top: 0; left: 0; width: 44px; padding: 10px 14px 40px 0; text-align: right; color: var(--dim); user-select: none; opacity: .7; }

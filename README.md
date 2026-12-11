@@ -10,6 +10,7 @@ Each lab asks one question, has you predict the answer, then steps through a sma
 - **Timeline:** one lane per variable (memory labs) or per thread or task (concurrency labs), so you can see where borrows overlap or where threads block.
 - **Console:** program output, plus real `rustc` diagnostics, panics and hangs for the **Broken** variants.
 - **Explain:** the concept, a key takeaway, and a one-click link to run the exact code on the Rust Playground.
+- **Run for real** (optional): compile and run the lab with your own `rustc` through the local runner, and get a **real trace** of threads, lock waits, channel receives and heap allocations, each tied to a source line. **Scratch** (`#/scratch`) does the same for your own code.
 
 ## Labs (23)
 
@@ -32,23 +33,83 @@ python3 -m http.server 4173
 
 Any static host works: GitHub Pages, Netlify, Vercel or S3. Routing is hash-based (`#/lab/move`), so no rewrites are needed.
 
+## Real runs: the local runner (optional)
+
+The site works without it. With it, the **Run for real** button and the **Scratch** page compile and execute code on your machine.
+
+```sh
+cd runner
+cargo run --release -p rustfn-runner
+# rustfn-runner listening on http://127.0.0.1:7171
+# ready.
+```
+
+Needs a recent stable Rust (tested with 1.95). The first start builds the dependencies (`tokio` and the trace runtime), which takes about a minute. After that a run takes well under a second plus your program's run time. The sidebar shows **Runner connected** once it's up. Click the badge to change the address.
+
+```
+rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH]
+```
+
+| Flag | Default | |
+| --- | --- | --- |
+| `--port` | `7171` | Always binds `127.0.0.1` |
+| `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173` | Repeat it to allow the site from another origin, such as your deployed URL |
+| `--work-dir` | `~/.cache/rustfn/work` | Cargo project and build cache reused between runs |
+
+### What a run does
+
+1. **`cargo check`** on your code, unchanged. The diagnostics you see are rustc's own JSON output.
+2. **Traced build.** The code is rewritten without moving any line: `std::thread` → `rustfn_rt::thread` and `std::sync` → `rustfn_rt::sync`, plus a tracking `#[global_allocator]`. `rustfn-rt` (in `runner/rt`) wraps `spawn`/`join`/`sleep`, `Mutex::lock` and `mpsc` send/recv. It records events into a preallocated lock-free ring, and gets each event's source line from `#[track_caller]`. If the traced build fails, the original code runs without a trace.
+3. **Run** with a timeout (3 s by default, at most 15 s). On timeout a watchdog dumps the trace before the process exits, so a deadlock shows exactly which thread waits on which lock, held by whom, at which line.
+
+`POST /run {"code": "...", "timeout_ms": 3000}` returns diagnostics, stdout, stderr, the exit code, timings and the trace. `GET /health` returns the rustc version and whether the warm-up build has finished.
+
+**What's traced:** threads, `Mutex`, `mpsc`, and heap allocations and frees. **Not yet traced:** async tasks (tokio worker threads appear as runtime lanes), `RwLock`, `Condvar`, atomics, and `std::sync::mpsc::sync_channel`. Ownership and borrows are never traced, because they don't exist at runtime. That's what the step-through models are for.
+
+### Security model
+
+The runner executes arbitrary code **with your user's permissions**, just like `cargo run`. It is meant for a single person on their own machine:
+
+- It listens on `127.0.0.1` only.
+- It rejects requests whose `Host` isn't loopback, which blocks DNS rebinding.
+- It rejects any `Origin` that isn't on the allow-list, so other websites you visit can't use it.
+- It requires `Content-Type: application/json`, which forces a CORS preflight.
+- One run at a time: a global lock and one shared work directory.
+
+**Don't expose it to a network or run it as a shared service.** It has no sandbox.
+
+## Deploying
+
+- **The site:** deploy the static files anywhere. Every visitor gets an independent copy. Labs, predictions and Scratch code live in their own browser (`localStorage`), and there is no backend.
+- **Real runs on a deployed site:** each visitor runs their own runner locally and starts it with `--allow-origin https://your-site.example`. Their code never leaves their machine.
+- **A hosted runner** for visitors without Rust would need a separate service. It would need:
+  - a sandbox per run: a container or microVM with no network, a read-only filesystem, and CPU, memory, PID and time limits;
+  - a pool of pre-warmed workers with the dependencies already compiled;
+  - a job queue, per-IP rate limits and output size caps.
+
+  The `/run` API and the trace format can stay the same. Only what's behind them changes.
+
 ## How it works
 
-Rust has no runtime trace of ownership: moves and borrows are checked at compile time and erased. So, unlike gofunc, rustfn doesn't execute your code. Each lab is a hand-written sequence of snapshots that models what `rustc` and the runtime do. The code, compiler errors and program output match real Rust. Thread interleavings show one plausible run.
+Rust has no runtime trace of ownership: moves and borrows are checked at compile time and erased. So the lab views are models: each lab is a hand-written sequence of snapshots of what `rustc` and the runtime do. The code, compiler errors and program output match real Rust, and every variant has been checked against rustc 1.95 through the runner. Thread interleavings show one plausible run. **Run for real** shows the interleaving your machine actually produced.
 
 ```
 index.html
 assets/
   css/style.css
   js/
-    app.js          router, landing page, lab home, sidebar
+    app.js          router, landing page, lab home, sidebar, scratch page
     player.js       lab player: code, memory view, timeline, console, stepper
+    runner.js       local runner client, setup dialog, real trace view
     crab.js         dithered crab mascot (canvas)
     highlight.js    tiny Rust syntax highlighter
     icons.js        inline SVG icons
     labs/
       _core.js      registry + step DSL
       ownership.js  borrowing.js  smart.js  threads.js  async.js
+runner/             optional local runner (Cargo workspace)
+  rt/               rustfn-rt: traced thread/sync/mpsc + allocator, event ring
+  server/           rustfn-runner: axum HTTP server, cargo check/build/run
 ```
 
 ## Adding a lab

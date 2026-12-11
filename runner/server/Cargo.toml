@@ -1,0 +1,15 @@
+[package]
+name = "rustfn-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Local runner for rustfn: compiles and runs Rust code and records an execution trace"
+
+[[bin]]
+name = "rustfn-runner"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

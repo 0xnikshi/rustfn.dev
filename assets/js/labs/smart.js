@@ -154,7 +154,7 @@ fn main() {
 RF.lab({
   id: "refcell", cat: "smart", title: "RefCell: borrows checked at runtime",
   q: "A `RefCell` is already borrowed by a reader. What happens on `borrow_mut()`?",
-  opts: ["A compile error", "A runtime panic: already borrowed", "It waits until the reader is dropped"],
+  opts: ["A compile error", "A runtime panic: \"RefCell already borrowed\"", "It waits until the reader is dropped"],
   ans: 1,
   why: "`RefCell` moves the borrow rules from compile time to runtime. It keeps a borrow counter, and `borrow_mut` panics if any `Ref` or `RefMut` is alive. It's single-threaded, so there's nothing to wait for.",
   key: "Same rules, checked later: `RefCell` allows many `borrow()`s or one `borrow_mut()` at a time, and breaking the rule panics.",
@@ -206,7 +206,7 @@ fn main() {
       err: {
         kind: "panic", lines: [6],
         text: `thread 'main' panicked at src/main.rs:6:9:
-already borrowed: BorrowMutError
+RefCell already borrowed
 note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
       },
       steps: [

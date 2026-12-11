@@ -91,6 +91,7 @@
       document.removeEventListener("keydown", this.onKey);
       window.removeEventListener("resize", this.onResize);
       if (this.ro) this.ro.disconnect();
+      document.removeEventListener("rustfn:runner", this.onRunner);
     }
 
     /* ---------------------------------------------------------- build */
@@ -116,7 +117,8 @@
               <button class="btn sm icon" data-act="last" title="Last step (End)">${ICON.last}</button>
               <input class="scrub" type="range" min="0" max="0" value="0" data-ref="scrub" aria-label="Step">
             </div>
-            <button class="btn sm primary" data-act="run" data-ref="run">${ICON.play}<span>Run</span></button>
+            <button class="btn sm primary" data-act="run" data-ref="run" title="Step through the model (space)">${ICON.play}<span>Run</span></button>
+            <button class="btn sm" data-act="real" data-ref="real" title="Compile and run with real rustc via the local runner">${ICON.term}<span>Run for real</span></button>
           </div>
         </div>
         <div class="lab-grid">
@@ -137,6 +139,7 @@
                 <button data-tab="memory">${this.isThreads ? (this.lab.kind === "async" ? "Tasks" : "Threads") : "Memory"}</button>
                 <button data-tab="timeline">Timeline</button>
                 <button data-tab="explain">Explain</button>
+                <button data-tab="trace" data-ref="tracetab" hidden>Real trace</button>
               </div>
             </div>
             <div class="narr" data-ref="narr"></div>
@@ -146,7 +149,10 @@
         <section class="panel console">
           <div class="panel-head">
             <div class="console-title">OUTPUT <span class="status" data-ref="status">READY</span></div>
-            <span style="font-size:12px;color:var(--dim)" data-ref="hint">← → to step · space to play</span>
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="seg mini" data-ref="cmode" hidden><button data-cm="model">Model</button><button data-cm="real">Real run</button></div>
+              <span style="font-size:12px;color:var(--dim)" data-ref="hint">← → to step · space to play</span>
+            </div>
           </div>
           <pre class="out" data-ref="out"></pre>
         </section>
@@ -156,6 +162,9 @@
       this.root.querySelectorAll("[data-v]").forEach((b) => b.addEventListener("click", () => this.setVariant(Number(b.dataset.v))));
       this.root.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { this.tab = b.dataset.tab; this.renderViz(); }));
       this.root.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => this.act(b.dataset.act)));
+      this.root.querySelectorAll("[data-cm]").forEach((b) => b.addEventListener("click", () => { this.consoleMode = b.dataset.cm; this.update(); }));
+      this.onRunner = () => this.updateRealBtn();
+      document.addEventListener("rustfn:runner", this.onRunner);
       this.$("scrub").addEventListener("input", (e) => { this.stop(); this.compiled = true; this.go(Number(e.target.value) - 1); });
 
       this.ro = new ResizeObserver(() => this.drawArrows());
@@ -171,6 +180,10 @@
       this.idx = -1;
       this.compiled = false;
       this.prev = null;
+      this.real = null;
+      this.traceLine = null;
+      this.consoleMode = "model";
+      if (this.tab === "trace") this.tab = "memory";
       this.$("play").href = playgroundUrl(this.variant.code);
       this.codeLines = highlightRust(this.variant.code);
       this.$("code").innerHTML = this.codeLines.map((html, i) =>
@@ -192,6 +205,9 @@
 
     /* ---------------------------------------------------------- control */
     act(a) {
+      if (a === "real") return this.runReal();
+      this.consoleMode = "model";
+      this.traceLine = null;
       if (a === "run") return this.playing ? this.stop() : this.run();
       if (a === "copy") {
         navigator.clipboard?.writeText(this.variant.code);
@@ -236,6 +252,42 @@
       this.update();
     }
 
+    updateRealBtn() {
+      const b = this.$("real");
+      if (!b) return;
+      const st = RFRunner.status;
+      b.classList.toggle("needs-setup", st !== "ready");
+      b.title = st === "ready" ? `Compile and run with ${RFRunner.info.rustc}` : st === "warming" ? "Runner is warming up (compiling dependencies)…" : "Set up the local runner to compile and run this code for real";
+    }
+
+    async runReal() {
+      if (RFRunner.status !== "ready") {
+        await RFRunner.check();
+        if (RFRunner.status !== "ready") { RFRunner.showSetup(); return; }
+      }
+      this.stop();
+      const token = {};
+      this._realToken = token;
+      this.real = { loading: true };
+      this.tab = "trace";
+      this.consoleMode = "real";
+      this.traceLine = null;
+      this.update();
+      let resp;
+      try { resp = await RFRunner.run(this.variant.code); }
+      catch (e) { resp = { netError: String(e.message || e) }; RFRunner.check(); }
+      if (this._realToken !== token || !this.root.isConnected) return;
+      this.real = resp;
+      this.update();
+    }
+
+    flashLine(n) {
+      this.traceLine = n;
+      this.renderCodeMarks();
+      const el = this.$("code").querySelector(`.cl[data-n="${n}"]`);
+      if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+
     onKey(e) {
       if (!this.root.isConnected) return;
       const t = e.target;
@@ -259,6 +311,12 @@
       const label = this.playing ? "Pause" : (this.idx >= n - 1 && this.compiled ? "Replay" : "Run");
       run.innerHTML = `${this.playing ? ICON.pause : label === "Replay" ? ICON.replay : ICON.play}<span>${label}</span>`;
       this.root.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === this.tab));
+      this.$("tracetab").hidden = !this.real;
+      this.$("cmode").hidden = !this.real;
+      this.root.querySelectorAll("[data-cm]").forEach((b) => b.classList.toggle("on", b.dataset.cm === this.consoleMode));
+      const rb = this.$("real");
+      rb.disabled = !!(this.real && this.real.loading);
+      this.updateRealBtn();
       this.renderCodeMarks();
       this.renderNarr();
       this.renderViz();
@@ -292,8 +350,12 @@
           if (top < box.scrollTop + 20 || top + h > box.scrollTop + box.clientHeight - 20) box.scrollTo({ top: top - box.clientHeight / 3, behavior: "smooth" });
         }
       }
+      if (this.consoleMode === "real" && this.real && this.real.diagnostics) {
+        for (const d of this.real.diagnostics) for (const sp of d.spans) if (sp.is_primary) for (let l = sp.line_start; l <= sp.line_end; l++) get(l)?.classList.add(d.level === "error" ? "err" : "warnl");
+      }
+      if (this.traceLine) { const el = get(this.traceLine); if (el) el.classList.add("tline"); }
       const err = this.err;
-      if (err && this.compiled) {
+      if (err && this.compiled && this.consoleMode !== "real") {
         const show = err.kind === "compile" || err.kind === "warn" || this.atEnd;
         if (show) for (const l of err.lines || []) get(l)?.classList.add(err.kind === "warn" || err.kind === "note" ? "warnl" : "err");
       }
@@ -319,7 +381,7 @@
         const meta = [s.time, `line ${s.l}`].filter(Boolean).join(" · ");
         el.innerHTML = `<span class="stepno">${this.idx + 1}/${n}<br><span style="color:var(--dim)">${esc(meta)}</span></span><span class="txt">${s.n ? md(s.n) : `<span style="color:var(--muted)">Executing line ${s.l}.</span>`}</span>`;
       }
-      el.style.display = "flex";
+      el.style.display = this.tab === "trace" ? "none" : "flex";
       const old = this.root.querySelector(".viz-banner");
       if (old) old.remove();
       if (banner) el.insertAdjacentHTML("afterend", `<div class="viz-banner">${banner}</div>`);
@@ -328,7 +390,11 @@
     /* ---------------------------------------------------------- viz */
     renderViz() {
       const viz = this.$("viz");
+      this.$("narr").style.display = this.tab === "trace" ? "none" : "flex";
+      const vb = this.root.querySelector(".viz-banner");
+      if (vb) vb.style.display = this.tab === "trace" ? "none" : "";
       if (this.tab === "explain") { viz.innerHTML = this.explainHTML(); return; }
+      if (this.tab === "trace") { viz.innerHTML = RFTrace.traceHTML(this.real); RFTrace.bindTrace(viz, (n) => this.flashLine(n)); return; }
       if (!this.steps.length) {
         viz.innerHTML = `<div class="empty"><div><div class="ic">${ICON.spark}</div><h3>${this.compiled ? "Nothing ran" : "Not compiled yet"}</h3><p>${this.compiled ? "rustc rejected this program before it produced a binary. See the error below, then compare with the working variant." : "Press Run to compile this variant."}</p></div></div>`;
         return;
@@ -502,6 +568,14 @@
     renderConsole() {
       const out = this.$("out");
       const status = this.$("status");
+      if (this.consoleMode === "real" && this.real) {
+        const r = RFTrace.consoleHTML(this.real, (t) => this.diag(t));
+        out.innerHTML = r.html;
+        out.scrollTop = 0;
+        status.textContent = r.status[0];
+        status.className = "status " + r.status[1];
+        return;
+      }
       const err = this.err;
       const n = this.steps.length;
       let html = "";
@@ -599,4 +673,5 @@
   }
 
   window.LabPlayer = Player;
+  window.rfDiag = (text) => Player.prototype.diag.call(null, text);
 })();

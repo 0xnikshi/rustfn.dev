@@ -1,0 +1,9 @@
+[package]
+name = "rustfn-rt"
+version = "0.1.0"
+edition = "2021"
+description = "Line-preserving, tracing replacements for std::thread / std::sync used by the rustfn runner"
+
+[lib]
+name = "rustfn_rt"
+path = "src/lib.rs"
