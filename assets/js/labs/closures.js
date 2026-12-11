@@ -734,3 +734,133 @@ note: required by a bound in \`collect\``,
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ SORT_BY_KEY */
+const skVec = (order, s = "live") => order === "ab"
+  ? hp("h1", "[Person; 2]", "[{ name: ●, age: 41 }, { name: ●, age: 29 }]", "len 2 · cap 2", s, s === "live" ? "h2 h3" : undefined)
+  : hp("h1", "[Person; 2]", "[{ name: ●, age: 29 }, { name: ●, age: 41 }]", "len 2 · cap 2", s, s === "live" ? "h3 h2" : undefined);
+const skNames = (s = "live") => [hp("h2", "heap bytes", '"Al"', "len 2 · cap 2", s), hp("h3", "heap bytes", '"Bo"', "len 2 · cap 2", s)];
+const skHeap = (order, s) => [skVec(order, s), ...skNames(s)];
+const skMain = (s = "own") => f("main", [v("people", "Vec<Person>", s, s === "own" ? null : undefined, s === "own" ? "h1" : undefined)]);
+const skSort = (fn) => f(fn, [v("self", "&mut [Person]", "mut", null, "@main.people")]);
+const skHead = () => [
+  S(7, [skMain()], skHeap("ab"),
+    { n: "The `Vec` buffer holds two `Person` values side by side. Each `name` field is a `String` header pointing to its own bytes." }),
+  S(11, [f("key closure", [v("p", "&Person", "ref", null, "h1"), v("key", "u32", "val", "41")]), skSort("sort_by_key"), skMain()], skHeap("ab"),
+    { n: "`sort_by_key` calls the closure with `&Person` and keeps what it returns. `p.age` is a `u32`, copied out of the element, so the key borrows nothing." }),
+  S(11, [skMain()], skHeap("ba"),
+    { n: "29 sorts before 41, so the two `Person` structs swap places in the buffer. Only the headers move: the name bytes stay where they are, and the arrows follow." }),
+  S(12, [skMain()], skHeap("ba"), { o: "Bo Al" }),
+];
+
+RF.lab({
+  id: "sort-by-key", cat: "closures", title: "sort_by_key and borrowed keys",
+  q: "`people.sort_by_key(|p| p.age)` compiles. What about `people.sort_by_key(|p| &p.name)` to sort by name without cloning?",
+  opts: ["It compiles: `&String` implements `Ord`", "It fails: the key can't borrow from the element it was computed from", "It compiles but sorts by address"],
+  ans: 1,
+  why: "The signature is `fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F)`. `K` is picked once for the whole call, before any element is borrowed, but each call to `f` gets a fresh, short borrow of one element. A `&String` borrowed from that element would need a lifetime that is different on every call, and one type `K` can't name it. rustc says \"lifetime may not live long enough\".",
+  key: "`sort_by_key` needs an owned key (`u32`, a clone). To compare borrowed fields, use `sort_by(|a, b| a.name.cmp(&b.name))`. If the key is costly to compute, `sort_by_cached_key` computes it once per element.",
+  explain: `<p>Read the bound <code>F: FnMut(&amp;T) -&gt; K</code> carefully. The <code>&amp;T</code> has its own lifetime for each call, but <code>K</code> is a single type chosen by the caller of <code>sort_by_key</code>. So the key can't mention that per-call lifetime: it can't be a reference into the element. A <code>Copy</code> field like <code>age</code> is fine, and so is anything you own, like a clone.</p>
+<p>There is a good reason for the rule. <code>sort_by_key</code> moves elements around while it sorts. A key that borrowed from an element would point at a slot that may have changed under it.</p>
+<p>Three ways to sort by a <code>String</code> field:</p>
+<ul><li><code>sort_by(|a, b| a.name.cmp(&amp;b.name))</code>: the closure borrows two elements and returns an <code>Ordering</code>, which holds no borrow. No allocation. This is the usual answer.</li><li><code>sort_by_cached_key(|p| p.name.clone())</code>: computes each key once and keeps them in a side buffer, so it allocates one <code>String</code> per element. Worth it when the key is expensive to compute.</li><li><code>sort_by_key(|p| p.name.clone())</code>: compiles, but may compute and drop the key many times per element during the sort.</li></ul>
+<p>The <b>Fn, FnMut and FnOnce</b> lab covers why the bound is <code>FnMut</code>: the sort calls the closure many times.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Person {
+    name: String,
+    age: u32,
+}
+
+fn main() {
+    let mut people = vec![
+        Person { name: String::from("Al"), age: 41 },
+        Person { name: String::from("Bo"), age: 29 },
+    ];
+    people.sort_by_key(|p| p.age);
+    println!("{} {}", people[0].name, people[1].name);
+    people.sort_by(|a, b| a.name.cmp(&b.name));
+    println!("{} {}", people[0].name, people[1].name);
+}`,
+      steps: [
+        ...skHead(),
+        S(13, [f("compare closure", [v("a", "&Person", "ref", null, "h1"), v("b", "&Person", "ref", null, "h1"), v("result", "Ordering", "val", "Greater")]), skSort("sort_by"), skMain()], skHeap("ba"),
+          { n: "`sort_by` lends the closure two elements at once and only asks for an `Ordering` back. `\"Bo\" > \"Al\"`, so `Greater`. Nothing borrowed leaves the call, so comparing the `String`s in place is fine." }),
+        S(13, [skMain()], skHeap("ab"),
+          { n: "The structs swap back. No key was stored and nothing was allocated." }),
+        S(14, [skMain()], skHeap("ab"), { o: "Al Bo" }),
+        S(15, [skMain("dropped")], skHeap("ab", "freed"),
+          { n: "Dropping `people` drops each `Person`, which frees each name, then frees the buffer." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Person {
+    name: String,
+    age: u32,
+}
+
+fn main() {
+    let mut people = vec![
+        Person { name: String::from("Al"), age: 41 },
+        Person { name: String::from("Bo"), age: 29 },
+    ];
+    people.sort_by_key(|p| p.age);
+    println!("{} {}", people[0].name, people[1].name);
+    people.sort_by_key(|p| &p.name);
+    println!("{} {}", people[0].name, people[1].name);
+}`,
+      err: {
+        kind: "compile", lines: [13],
+        text: `error: lifetime may not live long enough
+  --> src/main.rs:13:28
+   |
+13 |     people.sort_by_key(|p| &p.name);
+   |                         -- ^^^^^^^ returning this value requires that \`'1\` must outlive \`'2\`
+   |                         ||
+   |                         |return type of closure is &'2 String
+   |                         has type \`&'1 Person\``,
+      },
+      steps: [
+        ...skHead().slice(0, 3),
+        S(12, [skMain()], skHeap("ba")),
+        S(13, [f("key closure", [v("p", "&'1 Person", "ref", "borrow for this call", "h1"), v("key", "&'2 String", "bad", "outlives p", "h3")]), skSort("sort_by_key"), skMain()], skHeap("ba"),
+          { n: "`'1` is the borrow of one element, for this call only. `'2` is the lifetime inside `K`, fixed for the whole sort. Returning `&p.name` would need `'1` to last as long as `'2`, and it doesn't. There's no error code: this is a plain lifetime error." }),
+      ],
+    },
+    {
+      id: "cached", name: "sort_by_cached_key",
+      code: `struct Person {
+    name: String,
+    age: u32,
+}
+
+fn main() {
+    let mut people = vec![
+        Person { name: String::from("Al"), age: 41 },
+        Person { name: String::from("Bo"), age: 29 },
+    ];
+    people.sort_by_key(|p| p.age);
+    println!("{} {}", people[0].name, people[1].name);
+    people.sort_by_cached_key(|p| p.name.clone());
+    println!("{} {}", people[0].name, people[1].name);
+}`,
+      steps: [
+        ...skHead(),
+        S(13, [f("key closure", [v("p", "&Person", "ref", null, "h1"), v("key", "String", "own", null, "h4")]), skSort("sort_by_cached_key"), skMain()],
+          [...skHeap("ba"), hp("h4", "heap bytes", '"Bo"', "len 2 · cap 2 (clone)")],
+          { n: "The key is `p.name.clone()`: a new `String` with its own bytes. It owns its data, so it can outlive the borrow of `p`." }),
+        S(13, [f("sort_by_cached_key", [v("self", "&mut [Person]", "mut", null, "@main.people"), v("keys", "Vec<(String, index)>", "own", null, "h5")]), skMain()],
+          [...skHeap("ba"), hp("h5", "[(String, index); 2]", '[("Bo", 0), ("Al", 1)]', "len 2 · cap 2", "live", "h4 h6"), hp("h4", "heap bytes", '"Bo"', "len 2 · cap 2 (clone)"), hp("h6", "heap bytes", '"Al"', "len 2 · cap 2 (clone)")],
+          { n: "Each key is computed exactly once and stored with its element's index. That's one allocation per element plus the side buffer: the price of caching." }),
+        S(13, [skMain()], [...skHeap("ab"), hp("h5", "[(String, index); 2]", '[("Al", 1), ("Bo", 0)]', "len 2 · cap 2", "freed"), hp("h4", "heap bytes", '"Bo"', "len 2 · cap 2 (clone)", "freed"), hp("h6", "heap bytes", '"Al"', "len 2 · cap 2 (clone)", "freed")],
+          { n: "The pairs are sorted, then the elements are swapped into that order. The keys and the side buffer are dropped before the call returns." }),
+        S(14, [skMain()], skHeap("ab"), { o: "Al Bo" }),
+        S(15, [skMain("dropped")], skHeap("ab", "freed")),
+      ],
+    },
+  ],
+});
+}

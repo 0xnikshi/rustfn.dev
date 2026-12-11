@@ -1092,3 +1092,266 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ derive traits */
+const dtPt = "{ x: 1, y: 2 }";
+const dtMap = (st = "live") => hp("dt1", "HashMap table", '{ Point { x: 1, y: 2 } → "home" }', "1 entry · bucket chosen by the key's hash", st);
+const dtMain = (extra = []) => f("main", [v("a", "Point", "val", dtPt), v("b", "Point", "val", dtPt), ...extra]);
+RF.lab({
+  id: "derive-traits", cat: "traits", title: "derive: Debug, Clone, PartialEq, Eq, Hash",
+  q: "Which derives does `Point` need before `places.insert(a, \"home\")` compiles on a `HashMap<Point, &str>`?",
+  opts: ["Just `PartialEq`, so the map can compare keys", "`PartialEq`, `Eq` and `Hash`: the map hashes the key to pick a bucket, then compares keys with `==`", "None: any struct can be a `HashMap` key"],
+  ans: 1,
+  why: "`HashMap` puts its `insert` and `get` methods in an `impl` block that requires `K: Eq + Hash`. `Hash` turns the key into a number that picks a bucket. `Eq` checks that the key in that bucket really is the one you asked for. Without both, the methods don't exist for your map: error E0599.",
+  key: "`#[derive(...)]` writes the boring trait impls for you, field by field. A `HashMap` key needs `Eq` and `Hash`, and `Copy` is only allowed when every field is `Copy`.",
+  explain: `<p><code>#[derive(Trait)]</code> asks the compiler to write an <code>impl</code> that applies the trait to each field in turn. <code>Debug</code> prints every field, <code>PartialEq</code> compares every field with <code>==</code>, <code>Hash</code> feeds every field to the hasher, and <code>Clone</code> clones every field. It only works if every field already implements the trait.</p>
+<ul><li><b><code>Clone</code></b> is an explicit copy: you call <code>.clone()</code>, and for a <code>String</code> field that means a new heap buffer with the same bytes. In the Memory view, <code>u</code> gets its own <code>"red"</code>.</li><li><b><code>Copy</code></b> is implicit: <code>let b = a</code> copies the bytes and <code>a</code> stays usable. It's only allowed if a bit-for-bit copy is a correct copy, so every field must be <code>Copy</code>. A <code>String</code> field would give two owners of one buffer. That's the <b>Copy a String?</b> variant, error E0204.</li></ul>
+<p><code>PartialEq</code> gives you <code>==</code>. <code>Eq</code> adds no methods: it's a promise that <code>a == a</code> is always true. <code>f64</code> can't make that promise, because <code>NaN != NaN</code>, so it's only <code>PartialEq</code>. That's why a struct with an <code>f64</code> field can't derive <code>Eq</code> or be a <code>HashMap</code> key.</p>
+<p>The <b>No Hash</b> variant shows the error when a key type is missing <code>Eq</code> and <code>Hash</code>. The <code>impl</code> block holding <code>insert</code> only applies when <code>K: Eq + Hash</code>, so rustc says the method exists but its trait bounds aren't satisfied.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Clone)]
+struct Tag {
+    name: String,
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    let b = a;
+    println!("{:?} == {:?}: {}", a, b, a == b);
+    let mut places: HashMap<Point, &str> = HashMap::new();
+    places.insert(a, "home");
+    println!("{:?}", places.get(&Point { x: 1, y: 2 }));
+    let t = Tag { name: String::from("red") };
+    let u = t.clone();
+    println!("{:?} {:?}", t, u);
+    println!("same buffer: {}", t.name.as_ptr() == u.name.as_ptr());
+}`,
+      steps: [
+        S(15, [f("main", [v("a", "Point", "val", dtPt)])], [],
+          { n: "`Point` is two `i32`s, 8 bytes on the stack. It derives six traits on line 3, and the compiler writes all six impls." }),
+        S(16, [dtMain()], [],
+          { n: "`Point` is `Copy`, so `let b = a` copies the 8 bytes. `a` is not moved and stays usable. No `.clone()` needed." }),
+        S(17, [dtMain()], [],
+          { o: "Point { x: 1, y: 2 } == Point { x: 1, y: 2 }: true", n: "Derived `Debug` prints the struct name and every field. Derived `PartialEq` compares `x` with `x` and `y` with `y`." }),
+        S(18, [dtMain([v("places", "HashMap<Point, &str>", "own", "empty · no allocation yet")])], [],
+          { n: "`HashMap::new()` doesn't allocate. The table appears on the first insert." }),
+        S(19, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1")])], [dtMap()],
+          { n: "`insert` runs the derived `Hash`: it feeds `x` and then `y` to the hasher, and the result picks a bucket. `a` is copied into the table, since `Point` is `Copy`. `\"home\"` is a `&'static str`: only the pointer and length are stored." }),
+        S(20, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1")])], [dtMap()],
+          { o: "Some(\"home\")", n: "A brand new `Point { x: 1, y: 2 }` hashes to the same number, so `get` looks in the same bucket. Then derived `Eq` checks that the stored key really equals it." }),
+        S(21, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1"), v("t", "Tag", "own", "{ name: ● }", "dt2")])],
+          [dtMap(), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3")],
+          { n: "`Tag` holds a `String`, so it owns a heap buffer. It derives `Clone` but can't derive `Copy`." }),
+        S(22, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1"), v("t", "Tag", "own", "{ name: ● }", "dt2"), v("u", "Tag", "own", "{ name: ● }", "dt3")])],
+          [dtMap(), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3"), hp("dt3", "heap bytes", '"red"', "len 3 · cap 3")],
+          { n: "Derived `Clone` calls `String::clone` on `name`, which allocates a new buffer and copies the 3 bytes. Two owners, two buffers. You had to ask for it with `.clone()`." }),
+        S(23, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1"), v("t", "Tag", "own", "{ name: ● }", "dt2"), v("u", "Tag", "own", "{ name: ● }", "dt3")])],
+          [dtMap(), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3"), hp("dt3", "heap bytes", '"red"', "len 3 · cap 3")],
+          { o: "Tag { name: \"red\" } Tag { name: \"red\" }" }),
+        S(24, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1"), v("t", "Tag", "own", "{ name: ● }", "dt2"), v("u", "Tag", "own", "{ name: ● }", "dt3")])],
+          [dtMap(), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3"), hp("dt3", "heap bytes", '"red"', "len 3 · cap 3")],
+          { o: "same buffer: false", n: "Same text, different buffers: two live allocations never share an address. Changing one `Tag` can't affect the other." }),
+        S(25, [f("main", [v("a", "Point", "dropped"), v("b", "Point", "dropped"), v("places", "HashMap<Point, &str>", "dropped"), v("t", "Tag", "dropped"), v("u", "Tag", "dropped")])],
+          [dtMap("freed"), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3", "freed"), hp("dt3", "heap bytes", '"red"', "len 3 · cap 3", "freed")],
+          { n: "`u`, `t` and `places` each free their own allocation. The `Point`s are plain stack bytes: nothing to free." }),
+      ],
+    },
+    {
+      id: "no-hash", name: "No Hash",
+      code: `use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };
+    let mut places: HashMap<Point, &str> = HashMap::new();
+    places.insert(a, "home");
+    println!("{:?}", places.get(&a));
+}`,
+      err: {
+        kind: "compile", lines: [3, 12],
+        text: `error[E0599]: the method \`insert\` exists for struct \`HashMap<Point, &str>\`, but its trait bounds were not satisfied
+  --> src/main.rs:12:12
+   |
+ 4 | struct Point {
+   | ------------ doesn't satisfy \`Point: Eq\` or \`Point: Hash\`
+...
+12 |     places.insert(a, "home");
+   |            ^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           \`Point: Eq\`
+           \`Point: Hash\``,
+      },
+      steps: [
+        S(10, [f("main", [v("a", "Point", "val", dtPt)])], [],
+          { n: "`Point` derives `PartialEq`, so `==` works. But it has no `Hash`, and no `Eq` promise." }),
+        S(11, [f("main", [v("a", "Point", "val", dtPt), v("places", "HashMap<Point, &str>", "own", "empty · no allocation yet")])], [],
+          { n: "Creating the map is fine: `HashMap::new` puts no bounds on the key type." }),
+        S(12, [f("main", [v("a", "Point", "val", dtPt), v("places", "HashMap<Point, &str>", "bad", "no insert for this K")])], [],
+          { n: "`insert` lives in `impl<K: Eq + Hash, V> HashMap<K, V>`. `Point` meets neither bound, so the method isn't available. Adding `Eq, Hash` to the derive on line 3 fixes it." }),
+      ],
+    },
+    {
+      id: "copy-string", name: "Copy a String?",
+      code: `#[derive(Debug, Clone, Copy)]
+struct Tag {
+    name: String,
+}
+
+fn main() {
+    let t = Tag { name: String::from("red") };
+    let u = t;
+    println!("{:?} {:?}", t, u);
+}`,
+      err: {
+        kind: "compile", lines: [1, 3],
+        text: `error[E0204]: the trait \`Copy\` cannot be implemented for this type
+ --> src/main.rs:2:8
+  |
+1 | #[derive(Debug, Clone, Copy)]
+  |                        ---- in this derive macro expansion
+2 | struct Tag {
+  |        ^^^
+3 |     name: String,
+  |     ------------ this field does not implement \`Copy\``,
+      },
+      steps: [
+        S(7, [f("main", [v("t", "Tag", "own", "{ name: ● }", "dt1")])], [hp("dt1", "heap bytes", '"red"', "len 3 · cap 3")],
+          { n: "`t` owns a 3-byte buffer through its `String`." }),
+        S(8, [f("main", [v("t", "Tag", "own", "{ name: ● }", "dt1"), v("u", "Tag", "own", "{ name: ● }", "dt1")])], [hp("dt1", "heap bytes", '"red"', "len 3 · cap 3")],
+          { n: "Hypothetically: a `Copy` copies the 24-byte `String` header bit for bit, pointer included. Now two owners point at one buffer." }),
+        S(10, [f("main", [v("t", "Tag", "bad", "double free"), v("u", "Tag", "dropped")])], [hp("dt1", "heap bytes", '"red"', "freed twice", "freed")],
+          { n: "At the end both would free the same buffer: a double free. So `Copy` is only allowed when every field is `Copy`. Use `Clone` here and call `.clone()`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ From, Into and TryFrom */
+const tfMain = (extra = []) => f("main", [v("f", "Fahrenheit", "val", "Fahrenheit(212.0)"), ...extra]);
+const tfBad = (st = "live") => hp("tf1", "String", '"150 is out of range"', "len 19 · the error message", st);
+RF.lab({
+  id: "tryfrom", cat: "traits", title: "From, Into and TryFrom",
+  q: "`Percent` implements `TryFrom<i32>` and rejects values above 100. What do `Percent::try_from(150)` and `300i32 as u8` give?",
+  opts: ["Both panic at runtime", "`Err(..)` for the first, and `44` for the second: `as` keeps the low 8 bits without telling you", "`Err(..)` for the first, and a compile error for the second"],
+  ans: 1,
+  why: "`try_from` returns a `Result`, so a bad value comes back as `Err` for you to handle. `as` between integer types never fails: it truncates. 300 is `0x12C`, and the low byte `0x2C` is 44. `u8::try_from(300i32)` is the checked version and returns `Err`.",
+  key: "`From` is for conversions that can't fail, and gives you `.into()` for free. `TryFrom` is for ones that can, and returns a `Result`. Prefer either over `as` for integers.",
+  explain: `<p><code>From&lt;T&gt; for U</code> says "any <code>T</code> can become a <code>U</code>, always". Implement it once and the standard library's blanket <code>impl&lt;T, U: From&lt;T&gt;&gt; Into&lt;U&gt; for T</code> gives you <code>t.into()</code> as well. So you implement <code>From</code> and call whichever reads better. <code>.into()</code> needs the target type written somewhere, like <code>let f: Fahrenheit</code>.</p>
+<p><code>TryFrom&lt;T&gt; for U</code> is for conversions that can fail. You pick an <code>Error</code> type and return <code>Result&lt;U, Self::Error&gt;</code>. It's how you build types that can only hold valid values: the only way to get a <code>Percent</code> is through a check.</p>
+<ul><li>The standard library implements <code>TryFrom</code> between all integer types. <code>u8::try_from(300i32)</code> returns an <code>Err</code> holding a <code>TryFromIntError</code>.</li><li><code>300i32 as u8</code> compiles and quietly gives 44. Use <code>as</code> only when you want truncation.</li></ul>
+<p>Implementing <code>TryFrom</code> doesn't give you <code>From</code> or <code>Into</code>: in the <b>Broken</b> variant, <code>150.into()</code> is error E0277. <code>From</code> also shows up in error handling: the <b>How ? converts errors: From</b> lab shows <code>?</code> calling <code>From::from</code> on the error.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Celsius(f64);
+
+struct Fahrenheit(f64);
+
+impl From<Celsius> for Fahrenheit {
+    fn from(c: Celsius) -> Self {
+        Fahrenheit(c.0 * 9.0 / 5.0 + 32.0)
+    }
+}
+
+struct Percent(u8);
+
+impl TryFrom<i32> for Percent {
+    type Error = String;
+    fn try_from(n: i32) -> Result<Self, Self::Error> {
+        if (0..=100).contains(&n) {
+            Ok(Percent(n as u8))
+        } else {
+            Err(format!("{n} is out of range"))
+        }
+    }
+}
+
+fn main() {
+    let f: Fahrenheit = Celsius(100.0).into();
+    println!("100C = {}F", f.0);
+    let ok = Percent::try_from(42).map(|p| p.0);
+    let bad = Percent::try_from(150).map(|p| p.0);
+    println!("{:?} {:?}", ok, bad);
+    println!("u8::try_from(300) is Err: {}", u8::try_from(300i32).is_err());
+    println!("300 as u8: {}", 300i32 as u8);
+}`,
+      steps: [
+        S(7, [f("Fahrenheit::from", [v("c", "Celsius", "val", "Celsius(100.0)")]), f("main", [v("f", "Fahrenheit", "uninit")])], [],
+          { n: "You never wrote an `into` method. `.into()` comes from std's blanket impl: `Into<U>` for any `T` where `U: From<T>`. It just calls your `from`." }),
+        S(25, [tfMain()], [],
+          { n: "100 × 9 / 5 + 32 = 212. The `let f: Fahrenheit` annotation is what tells `.into()` which `From` impl to use." }),
+        S(26, [tfMain()], [], { o: "100C = 212F" }),
+        S(17, [f("Percent::try_from", [v("n", "i32", "val", "42")]), tfMain()], [],
+          { n: "42 is in `0..=100`, so `try_from` returns `Ok(Percent(42))`. Casting with `as u8` is safe here: the range check came first." }),
+        S(27, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)")])], [],
+          { n: "`.map(|p| p.0)` reaches into the `Ok` and keeps the inner `u8`." }),
+        S(19, [f("Percent::try_from", [v("n", "i32", "val", "150")]), tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)")])], [tfBad()],
+          { n: "150 is out of range. No `Percent` is ever built. `format!` allocates the error message on the heap." }),
+        S(28, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+          { n: "`map` skips an `Err`, so `bad` holds the message. The caller decides what to do with it." }),
+        S(29, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+          { o: "Ok(42) Err(\"150 is out of range\")" }),
+        S(30, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+          { o: "u8::try_from(300) is Err: true", n: "std implements `TryFrom` between every pair of integer types. 300 doesn't fit in 0..=255, so you get an `Err` holding a `TryFromIntError`." }),
+        S(31, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+          { o: "300 as u8: 44", n: "`as` never fails. 300 is `0x12C`. It keeps the low byte `0x2C`, which is 44, and drops the rest without a warning." }),
+        S(32, [f("main", [v("f", "Fahrenheit", "dropped"), v("ok", "Result<u8, String>", "dropped"), v("bad", "Result<u8, String>", "dropped")])], [tfBad("freed")],
+          { n: "Dropping `bad` frees the error message." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Percent(u8);
+
+impl TryFrom<i32> for Percent {
+    type Error = String;
+    fn try_from(n: i32) -> Result<Self, Self::Error> {
+        if (0..=100).contains(&n) {
+            Ok(Percent(n as u8))
+        } else {
+            Err(format!("{n} is out of range"))
+        }
+    }
+}
+
+fn main() {
+    let p: Percent = 150.into();
+    println!("{}", p.0);
+}`,
+      err: {
+        kind: "compile", lines: [15],
+        text: `error[E0277]: the trait bound \`Percent: From<{integer}>\` is not satisfied
+  --> src/main.rs:15:26
+   |
+15 |     let p: Percent = 150.into();
+   |                          ^^^^ unsatisfied trait bound
+   |
+   = note: required for \`{integer}\` to implement \`Into<Percent>\``,
+      },
+      steps: [
+        S(15, [f("main", [v("p", "Percent", "bad", "no conversion")])], [],
+          { n: "`.into()` only exists through `From`, and `Percent` only implements `TryFrom`. That's on purpose: an infallible `into` would have nothing to return for 150. Write `Percent::try_from(150)` and handle the `Err`." }),
+      ],
+    },
+  ],
+});
+}

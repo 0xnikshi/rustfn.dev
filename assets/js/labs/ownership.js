@@ -662,3 +662,134 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ STRUCT UPDATE */
+const suHeap = (s = {}) => [
+  hp("h1", "heap bytes", '"a"', "len 1 · cap 1", s.h1 || "live"),
+  hp("h2", "[String; 1]", "[●]", "len 1 · cap 1", s.h2 || "live", "h3"),
+  hp("h3", "heap bytes", '"fast"', "len 4 · cap 4", s.h2 || "live"),
+  ...(s.b ? [hp("h4", "heap bytes", '"b"', "len 1 · cap 1", s.b)] : []),
+];
+const suA = (tags) => [v("a.name", "String", "own", null, "h1"), v("a.retries", "u32", "val", "3"), tags];
+const suTagsOwn = v("a.tags", "Vec<String>", "own", null, "h2");
+const suTagsMoved = v("a.tags", "Vec<String>", "moved", "moved → b.tags");
+const suB = [v("b.name", "String", "own", null, "h4"), v("b.retries", "u32", "val", "3 (copied)"), v("b.tags", "Vec<String>", "own", null, "h2")];
+const suBDropped = [v("b.name", "String", "dropped"), v("b.retries", "u32", "dropped"), v("b.tags", "Vec<String>", "dropped")];
+
+RF.lab({
+  id: "struct-update", cat: "ownership", title: "Struct update syntax: ..base moves fields",
+  q: "`let b = Config { name: String::from(\"b\"), ..a };` fills `retries: u32` and `tags: Vec<String>` from `a`. Can you still print `{a:?}` afterwards?",
+  opts: ["Yes: `..a` copies the fields it needs", "No: `a.tags` was moved into `b`, so `a` is partially moved", "Yes, because `b` sets its own `name`"],
+  ans: 1,
+  why: "`..a` is shorthand for `retries: a.retries, tags: a.tags`. Each field is moved or copied by its own type: `u32` is `Copy`, so `a.retries` stays valid, but `Vec<String>` is not, so `a.tags` moves into `b`. `a.name` was never touched. `{a:?}` needs all of `a`, so it is error E0382.",
+  key: "`..base` moves each remaining field on its own. `Copy` fields are copied, the rest move, and the base is left partially moved. Use `..base.clone()` if you still need the base.",
+  explain: `<p>Struct update syntax looks like it copies a struct, but it is just a list of field moves. <code>Config { name: String::from("b"), ..a }</code> means: take <code>name</code> from here, and every field not listed from <code>a</code>. Each of those is a plain <code>a.field</code> expression, so it follows the same rules as <b>Moving out of structs and Options</b>.</p>
+<p>Watch the <b>Memory</b> tab at line 10. The heap buffer behind <code>tags</code> does not move or get copied. Only the 24-byte <code>Vec</code> header on the stack is copied into <code>b</code>, and the owner arrow switches from <code>a.tags</code> to <code>b.tags</code>. <code>a.retries</code> is a <code>u32</code>, so it is copied and both structs have a valid <code>3</code>.</p>
+<p>Afterwards <code>a</code> is usable field by field: <code>a.name</code> and <code>a.retries</code> are fine, <code>a.tags</code> and the whole <code>a</code> are not. If you need all of <code>a</code> later, write <code>..a.clone()</code>. That clones every field, including a <code>name</code> that is then thrown away, so it costs a few extra allocations.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `#[derive(Debug)]
+struct Config {
+    name: String,
+    retries: u32,
+    tags: Vec<String>,
+}
+
+fn main() {
+    let a = Config { name: String::from("a"), retries: 3, tags: vec![String::from("fast")] };
+    let b = Config { name: String::from("b"), ..a };
+    println!("a: {} {}", a.name, a.retries);
+    println!("b: {} {} {:?}", b.name, b.retries, b.tags);
+}`,
+      steps: [
+        S(9, [f("main", suA(suTagsOwn))], suHeap(),
+          { n: "`a` has three fields. `a.name` owns a buffer, `a.retries` is a plain number, and `a.tags` owns a buffer of `String`s, each with its own bytes." }),
+        S(10, [f("main", [...suA(suTagsMoved), ...suB])], suHeap({ b: "live" }),
+          { n: "`..a` means `retries: a.retries, tags: a.tags`. The `u32` is copied. The `Vec` header is moved: its buffer stays where it is, and now `b.tags` owns it." }),
+        S(11, [f("main", [...suA(suTagsMoved), ...suB])], suHeap({ b: "live" }),
+          { o: "a: a 3", n: "`a.name` was never part of the update, and `a.retries` was copied. Both are still valid." }),
+        S(12, [f("main", [...suA(suTagsMoved), ...suB])], suHeap({ b: "live" }),
+          { o: 'b: b 3 ["fast"]' }),
+        S(13, [f("main", [...suA(suTagsMoved), ...suBDropped])], suHeap({ b: "freed", h2: "freed" }),
+          { n: "`b` was declared last, so it is dropped first. It frees its own name and the tags buffer it took from `a`." }),
+        S(13, [f("main", [v("a.name", "String", "dropped"), v("a.retries", "u32", "dropped"), suTagsMoved, ...suBDropped])], suHeap({ b: "freed", h2: "freed", h1: "freed" }),
+          { n: "Then `a` is dropped field by field. `a.tags` was moved out, so only `a.name` frees anything." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `#[derive(Debug)]
+struct Config {
+    name: String,
+    retries: u32,
+    tags: Vec<String>,
+}
+
+fn main() {
+    let a = Config { name: String::from("a"), retries: 3, tags: vec![String::from("fast")] };
+    let b = Config { name: String::from("b"), ..a };
+    println!("{b:?}");
+    println!("{a:?}");
+}`,
+      err: {
+        kind: "compile", lines: [12],
+        text: `error[E0382]: borrow of partially moved value: \`a\`
+  --> src/main.rs:12:16
+   |
+10 |     let b = Config { name: String::from("b"), ..a };
+   |             --------------------------------------- value partially moved here
+11 |     println!("{b:?}");
+12 |     println!("{a:?}");
+   |                ^ value borrowed here after partial move
+   |
+   = note: partial move occurs because \`a.tags\` has type \`Vec<String>\`, which does not implement the \`Copy\` trait`,
+      },
+      steps: [
+        S(9, [f("main", suA(suTagsOwn))], suHeap()),
+        S(10, [f("main", [...suA(suTagsMoved), ...suB])], suHeap({ b: "live" }),
+          { n: "Same move as before: the tags buffer now belongs to `b.tags`, and `a.tags` is empty." }),
+        S(11, [f("main", [...suA(suTagsMoved), ...suB])], suHeap({ b: "live" }),
+          { n: "Printing `b` is fine: it owns all three of its fields." }),
+        S(12, [f("main", [...suA(v("a.tags", "Vec<String>", "bad", "moved → b.tags")), ...suB])], suHeap({ b: "live" }),
+          { n: "`{a:?}` borrows all of `a`, including `a.tags`, which no longer owns anything. rustc reports E0382 and points at the `..a` line as the partial move." }),
+      ],
+    },
+    {
+      id: "clone", name: "..a.clone()",
+      code: `#[derive(Debug, Clone)]
+struct Config {
+    name: String,
+    retries: u32,
+    tags: Vec<String>,
+}
+
+fn main() {
+    let a = Config { name: String::from("a"), retries: 3, tags: vec![String::from("fast")] };
+    let b = Config { name: String::from("b"), ..a.clone() };
+    println!("b: {} {} {:?}", b.name, b.retries, b.tags);
+    println!("{a:?}");
+}`,
+      steps: [
+        S(9, [f("main", suA(suTagsOwn))], suHeap()),
+        S(10, [f("main", [...suA(suTagsOwn), v("tmp.name", "String", "own", null, "h5"), v("tmp.retries", "u32", "val", "3"), v("tmp.tags", "Vec<String>", "own", null, "h6")])],
+          [...suHeap(), hp("h5", "heap bytes", '"a"', "len 1 · cap 1 (clone)"), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
+          { n: "`a.clone()` runs first and builds a whole temporary `Config` with its own buffers: three new allocations." }),
+        S(10, [f("main", [...suA(suTagsOwn), v("b.name", "String", "own", null, "h4"), v("b.retries", "u32", "val", "3 (copied)"), v("b.tags", "Vec<String>", "own", null, "h6"), v("tmp.name", "String", "dropped")])],
+          [...suHeap({ b: "live" }), hp("h5", "heap bytes", '"a"', "len 1 · cap 1 (clone)", "freed"), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
+          { n: "`b` takes `retries` and `tags` from the temporary, not from `a`. The temporary's `name` was not needed, so it is dropped at the end of the statement." }),
+        S(11, [f("main", [...suA(suTagsOwn), v("b.name", "String", "own", null, "h4"), v("b.retries", "u32", "val", "3 (copied)"), v("b.tags", "Vec<String>", "own", null, "h6")])],
+          [...suHeap({ b: "live" }), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
+          { o: 'b: b 3 ["fast"]' }),
+        S(12, [f("main", [...suA(suTagsOwn), v("b.name", "String", "own", null, "h4"), v("b.retries", "u32", "val", "3 (copied)"), v("b.tags", "Vec<String>", "own", null, "h6")])],
+          [...suHeap({ b: "live" }), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
+          { o: 'Config { name: "a", retries: 3, tags: ["fast"] }', n: "`a` was only borrowed by `clone`, so it is still whole and `{a:?}` compiles." }),
+        S(13, [f("main", [v("a.name", "String", "dropped"), v("a.retries", "u32", "dropped"), v("a.tags", "Vec<String>", "dropped"), ...suBDropped])],
+          [...suHeap({ b: "freed", h1: "freed", h2: "freed" }), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "freed", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)", "freed")],
+          { n: "`b` and `a` each own their own buffers, so each frees its own." }),
+      ],
+    },
+  ],
+});
+}

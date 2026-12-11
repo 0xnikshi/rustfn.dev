@@ -1320,3 +1320,254 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ barrier */
+const brCode = (n) => `use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
+
+fn main() {
+    let barrier = Arc::new(Barrier::new(${n}));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let (b, log) = (Arc::clone(&barrier), Arc::clone(&log));
+        handles.push(thread::spawn(move || {
+            log.lock().unwrap().push(1); // phase 1
+            b.wait();
+            log.lock().unwrap().push(2); // phase 2
+        }));
+    }
+    for h in handles { h.join().unwrap(); }
+    println!("order: {:?}", *log.lock().unwrap());
+}`;
+const brBar = (n, waiting, strong, s = "live") => hp("h1", "ArcInner<Barrier>", waiting, `need ${n} · strong ${strong}`, s);
+const brLog = (val, strong, lock = "unlocked", s = "live") => hp("h2", "ArcInner<Mutex<Vec<i32>>>", val, `strong ${strong} · ${lock}`, s);
+const brMainVars = (handles) => [v("barrier", "Arc<Barrier>", "rc", null, "h1"), v("log", "Arc<Mutex<Vec<i32>>>", "rc", null, "h2"), v("handles", "Vec<JoinHandle>", "val", handles)];
+const brW = () => [v("b", "Arc<Barrier>", "rc", null, "h1"), v("log", "Arc<Mutex<Vec<i32>>>", "rc", null, "h2")];
+const brSpawned = (n) => [
+  S(5, [M("run", 5, [v("barrier", "Arc<Barrier>", "rc", null, "h1")])], [brBar(n, "0 waiting", 1)],
+    { n: `\`Barrier::new(${n})\` makes a meeting point for ${n} threads. Its count of waiting threads starts at 0.` }),
+  S(10, [M("run", 10, brMainVars("[#1, #2, #3]")), T(1, "ready", null, brW()), T(2, "ready", null, brW()), T(3, "ready", null, brW())],
+    [brBar(n, "0 waiting", 4), brLog("[]", 4)],
+    { n: "Each thread gets its own `Arc` clone of the barrier and of the log. Both strong counts are 4." }),
+  S(11, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 11, brW()), T(2, "ready", null, brW()), T(3, "ready", null, brW())],
+    [brBar(n, "0 waiting", 4), brLog("[1]", 4)],
+    { n: "`#1` does its phase 1 work and records a `1`. `main` blocks in `join`." }),
+  S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "run", 11, brW()), T(3, "ready", null, brW())],
+    [brBar(n, "1 waiting: #1", 4), brLog("[1, 1]", 4)],
+    { n: `\`#1\` reaches \`b.wait()\`. Only 1 of ${n} has arrived, so it goes to sleep. Meanwhile \`#2\` finishes phase 1.` }),
+  S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "run", 11, brW())],
+    [brBar(n, "2 waiting: #1 #2", 4), brLog("[1, 1, 1]", 4)],
+    { n: "`#2` waits too. `#3` is the last one still in phase 1." }),
+];
+
+RF.lab({
+  id: "barrier", cat: "threads", kind: "threads", title: "Barrier: wait for everyone",
+  q: "Three threads each push `1`, call `b.wait()` on a `Barrier::new(3)`, then push `2`. Which orders can the log end up in?",
+  opts: ["Any mix, like `[1, 2, 1, 1, 2, 2]`, depending on the scheduler", "Always `[1, 1, 1, 2, 2, 2]`", "Always `[1, 2, 1, 2, 1, 2]`, one thread at a time"],
+  ans: 1,
+  why: "`wait` blocks until 3 threads have called it. So every thread has pushed its `1` before any thread gets past `wait` and pushes a `2`. Which thread is first inside each phase still varies, but the phases never overlap.",
+  key: "A `Barrier` holds every thread at the same line until all N have arrived, then releases them together.",
+  explain: `<p><code>Barrier::new(n)</code> is a meeting point. Each call to <code>wait()</code> adds one to a counter and blocks. When the <i>n</i>th thread arrives, all of them are released at once and the barrier resets, so it can be used again for the next round.</p>
+<p>In the Timeline, threads that reached the barrier early show <b>wait</b>. They use no CPU until the last thread arrives. The scheduler still decides which thread is first <i>inside</i> each phase. The program records only the phase number, so the output is the same on every run: <code>[1, 1, 1, 2, 2, 2]</code>.</p>
+<p><code>wait()</code> returns a <code>BarrierWaitResult</code>. Exactly one thread per round gets <code>is_leader() == true</code>, which is handy when one thread should do a bit of work between phases, such as printing a summary.</p>
+<p>The <b>Hangs</b> variant asks for 4 threads but only spawns 3. The third arrival makes 3 of 4, so nobody is released, and <code>main</code> waits in <code>join</code> forever.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: brCode(3),
+      steps: [
+        ...brSpawned(3),
+        S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 12, brW()), T(2, "run", 12, brW()), T(3, "run", 12, brW())],
+          [brBar(3, "0 waiting (released)", 4), brLog("[1, 1, 1]", 4)],
+          { n: "`#3` calls `wait` and is the 3rd to arrive. The barrier wakes all three and resets to 0. One of them, chosen by the barrier, gets `is_leader() == true`." }),
+        S(13, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 13, brW()), T(2, "run", 13, brW()), T(3, "run", 13, brW())],
+          [brBar(3, "0 waiting", 4), brLog("[1, 1, 1, 2, 2, 2]", 4)],
+          { n: "Now phase 2 runs. The threads take turns on the mutex in whatever order the scheduler picks, but every `2` lands after all the `1`s." }),
+        S(17, [M("run", 17, brMainVars("joined")), T(1, "done", null), T(2, "done", null), T(3, "done", null)],
+          [brBar(3, "0 waiting", 1), brLog("[1, 1, 1, 2, 2, 2]", 1, "locked by main")],
+          { o: "order: [1, 1, 1, 2, 2, 2]", n: "All three threads were joined and dropped their `Arc`s. `main` locks the log and prints it." }),
+        S(18, [M("done", null, [v("barrier", "Arc<Barrier>", "dropped"), v("log", "Arc<Mutex<Vec<i32>>>", "dropped")]), T(1, "done", null), T(2, "done", null), T(3, "done", null)],
+          [brBar(3, "0 waiting", 0, "freed"), brLog("[1, 1, 1, 2, 2, 2]", 0, "unlocked", "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: brCode(4),
+      err: {
+        kind: "hang", lines: [5, 12],
+        text: `⏳ the program never exits.
+   the barrier needs 4 threads, but only 3 ever call wait().
+   all 3 sleep on line 12 and main waits in join forever.
+   fix: make the count match the number of threads: Barrier::new(3).`,
+      },
+      steps: [
+        ...brSpawned(4),
+        S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
+          [brBar(4, "3 waiting: #1 #2 #3", 4), brLog("[1, 1, 1]", 4)],
+          { n: "`#3` arrives: 3 of 4. The barrier only releases on the 4th call, so `#3` goes to sleep too." }),
+        S(16, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
+          [brBar(4, "3 waiting: #1 #2 #3", 4), brLog("[1, 1, 1]", 4)],
+          { n: "`main` waits for the threads, the threads wait for a 4th thread that doesn't exist. Nothing prints, and it compiles without a warning: the count is only checked at runtime." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ thread pool */
+const tpHead = `use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+fn main() {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let rx = Arc::new(Mutex::new(rx));
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let rx = Arc::clone(&rx);
+`;
+const tpLoopLet = `        workers.push(thread::spawn(move || loop {
+            let msg = rx.lock().unwrap().recv(); // guard dropped at ;
+            let Ok(job) = msg else { break };
+            job();
+        }));
+`;
+const tpLoopWhile = `        workers.push(thread::spawn(move || {
+            while let Ok(job) = rx.lock().unwrap().recv() {
+                job(); // the guard is still alive here
+            }
+        }));
+`;
+const tpTail = (dropTx) => `    }
+    let (res_tx, res_rx) = mpsc::channel();
+    for n in 1..=4 {
+        let res_tx = res_tx.clone();
+        tx.send(Box::new(move || res_tx.send(n * n).unwrap())).unwrap();
+    }
+${dropTx ? "    drop(tx);\n" : ""}    drop(res_tx);
+    for w in workers { w.join().unwrap(); }
+    let mut results: Vec<u32> = res_rx.iter().collect();
+    results.sort();
+    println!("results: {results:?}");
+}`;
+const tpJobs = (q, senders) => hp("h1", "channel<Job>", q, `senders ${senders} · receiver 1`);
+const tpRx = (strong, lock) => hp("h2", "ArcInner<Mutex<Receiver<Job>>>", lock, `strong ${strong}`, "live", "h1");
+const tpRes = (q, senders) => hp("h3", "channel<u32>", q, `senders ${senders} · receiver 1`);
+const tpTx = (s = "rc") => s === "rc" ? v("tx", "Sender<Job>", "rc", null, "h1") : v("tx", "Sender<Job>", s, s === "bad" ? "still alive" : null, s === "bad" ? "h1" : undefined);
+const tpMain = (st, l, txs, extra = []) => M(st, l, [tpTx(txs), v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), v("workers", "Vec<JoinHandle>", "val", "[#1, #2]"), ...extra]);
+const tpW = (i, st, l, extra = []) => T(i, st, l, [v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), ...extra]);
+const tpGuard = () => v("(guard)", "MutexGuard<Receiver>", "mut", null, "h2");
+const tpJob = (n, s = "own") => v("job", "Job", s, `n = ${n}`);
+const tpResTx = (s = "rc") => v("res_tx", "Sender<u32>", s, null, s === "rc" ? "h3" : undefined);
+const tpStart = () => [
+  S(8, [M("run", 8, [tpTx(), v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2")])], [tpJobs("[]", 1), tpRx(1, "unlocked")],
+    { n: "One job queue. The `Receiver` can't be cloned, so it goes behind `Arc<Mutex<_>>`: the workers will share it, one at a time." }),
+  S(12, [tpMain("run", 12), tpW(1, "ready", null), tpW(2, "ready", null)], [tpJobs("[]", 1), tpRx(3, "unlocked")],
+    { n: "Two workers, each with an `Arc` clone of the shared receiver. The strong count is 3." }),
+];
+
+RF.lab({
+  id: "thread-pool", cat: "threads", kind: "threads", title: "A tiny thread pool: Arc<Mutex<Receiver>>",
+  q: "Two workers loop on `rx.lock().unwrap().recv()`. `main` sends 4 jobs and then joins the workers. What makes the workers' loops end?",
+  opts: ["They stop after the queue is empty", "`recv` returns `Err` once every `Sender` is dropped and the queue is empty, so `main` must `drop(tx)`", "`join` tells them to stop"],
+  ans: 1,
+  why: "An empty queue is not the end: `recv` just blocks, because a sender might still send. `recv` only returns `Err` when the queue is empty and no `Sender` is left. `main` owns the only `tx`, so it has to drop it before joining.",
+  key: "A pool is just workers sharing one receiver. Take the job out of the lock before running it, and drop the sender to shut the pool down.",
+  explain: `<p>A thread pool starts a few threads once and feeds them work over a channel. A job is a boxed closure, <code>Box&lt;dyn FnOnce() + Send&gt;</code>, so any closure that can move to another thread fits. <code>mpsc</code> has a single consumer, so the workers share one <code>Receiver</code> behind <code>Arc&lt;Mutex&lt;_&gt;&gt;</code> and take turns pulling from it.</p>
+<p>The lock should be held only while <i>taking</i> a job. In <code>let msg = rx.lock().unwrap().recv();</code> the guard is a temporary, dropped at the <code>;</code>, so the job runs with the lock free and both workers can run jobs at the same time.</p>
+<p>The <b>while let</b> variant looks equivalent but isn't. Temporaries in a <code>while let</code> condition live until the end of the loop body, so the guard stays alive while <code>job()</code> runs. The other worker blocks on the lock the whole time, and the pool runs one job at a time. The output is the same, only slower: the compiler has no way to know you meant otherwise.</p>
+<p>Results come back over a second channel, in whatever order the jobs finish, so <code>main</code> sorts them. The <b>Hangs</b> variant forgets <code>drop(tx)</code>: the jobs all run, but the workers wait in <code>recv</code> forever and so does <code>join</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "let, then run",
+      code: tpHead + tpLoopLet + tpTail(true),
+      steps: [
+        ...tpStart(),
+        S(13, [tpMain("run", 18), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)], [tpJobs("[]", 1), tpRx(3, "locked by #1")],
+          { n: "`#1` takes the lock, then waits in `recv` because the queue is empty. `#2` blocks on the lock. It doesn't matter yet: there is no work." }),
+        S(21, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 14, [tpJob(1)]), tpW(2, "wait", 13, [tpGuard()])],
+          [tpJobs("[]", 1), tpRx(3, "locked by #2"), tpRes("[]", 3)],
+          { n: "`main` sends the first job, which carries its own clone of `res_tx`. `#1`'s `recv` returns it, and the guard is dropped at the end of line 13. `#2` gets the lock right away and waits for the next job." }),
+        S(15, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(1)]), tpW(2, "run", 15, [tpJob(2)])],
+          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[1]", 4)],
+          { n: "Job 2 arrives and `#2` takes it. Both workers run a job at the same time, because neither is holding the lock. Running a job sends `n * n` back and drops that job's `res_tx` clone." }),
+        S(23, [tpMain("run", 23, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(3)]), tpW(2, "run", 15, [tpJob(4)])],
+          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[1, 4]", 3)],
+          { n: "Jobs 3 and 4 go out the same way. `main` has sent everything and reaches `drop(tx)`." }),
+        S(25, [tpMain("block", 25, "dropped", [tpResTx("dropped")]), tpW(1, "run", 13), tpW(2, "block", 13)],
+          [tpJobs("[] (closed)", 0), tpRx(3, "locked by #1"), tpRes("[1, 4, 16, 9]", 0)],
+          { n: "Both senders are gone: `tx` on line 23, `res_tx` on line 24. The last jobs finished in some order and dropped their result senders. `main` blocks in `join`." }),
+        S(14, [tpMain("block", 25, "dropped"), tpW(1, "done", null), tpW(2, "run", 14)],
+          [tpJobs("[] (closed)", 0), tpRx(2, "unlocked"), tpRes("[1, 4, 16, 9]", 0)],
+          { n: "The queue is empty and no `Sender` is left, so `recv` returns `Err`. `let Ok(job) = msg else { break }` leaves the loop and `#1` exits. `#2` gets the same `Err` next." }),
+        S(26, [tpMain("run", 26, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 16, 9]")]), tpW(1, "done", null), tpW(2, "done", null)],
+          [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
+          { n: "`res_rx.iter()` drains the results and stops because the result channel is closed too. They arrive in finishing order, which changes from run to run." }),
+        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")]), tpW(1, "done", null), tpW(2, "done", null)],
+          [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
+          { o: "results: [1, 4, 9, 16]", n: "Sorting makes the output the same on every run." }),
+        S(29, [M("done", null), tpW(1, "done", null), tpW(2, "done", null)],
+          [hp("h1", "channel<Job>", "[]", "closed", "freed"), hp("h2", "ArcInner<Mutex<Receiver<Job>>>", "unlocked", "strong 0", "freed"), hp("h3", "channel<u32>", "[]", "closed", "freed")]),
+      ],
+    },
+    {
+      id: "while-let", name: "while let",
+      code: tpHead + tpLoopWhile + tpTail(true),
+      err: {
+        kind: "note", lines: [13, 14],
+        text: `ℹ compiles, runs and prints the right results, but the pool only runs one job at a time.
+   the MutexGuard from line 13 is a temporary in the while-let condition,
+   so it lives until the end of the loop body and is held during job().
+   the other worker blocks on the lock instead of running a job.
+   fix: let msg = rx.lock().unwrap().recv(); on its own line, then run the job.`,
+      },
+      steps: [
+        ...tpStart(),
+        S(14, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 14, [tpGuard(), tpJob(1)]), tpW(2, "block", 13)],
+          [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[]", 3)],
+          { n: "`#1` gets job 1, but the guard created on line 13 is still alive inside the loop body. `#2` is blocked on the lock." }),
+        S(14, [tpMain("run", 23, "rc", [tpResTx()]), tpW(1, "run", 14, [tpGuard(), tpJob(2)]), tpW(2, "block", 13)],
+          [tpJobs("[job 3, job 4]", 1), tpRx(3, "locked by #1"), tpRes("[1]", 4)],
+          { n: "After job 1 the guard is dropped, but `#1` loops back and may well take the lock again before `#2` wakes. Jobs 3 and 4 sit in the queue. At most one job runs at any moment." }),
+        S(14, [tpMain("block", 25, "dropped", [tpResTx("dropped")]), tpW(1, "block", 13), tpW(2, "run", 14, [tpGuard(), tpJob(3)])],
+          [tpJobs("[job 4] (no senders)", 0), tpRx(3, "locked by #2"), tpRes("[1, 4]", 2)],
+          { n: "`#2` finally gets a turn, and now `#1` is the one blocked. The workers take turns instead of working side by side." }),
+        S(13, [tpMain("block", 25, "dropped"), tpW(1, "done", null), tpW(2, "done", null)],
+          [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[1, 4, 9, 16]", 0)],
+          { n: "Job 4 runs the same way. Then `recv` returns `Err`, the `while let` stops matching, and both workers exit." }),
+        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")]), tpW(1, "done", null), tpW(2, "done", null)],
+          [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
+          { o: "results: [1, 4, 9, 16]", n: "Same output as before. The only difference is time: with jobs that take a while, this pool is no faster than a single thread." }),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: tpHead + tpLoopLet + tpTail(false),
+      err: {
+        kind: "hang", lines: [13, 24],
+        text: `⏳ the program never exits.
+   main never drops tx, so the job channel always has 1 live sender.
+   after the 4 jobs, both workers wait in recv (line 13) for more work.
+   main waits in join (line 24) for workers that never exit.
+   fix: drop(tx); before joining.`,
+      },
+      steps: [
+        ...tpStart(),
+        S(15, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(1)]), tpW(2, "run", 15, [tpJob(2)])],
+          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[]", 4)],
+          { n: "Same as before: jobs go out and both workers run them in parallel." }),
+        S(24, [tpMain("block", 24, "bad", [tpResTx("dropped")]), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
+          [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[1, 4, 9, 16]", 0)],
+          { n: "All 4 jobs ran. `#1` holds the lock and waits in `recv`, `#2` waits for the lock. `main` dropped `res_tx` but not `tx`, and blocks in `join`." }),
+        S(24, [tpMain("block", 24, "bad"), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
+          [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[1, 4, 9, 16]", 0)],
+          { n: "`recv` can't return `Err` while a `Sender` exists, and that sender is `main`'s own `tx`. `main` waits for the workers, the workers wait for `main`. Nothing prints." }),
+      ],
+    },
+  ],
+});
+}

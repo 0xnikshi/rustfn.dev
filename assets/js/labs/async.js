@@ -764,3 +764,94 @@ note: for a trait to be dyn compatible it needs to allow building a vtable
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ async channel */
+const acCode = (dropTx) => `use tokio::sync::mpsc;
+
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = mpsc::channel(8);
+    for id in 1..=2 {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            for i in 1..=2 {
+                tx.send(format!("task {id}: msg {i}")).await.unwrap();
+            }
+        });
+    }
+${dropTx ? "    drop(tx);\n" : ""}    let mut got = Vec::new();
+    while let Some(msg) = rx.recv().await {
+        got.push(msg);
+    }
+    got.sort();
+    for msg in &got { println!("{msg}"); }
+    println!("closed after {} messages", got.len());
+}`;
+const acChan = (q, senders, s = "live") => hp("h1", "channel<String> (cap 8)", q, `senders ${senders} · receiver 1`, s);
+const acTx = (s) => s === "rc" ? v("tx", "Sender<String>", "rc", null, "h1") : s === "bad" ? v("tx", "Sender<String>", "bad", "still alive", "h1") : v("tx", "Sender<String>", "dropped");
+const acRx = () => v("rx", "Receiver<String>", "own", null, "h1");
+const acTask = (id, st, l) => task(`task ${id}`, st, l, st === "done" || st === "pending" ? [] : [v("tx", "Sender<String>", "rc", null, "h1")]);
+
+RF.lab({
+  id: "async-channel", cat: "async", kind: "async", title: "tokio::mpsc: tasks talking over a channel",
+  q: "`main` loops on `while let Some(msg) = rx.recv().await` while two spawned tasks send. While the queue is empty, what is `main`'s thread doing?",
+  opts: ["Blocked inside `recv`, like `std::sync::mpsc`", "Free: the `main` task returns `Pending` and the thread can run other tasks until a message wakes it", "Spinning in a loop, checking the queue"],
+  ans: 1,
+  why: "`tokio::sync::mpsc::Receiver::recv` is an `async fn`. On an empty queue it registers the task's waker and returns `Pending`, so `.await` suspends the task and gives the thread back to the runtime. A `send` later wakes the task.",
+  key: "An async channel closes when its last `Sender` drops: then `recv().await` returns `None`. Waiting on it suspends the task, not the thread.",
+  explain: `<p><code>tokio::sync::mpsc::channel(8)</code> works like the <b>mpsc channels</b> lab, but its methods are <code>async</code>. <code>recv().await</code> returns <code>Some(msg)</code> while messages arrive, and <code>None</code> once the queue is empty and every <code>Sender</code> has been dropped. That <code>None</code> is what ends the <code>while let</code> loop.</p>
+<p>The difference is what waiting costs. <code>std</code>'s <code>recv()</code> blocks the OS thread. tokio's <code>recv()</code> returns <code>Pending</code> and the task is parked, shown as <b>wait</b> in the Timeline, while the thread goes on to poll other tasks, such as the senders. Calling <code>std</code>'s blocking <code>recv</code> inside async code would stall the thread instead (see <b>Blocking inside async</b>).</p>
+<p>The channel is <b>bounded</b>: with 8 messages queued, <code>send().await</code> waits for space, which gives you backpressure like <code>sync_channel</code>. The tasks run concurrently and their messages interleave differently on each run, so <code>main</code> collects and sorts them.</p>
+<p>The <b>Hangs</b> variant forgets <code>drop(tx)</code>. Both tasks finish and drop their clones, but <code>main</code>'s own <code>tx</code> keeps the channel open, so <code>recv().await</code> never returns <code>None</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: acCode(true),
+      steps: [
+        S(5, [task("main task", "run", 5, [acTx("rc"), acRx()])], [acChan("[]", 1)],
+          { n: "A bounded channel with room for 8 messages. One `Sender`, one `Receiver`." }),
+        S(13, [task("main task", "run", 13, [acTx("rc"), acRx()]), acTask(1, "ready", null), acTask(2, "ready", null)], [acChan("[]", 3)],
+          { n: "Each spawned task owns a clone of `tx`, so there are 3 senders. Spawning only queues the tasks: the runtime polls them when a worker thread is free." }),
+        S(14, [task("main task", "run", 14, [acTx("dropped"), acRx()]), acTask(1, "ready", null), acTask(2, "ready", null)], [acChan("[]", 2)],
+          { n: "`main` drops its own sender. Only the tasks' senders keep the channel open now." }),
+        S(16, [task("main task", "wait", 16, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", "[]")]), acTask(1, "run", 10), acTask(2, "run", 10)], [acChan('["task 2: msg 1", "task 1: msg 1"]', 2)],
+          { n: "The queue was empty, so `recv().await` returned `Pending` and `main` is suspended. The thread isn't blocked: the runtime uses it to poll the sender tasks. Their sends interleave in any order." }),
+        S(17, [task("main task", "run", 17, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", '["task 2: msg 1"]'), v("msg", "String", "own", '"task 1: msg 1"')]), acTask(1, "run", 10), acTask(2, "run", 10)], [acChan("[]", 2)],
+          { n: "Each `send` wakes `main`. `recv` returns `Some(msg)`, and the `String` moves from the channel into `got`." }),
+        S(12, [task("main task", "run", 17, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", "3 messages")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan('["task 1: msg 2"]', 0)],
+          { n: "Both tasks have sent twice and finished, dropping their senders. Zero senders, but one message is still queued." }),
+        S(16, [task("main task", "run", 16, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", "4 messages")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[] (closed)", 0)],
+          { n: "Queued messages are still delivered. Once the queue is empty and no `Sender` is left, `recv().await` returns `None` and the loop ends." }),
+        S(20, [task("main task", "run", 20, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", "4 messages, sorted")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[] (closed)", 0)],
+          { o: "task 1: msg 1\ntask 1: msg 2\ntask 2: msg 1\ntask 2: msg 2", n: "From one sender, messages always arrive in order. Between the two tasks the order varies, so sorting makes the output stable." }),
+        S(21, [task("main task", "run", 21, [acTx("dropped"), acRx(), v("got", "Vec<String>", "own", "4 messages, sorted")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[] (closed)", 0)],
+          { o: "closed after 4 messages" }),
+        S(22, [task("main task", "done", null), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[]", 0, "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: acCode(false),
+      err: {
+        kind: "hang", lines: [15],
+        text: `⏳ the program never exits.
+   main still owns the original tx, so the channel has 1 live sender.
+   rx.recv().await on line 15 waits for a message that can never come.
+   fix: add drop(tx); after spawning the tasks.`,
+      },
+      steps: [
+        S(5, [task("main task", "run", 5, [acTx("rc"), acRx()])], [acChan("[]", 1)]),
+        S(13, [task("main task", "run", 13, [acTx("rc"), acRx()]), acTask(1, "ready", null), acTask(2, "ready", null)], [acChan("[]", 3)],
+          { n: "Same as before: 3 senders. But this time `main` goes straight to the loop and keeps its `tx`." }),
+        S(15, [task("main task", "wait", 15, [acTx("rc"), acRx(), v("got", "Vec<String>", "own", "[]")]), acTask(1, "run", 10), acTask(2, "run", 10)], [acChan('["task 1: msg 1"]', 3)],
+          { n: "The tasks send and `main` receives, exactly like the working version." }),
+        S(15, [task("main task", "wait", 15, [acTx("bad"), acRx(), v("got", "Vec<String>", "own", "4 messages")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[]", 1)],
+          { n: "All 4 messages arrived and both tasks are done. The queue is empty, but one `Sender` is alive: `main`'s own `tx`. `recv` returns `Pending`, not `None`." }),
+        S(15, [task("main task", "wait", 15, [acTx("bad"), acRx(), v("got", "Vec<String>", "own", "4 messages")]), acTask(1, "done", null), acTask(2, "done", null)], [acChan("[]", 1)],
+          { n: "Nothing will ever wake the task, because only a `send` or the last `Sender` dropping would. The runtime sits idle with no CPU use, and nothing prints." }),
+      ],
+    },
+  ],
+});
+}

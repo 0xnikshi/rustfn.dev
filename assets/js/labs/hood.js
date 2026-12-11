@@ -899,3 +899,118 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ enum layout */
+const elShapes = "Circle: tag 0 ·· ×7 · r 1.0 · unused ×8 | Rect: tag 1 ·· ×7 · w 2.0 · h 3.0";
+const elMain = (extra = []) => f("main", [v("shapes", "[Shape; 2]", "val", elShapes), ...extra]);
+const elMsgs = "Quit: tag 0 · unused ×1024 | Data: tag 1 · 7 7 7 … ×1024";
+const elBox = (st = "live") => hp("el1", "[u8; 1024]", "[7, 7, 7, …]", "1024 bytes", st);
+RF.lab({
+  id: "enum-layout", cat: "hood", title: "How big is an enum?",
+  q: "`enum Msg { Quit, Data([u8; 1024]) }`. How many bytes does a `Msg::Quit` value take?",
+  opts: ["1: `Quit` carries no data, so it's just the tag", "1025: every `Msg` is as big as its largest variant, plus a tag", "1032: 1025 rounded up to a multiple of 8"],
+  ans: 1,
+  why: "An enum has one size for all its values, so that a `Msg` can sit in a variable, an array or a `Vec` slot no matter which variant it holds. That size is the largest variant plus a tag. `[u8; 1024]` has alignment 1, so no rounding: 1025 bytes, even for `Quit`.",
+  key: "An enum is a tag plus room for its largest variant, rounded up to its alignment. One huge variant makes every value huge: box it.",
+  explain: `<p>An enum value holds two things: a <b>tag</b> (which variant this is) and the variant's fields. All variants share the same bytes, so the enum is as big as its largest variant plus the tag, rounded up to the alignment. <code>match</code> reads the tag first, then knows how to read the rest.</p>
+<ul><li>A C-like enum such as <code>Dir</code> is only a tag: 1 byte. <code>Dir::Down as u8</code> gives you the tag value.</li><li><code>Shape::Rect(f64, f64)</code> needs 16 bytes and <code>f64</code> has alignment 8, so the 1-byte tag gets 7 bytes of padding: 24. A <code>Circle</code> leaves 8 bytes unused.</li><li><code>Option&lt;u8&gt;</code> is a tag plus a byte: 2. <code>Result&lt;u32, ()&gt;</code> is a tag padded to 4 plus the <code>u32</code>: 8. <code>Option&lt;bool&gt;</code> is 1, because it hides <code>None</code> in a value <code>bool</code> never uses. The <b>Option&lt;Box&lt;T&gt;&gt; costs nothing</b> lab covers that trick, and <b>Size, alignment and padding</b> covers the rounding rules.</li></ul>
+<p>The price of one big variant: every value pays for it. An array of 1000 <code>Msg::Quit</code>s is about 1 MB. Moving a <code>Msg</code> copies 1025 bytes. The fix in the <b>Boxed</b> variant puts the big payload on the heap. Now the variant holds an 8-byte pointer, and since a <code>Box</code> is never null, <code>Quit</code> is stored as null: no tag at all, 8 bytes.</p>
+<p>rustc doesn't warn you about this. Clippy's <code>large_enum_variant</code> lint does.</p>`,
+  variants: [
+    {
+      id: "big", name: "Inline array",
+      code: `use std::mem::{size_of, size_of_val};
+
+enum Dir {
+    Up,
+    Down,
+}
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+}
+
+enum Msg {
+    Quit,
+    Data([u8; 1024]),
+}
+
+fn area(s: &Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => 3.0 * r * r,
+        Shape::Rect(w, h) => w * h,
+    }
+}
+
+fn main() {
+    println!("Dir: {} (Up = {}, Down = {})", size_of::<Dir>(), Dir::Up as u8, Dir::Down as u8);
+    let shapes = [Shape::Circle(1.0), Shape::Rect(2.0, 3.0)];
+    println!("Shape: {} (areas {} {})", size_of::<Shape>(), area(&shapes[0]), area(&shapes[1]));
+    println!("Option<u8>: {}", size_of::<Option<u8>>());
+    println!("Option<bool>: {}", size_of::<Option<bool>>());
+    println!("Result<u32, ()>: {}", size_of::<Result<u32, ()>>());
+    let msgs = [Msg::Quit, Msg::Data([7; 1024])];
+    println!("Msg: {}, two of them: {}", size_of::<Msg>(), size_of_val(&msgs));
+    if let Msg::Data(bytes) = &msgs[1] {
+        println!("data len: {}", bytes.len());
+    }
+}`,
+      steps: [
+        S(26, [f("main", [])], [],
+          { o: "Dir: 1 (Up = 0, Down = 1)", n: "`Dir` has no data, so a value is just its tag. The compiler numbers variants from 0, and `as u8` reads the tag out." }),
+        S(27, [elMain()], [],
+          { n: "Each `Shape` is 24 bytes on the stack: a tag, 7 bytes of padding so the `f64`s start at a multiple of 8, then 16 bytes of payload. `Circle` only uses 8 of them." }),
+        S(20, [f("area", [v("s", "&Shape", "ref", null, "@main.shapes")]), elMain()], [],
+          { n: "`match` reads the tag. It's 0, so the bytes after it are a `Circle`'s radius." }),
+        S(21, [f("area", [v("s", "&Shape", "ref", null, "@main.shapes")]), elMain()], [],
+          { n: "For the second element the tag is 1, so the same bytes are read as `w` and `h`." }),
+        S(28, [elMain()], [],
+          { o: "Shape: 24 (areas 3 6)", n: "Tag padded to 8, plus the largest variant (16): 24 bytes for every `Shape`." }),
+        S(29, [elMain()], [],
+          { o: "Option<u8>: 2", n: "All 256 values of a `u8` are valid, so `None` needs a real tag byte. Alignment is 1, so no padding: 2 bytes." }),
+        S(30, [elMain()], [],
+          { o: "Option<bool>: 1", n: "A `bool` only uses 0 and 1. `None` is stored as a value like 2, inside the same byte: no tag." }),
+        S(31, [elMain()], [],
+          { o: "Result<u32, ()>: 8", n: "The tag gets 3 bytes of padding so the `u32` is 4-aligned: 4 + 4. `Err(())` carries no data, but it still costs the full 8." }),
+        S(32, [elMain([v("msgs", "[Msg; 2]", "val", elMsgs)])], [],
+          { n: "Two `Msg`s, both on the stack. `Quit` holds nothing, yet it reserves the same 1024 bytes as `Data`, because both live in a slot of the same size." }),
+        S(33, [elMain([v("msgs", "[Msg; 2]", "val", elMsgs)])], [],
+          { o: "Msg: 1025, two of them: 2050", n: "1 tag byte plus 1024 payload bytes. `[u8; 1024]` has alignment 1, so there's no rounding up. Two messages: 2050 bytes, half of it unused." }),
+        S(35, [elMain([v("msgs", "[Msg; 2]", "val", elMsgs), v("bytes", "&[u8; 1024]", "ref", null, "@main.msgs")])], [],
+          { o: "data len: 1024" }),
+        S(37, [f("main", [v("shapes", "[Shape; 2]", "dropped"), v("msgs", "[Msg; 2]", "dropped")])], [],
+          { n: "Everything here lived on the stack. Nothing to free, but `main`'s frame needed over 2 KB for two small messages." }),
+      ],
+    },
+    {
+      id: "boxed", name: "Boxed",
+      code: `use std::mem::{size_of, size_of_val};
+
+enum Msg {
+    Quit,
+    Data(Box<[u8; 1024]>),
+}
+
+fn main() {
+    let msgs = [Msg::Quit, Msg::Data(Box::new([7; 1024]))];
+    println!("Msg: {}, two of them: {}", size_of::<Msg>(), size_of_val(&msgs));
+    if let Msg::Data(bytes) = &msgs[1] {
+        println!("data len: {}", bytes.len());
+    }
+}`,
+      steps: [
+        S(9, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1")])], [elBox()],
+          { n: "The 1024 bytes now live on the heap, and `Data` holds only a pointer to them. A `Box` is never null, so `Quit` is stored as the null pointer. No separate tag." }),
+        S(10, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1")])], [elBox()],
+          { o: "Msg: 8, two of them: 16", n: "From 1025 bytes down to 8. A `Quit` costs 8 bytes, and only a real `Data` pays for its 1024 bytes, once, on the heap." }),
+        S(12, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1"), v("bytes", "&Box<[u8; 1024]>", "ref", null, "el1")])], [elBox()],
+          { o: "data len: 1024", n: "Reading the data costs one pointer hop. That's the trade: a heap allocation per `Data`, in exchange for small, cheap-to-move values." }),
+        S(14, [f("main", [v("msgs", "[Msg; 2]", "dropped")])], [elBox("freed")],
+          { n: "Dropping `msgs` drops the `Box` inside `Data`, which frees the heap buffer. `Quit` had nothing to free." }),
+      ],
+    },
+  ],
+});
+}

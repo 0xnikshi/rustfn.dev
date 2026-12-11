@@ -1094,3 +1094,130 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ DISJOINT FIELDS */
+const dfV2 = () => hp("h1", "[i32; 2]", "[1, 2]", "len 2 · cap 2 (full)");
+const dfV3 = () => [hp("h1", "[i32; 2]", "[1, 2]", "old buffer", "freed"), hp("h2", "[i32; 4]", "[1, 2, 3, _]", "len 3 · cap 4")];
+const dfV4 = (s = "live") => hp("h2", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4", s);
+const dfS = (items = "h1") => [v("s.items", "Vec<i32>", "own", null, items), v("s.limit", "usize", "val", "4")];
+const dfItems = (val) => v("items", "&mut Vec<i32>", "mut", val, "@main.s.items");
+const dfLimit = () => v("limit", "&usize", "ref", null, "@main.s.limit");
+const dfEnd = [v("items", "&mut Vec<i32>", "end", "borrow over"), v("limit", "&usize", "end", "borrow over")];
+const dfSelf = (st) => v("self", "&mut Stack", st, "&mut s", "@main.s.items @main.s.limit");
+
+RF.lab({
+  id: "disjoint-fields", cat: "borrowing", title: "Borrowing two fields at once",
+  q: "`items_mut(&mut self)` returns `&mut self.items` and `limit(&self)` returns `&self.limit`. Does `let items = s.items_mut(); let limit = s.limit();` compile if both are used afterwards?",
+  opts: ["Yes: they touch different fields", "No: `items_mut` borrows all of `s` mutably, so `s.limit()` conflicts", "Only if `limit` is a `Copy` type"],
+  ans: 1,
+  why: "Inside one function the borrow checker tracks each field as its own place, so `&mut s.items` and `&s.limit` can coexist. A method call only shows its signature: `&mut self` borrows the whole `s`, and the returned `&mut Vec<i32>` keeps that whole borrow alive. Calling `s.limit()` then needs `&s`, which is error E0502.",
+  key: "Borrowing fields directly splits the borrow. Going through `&mut self` methods borrows the whole struct. To hand out several fields, borrow them in place or return them together from one method.",
+  explain: `<p>The borrow checker works with <b>places</b>: <code>s</code>, <code>s.items</code> and <code>s.limit</code> are three of them, and the last two don't overlap. So in <code>main</code>, a <code>&amp;mut s.items</code> and a <code>&amp;s.limit</code> can be live at the same time. Watch the arrows at lines 14 and 15 of the Works variant: each one points at a single field.</p>
+<p>A method is checked from its signature alone. <code>fn items_mut(&amp;mut self) -&gt; &amp;mut Vec&lt;i32&gt;</code> says: give me exclusive access to all of <code>self</code>, and the result keeps that access going. The caller can't see that the body only touches <code>items</code>. This is deliberate: you can change the body later without breaking callers.</p>
+<p>Fixes:</p>
+<ul><li>Borrow the fields directly when you're inside the module that can see them.</li><li>Write one method that splits the borrow and returns all the parts, like <code>fn parts(&amp;mut self) -&gt; (&amp;mut Vec&lt;i32&gt;, &amp;usize)</code>. Inside the method, the fields are separate places again.</li><li>Copy small values out first: <code>let limit = *s.limit();</code> ends that borrow at once.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Stack {
+    items: Vec<i32>,
+    limit: usize,
+}
+
+impl Stack {
+    fn parts(&mut self) -> (&mut Vec<i32>, &usize) {
+        (&mut self.items, &self.limit)
+    }
+}
+
+fn main() {
+    let mut s = Stack { items: vec![1, 2], limit: 4 };
+    let items = &mut s.items;
+    let limit = &s.limit;
+    if items.len() < *limit {
+        items.push(3);
+    }
+    println!("{:?}", s.items);
+    let (items, limit) = s.parts();
+    if items.len() < *limit {
+        items.push(4);
+    }
+    println!("{:?}", s.items);
+}`,
+      steps: [
+        S(13, [f("main", dfS())], [dfV2()],
+          { n: "`s` is shown field by field. `s.items` owns a buffer on the heap, `s.limit` is a plain number on the stack." }),
+        S(14, [f("main", [...dfS(), dfItems()])], [dfV2()],
+          { n: "`&mut s.items` borrows just that field. `s.limit` is not part of this borrow." }),
+        S(15, [f("main", [...dfS(), dfItems(), dfLimit()])], [dfV2()],
+          { n: "A shared borrow of `s.limit` while `s.items` is mutably borrowed: fine, because the two places don't overlap." }),
+        S(16, [f("main", [...dfS(), dfItems(), dfLimit()])], [dfV2()],
+          { n: "`2 < 4`, so we push. Both borrows are used on this line." }),
+        S(17, [f("main", [...dfS("h2"), dfItems(), v("limit", "&usize", "end", "borrow over")])], dfV3(),
+          { n: "The buffer was full, so `push` moves to a new one with capacity 4. That's safe: nothing points into the old buffer." }),
+        S(19, [f("main", [...dfS("h2"), ...dfEnd])], dfV3().slice(1),
+          { o: "[1, 2, 3]", n: "Both borrows ended at their last use, so `s.items` can be read again." }),
+        S(8, [f("Stack::parts", [dfSelf("mut")]), f("main", [...dfS("h2"), ...dfEnd])], dfV3().slice(1),
+          { n: "Inside `parts`, `self.items` and `self.limit` are separate places again, so one `&mut` and one `&` can be taken together." }),
+        S(20, [f("main", [...dfS("h2"), dfItems("new items"), v("limit", "&usize", "ref", "new limit", "@main.s.limit")])], dfV3().slice(1),
+          { n: "New `items` and `limit` bindings shadow the old ones. The caller gets both borrows from one call. `s` stays borrowed as a whole while they live, but you already hold everything you need." }),
+        S(21, [f("main", [...dfS("h2"), dfItems("new items"), v("limit", "&usize", "ref", "new limit", "@main.s.limit")])], dfV3().slice(1),
+          { n: "`3 < 4`, push again." }),
+        S(22, [f("main", [...dfS("h2"), dfItems("new items"), v("limit", "&usize", "end", "borrow over")])], [dfV4()],
+          { n: "There is room this time: `len` becomes 4, no new allocation." }),
+        S(24, [f("main", [...dfS("h2"), ...dfEnd])], [dfV4()],
+          { o: "[1, 2, 3, 4]" }),
+        S(25, [f("main", [v("s.items", "Vec<i32>", "dropped"), v("s.limit", "usize", "dropped")])], [dfV4("freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Stack {
+    items: Vec<i32>,
+    limit: usize,
+}
+
+impl Stack {
+    fn items_mut(&mut self) -> &mut Vec<i32> {
+        &mut self.items
+    }
+    fn limit(&self) -> &usize {
+        &self.limit
+    }
+}
+
+fn main() {
+    let mut s = Stack { items: vec![1, 2], limit: 4 };
+    let items = s.items_mut();
+    let limit = s.limit();
+    if items.len() < *limit {
+        items.push(3);
+    }
+    println!("{:?}", s.items);
+}`,
+      err: {
+        kind: "compile", lines: [18],
+        text: `error[E0502]: cannot borrow \`s\` as immutable because it is also borrowed as mutable
+  --> src/main.rs:18:17
+   |
+17 |     let items = s.items_mut();
+   |                 - mutable borrow occurs here
+18 |     let limit = s.limit();
+   |                 ^ immutable borrow occurs here
+19 |     if items.len() < *limit {
+   |        ----- mutable borrow later used here`,
+      },
+      steps: [
+        S(16, [f("main", dfS())], [dfV2()]),
+        S(8, [f("Stack::items_mut", [dfSelf("mut")]), f("main", dfS())], [dfV2()],
+          { n: "`&mut self` is a borrow of all of `s`: both fields." }),
+        S(17, [f("main", [...dfS(), dfItems("holds &mut s")])], [dfV2()],
+          { n: "The arrow points at `s.items`, but the caller only knows the signature. The result is tied to the `&mut self` borrow, so as far as `main` is concerned, all of `s` stays mutably borrowed while `items` lives." }),
+        S(18, [f("main", [...dfS(), dfItems("holds &mut s"), v("limit", "&usize", "bad", "needs &s", "@main.s.limit")])], [dfV2()],
+          { n: "`s.limit()` needs `&s`, and `s` is still mutably borrowed through `items`, which is used on line 19. That's E0502, even though the two methods touch different fields." }),
+      ],
+    },
+  ],
+});
+}
