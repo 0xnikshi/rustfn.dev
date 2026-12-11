@@ -365,3 +365,170 @@ fn main() {
     },
   ],
 });
+
+/* ------------------------------------------------------------------ slices */
+RF.lab({
+  id: "slices", cat: "borrowing", title: "Slices: &str and &[T]",
+  q: "What does `let hello = &s[0..5];` store on the stack?",
+  opts: ["A copy of the first 5 bytes", "A pointer into `s`'s heap buffer plus a length of 5", "A pointer to `s` plus the range `0..5`"],
+  ans: 1,
+  why: "A slice is a *fat pointer*: the address of the first element and a length, two words in total. It copies nothing and borrows the buffer it points into, so the owner can't change that buffer while the slice is in use.",
+  key: "`&str` and `&[T]` are (pointer, length) views into memory someone else owns. They follow the normal borrow rules.",
+  explain: `<p><code>&amp;s[0..5]</code> borrows <code>s</code> and produces a <code>&amp;str</code> whose pointer goes straight to byte 0 of the heap buffer. In the Memory view, the slice arrows skip the <code>String</code> header and point at the bytes.</p>
+<p>Because a slice is a borrow, the owner can't mutate the buffer while the slice is still used. In the <b>Broken</b> variant, <code>s.clear()</code> needs <code>&amp;mut s</code> while <code>hello</code> is live, which is error E0502. Without that rule, <code>hello</code> would describe 5 bytes that no longer exist.</p>
+<p>String slice ranges count <b>bytes</b>, not characters. <code>é</code> takes two bytes in UTF-8, so <code>&amp;s[0..2]</code> in the <b>UTF-8 panic</b> variant would cut it in half. A <code>&amp;str</code> must always be valid UTF-8, so this is checked at runtime and panics. Use <code>s.chars()</code>, <code>char_indices()</code> or <code>s.get(0..2)</code>, which returns <code>None</code> instead of panicking.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let s = String::from("hello world");
+    let hello = &s[0..5];
+    let world = &s[6..];
+    println!("{hello} | {world}");
+    println!("{}", s.len());
+}`,
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")]),
+        S(3, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "ref", "ptr +0 · len 5", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "`hello` is two words: a pointer to byte 0 of `s`'s buffer and a length of 5. No bytes are copied." }),
+        S(4, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "ref", "ptr +0 · len 5", "h1"), v("world", "&str", "ref", "ptr +6 · len 5", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "`&s[6..]` runs to the end. Its pointer starts 6 bytes into the same buffer." }),
+        S(5, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "ref", "ptr +0 · len 5", "h1"), v("world", "&str", "ref", "ptr +6 · len 5", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { o: "hello | world", n: "This is the last use of both slices, so their borrows end here." }),
+        S(6, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "end", "borrow over"), v("world", "&str", "end", "borrow over")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { o: "11" }),
+        S(7, [f("main", [v("s", "String", "dropped")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11", "freed")],
+          { n: "Only `s` frees the buffer. The slices never owned anything." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let mut s = String::from("hello world");
+    let hello = &s[0..5];
+    s.clear();
+    println!("{hello}");
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0502]: cannot borrow \`s\` as mutable because it is also borrowed as immutable
+ --> src/main.rs:4:5
+  |
+3 |     let hello = &s[0..5];
+  |                  - immutable borrow occurs here
+4 |     s.clear();
+  |     ^^^^^^^^^ mutable borrow occurs here
+5 |     println!("{hello}");
+  |                ----- immutable borrow later used here`,
+      },
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")]),
+        S(3, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "ref", "ptr +0 · len 5", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "`hello` borrows `s` and is used again on line 5." }),
+        S(4, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "bad", "ptr +0 · len 5", "h1")])], [hp("h1", "heap bytes", '""', "len 0 · cap 11")],
+          { n: "Hypothetically: `clear` sets the length to 0. `hello` would still claim 5 valid bytes that the `String` no longer holds." }),
+        S(5, [f("main", [v("s", "String", "own", null, "h1"), v("hello", "&str", "bad", "ptr +0 · len 5", "h1")])], [hp("h1", "heap bytes", '""', "len 0 · cap 11")],
+          { n: "rustc rejects the overlap with E0502. Fix: print `hello` before `s.clear()`, or copy it out with `hello.to_string()`." }),
+      ],
+    },
+    {
+      id: "panic", name: "UTF-8 panic",
+      code: `fn main() {
+    let s = String::from("héllo");
+    let x = &s[0..2];
+    println!("{x}");
+}`,
+      err: {
+        kind: "panic", lines: [3],
+        text: `thread 'main' panicked at src/main.rs:3:15:
+end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3) of \`héllo\`
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6")],
+          { n: "5 characters but 6 bytes: `é` is encoded as 2 bytes, at indices 1 and 2." }),
+        S(3, [f("main", [v("s", "String", "own", null, "h1"), v("x", "&str", "bad", "ptr +0 · len 2", "h1")])], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6")],
+          { n: "Byte 2 is in the middle of `é`. The slice would not be valid UTF-8, so the indexing panics before `x` exists." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ struct lifetimes */
+RF.lab({
+  id: "struct-lifetimes", cat: "borrowing", title: "Structs that borrow",
+  q: "`Excerpt<'a>` holds a `&'a str` into `text`. What must be true for `ex` to be used?",
+  opts: ["Nothing, the struct keeps `text` alive", "`text` must still be alive wherever `ex` is used", "`text` must be a `&'static str`"],
+  ans: 1,
+  why: "A struct that holds a reference is itself a borrow. `'a` ties the struct to the value it borrows from, so the struct can't be used after that value is dropped. It doesn't extend the owner's life.",
+  key: "A struct with a reference field needs a lifetime parameter, and it can never outlive the data it points to.",
+  explain: `<p><code>struct Excerpt&lt;'a&gt; { part: &amp;'a str }</code> reads as "an <code>Excerpt</code> can't outlive the string data its <code>part</code> borrows". The borrow checker treats every use of <code>ex</code> as a use of that borrow.</p>
+<p>In the Memory view, <code>ex.part</code> points straight at the heap bytes owned by <code>text</code>. In the <b>Works</b> variant, <code>text</code> is declared first and dropped last, so the arrow is always valid.</p>
+<p>In the <b>Broken</b> variant, <code>text</code> lives in an inner block. At its closing <code>}</code> the buffer is freed while <code>ex</code> is still used on line 11, so the arrow would dangle. That's error E0597. Fix it by giving <code>text</code> a longer scope or making the struct own its data with a <code>String</code> field.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Excerpt<'a> {
+    part: &'a str,
+}
+
+fn main() {
+    let text = String::from("Rust is fast. It is safe.");
+    let ex = Excerpt { part: text.split('.').next().unwrap() };
+    println!("{}", ex.part);
+}`,
+      steps: [
+        S(6, [f("main", [v("text", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")]),
+        S(7, [f("main", [v("text", "String", "own", null, "h1"), v("ex.part", "&str", "ref", "ptr +0 · len 12", "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")],
+          { n: "`split('.').next()` yields `\"Rust is fast\"`, a slice into `text`'s buffer. `ex` stores only that pointer and length." }),
+        S(8, [f("main", [v("text", "String", "own", null, "h1"), v("ex.part", "&str", "ref", "ptr +0 · len 12", "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")],
+          { o: "Rust is fast", n: "`text` is alive here, so reading through `ex` is safe." }),
+        S(9, [f("main", [v("text", "String", "own", null, "h1"), v("ex.part", "&str", "dropped")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")],
+          { n: "`ex` was declared last, so it's dropped first. Dropping a reference frees nothing." }),
+        S(9, [f("main", [v("text", "String", "dropped"), v("ex.part", "&str", "dropped")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25", "freed")],
+          { n: "Then `text` frees the buffer. No reference to it is left." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Excerpt<'a> {
+    part: &'a str,
+}
+
+fn main() {
+    let ex;
+    {
+        let text = String::from("Rust is fast. It is safe.");
+        ex = Excerpt { part: text.split('.').next().unwrap() };
+    }
+    println!("{}", ex.part);
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0597]: \`text\` does not live long enough
+  --> src/main.rs:9:30
+   |
+8  |         let text = String::from("Rust is fast. It is safe.");
+   |             ---- binding \`text\` declared here
+9  |         ex = Excerpt { part: text.split('.').next().unwrap() };
+   |                              ^^^^ borrowed value does not live long enough
+10 |     }
+   |     - \`text\` dropped here while still borrowed
+11 |     println!("{}", ex.part);
+   |                    ------- borrow later used here`,
+      },
+      steps: [
+        S(6, [f("main", [v("ex.part", "&str", "uninit")])], [],
+          { n: "`ex` is declared in the outer scope but not initialized yet." }),
+        S(8, [f("main", [v("ex.part", "&str", "uninit"), v("text", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")],
+          { n: "`text` belongs to the inner block." }),
+        S(9, [f("main", [v("ex.part", "&str", "ref", "ptr +0 · len 12", "h1"), v("text", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25")],
+          { n: "`ex.part` points into `text`'s buffer, so `'a` must last until `ex`'s last use on line 11." }),
+        S(10, [f("main", [v("ex.part", "&str", "bad", "dangling", "h1"), v("text", "String", "dropped")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25", "freed")],
+          { n: "The block ends: `text` is dropped and frees the buffer while `ex` still borrows it." }),
+        S(11, [f("main", [v("ex.part", "&str", "bad", "dangling", "h1")])], [hp("h1", "heap bytes", '"Rust is fast. It is safe."', "len 25 · cap 25", "freed")],
+          { n: "Reading `ex.part` would be a use after free. rustc reports E0597 instead. Fix: move `println!` inside the block or declare `text` before `ex`." }),
+      ],
+    },
+  ],
+});

@@ -326,3 +326,234 @@ note: consider changing this parameter type in function \`consume\` to borrow in
     },
   ],
 });
+
+/* ------------------------------------------------------------------ partial move */
+RF.lab({
+  id: "partial-move", cat: "ownership", title: "Moving out of structs and Options",
+  q: "`if let Some(nick) = u.nick` moves the `String` out of `u.nick`. Can you still print `{u:?}` afterwards?",
+  opts: ["Yes, only one field was moved", "No: `u` is partially moved, so it can't be used as a whole", "Yes, the `if let` gives the `String` back at `}`"],
+  ans: 1,
+  why: "Moving one field out leaves a hole in the struct. The other fields can still be used one by one, but anything that needs the whole value, like `{u:?}`, a function call or a method on `&self`, is error E0382.",
+  key: "A field can be moved out on its own, which is a partial move. After that the struct is only usable field by field. Borrow the field instead with `&`, `.as_ref()` or `ref`.",
+  explain: `<p>A struct is just its fields laid out side by side. Each <code>String</code> field owns its own heap buffer, so the compiler tracks ownership <b>per field</b>. Moving <code>u.name</code> out is allowed and hands that buffer to a new owner, while <code>u.nick</code> stays valid.</p>
+<p>Matching on <code>u.nick</code> by value has the same effect: the pattern <code>Some(nick)</code> moves the inner <code>String</code> into <code>nick</code>. In the <b>Broken</b> variant, <code>nick</code> is dropped at the end of the <code>if let</code>, so the buffer is already freed when <code>{u:?}</code> would read it.</p>
+<p>Fixes, from cheapest to most expensive:</p>
+<ul><li>Borrow: <code>&amp;u.name</code>, <code>u.nick.as_ref()</code> (turns <code>&amp;Option&lt;String&gt;</code> into <code>Option&lt;&amp;String&gt;</code>), <code>if let Some(nick) = &amp;u.nick</code>, or <code>Some(ref nick)</code> in the pattern.</li><li>Copy: <code>u.nick.clone()</code> allocates a second buffer.</li><li>Take it for good: see <code>mem::take</code> in the next lab.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `#[derive(Debug)]
+struct User {
+    name: String,
+    nick: Option<String>,
+}
+
+fn main() {
+    let u = User { name: String::from("ferris"), nick: Some(String::from("crab")) };
+    if let Some(nick) = u.nick.as_ref() {
+        println!("{} aka {nick}", u.name);
+    }
+    println!("{u:?}");
+}`,
+      steps: [
+        S(8, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "`u` lives on the stack. Each field is shown on its own row, and each `String` field owns its own heap buffer." }),
+        S(9, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("nick", "&String", "ref", "&u.nick.0", "@main.u.nick")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "`as_ref()` turns `&Option<String>` into `Option<&String>`. `nick` is a reference to the `String` inside `u.nick`, so nothing moves." }),
+        S(10, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("nick", "&String", "ref", "&u.nick.0", "@main.u.nick")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { o: "ferris aka crab", n: "`u.name` is only read by `println!`, which borrows it." }),
+        S(11, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("nick", "&String", "end", "borrow over")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "The `if let` block ends. Dropping a reference frees nothing." }),
+        S(12, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { o: 'User { name: "ferris", nick: Some("crab") }', n: "Both fields are still in place, so the whole struct can be used." }),
+        S(13, [f("main", [v("u.name", "String", "dropped"), v("u.nick", "Option<String>", "dropped")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", "freed"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4", "freed")],
+          { n: "Dropping `u` drops each field in declaration order, which frees both buffers." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `#[derive(Debug)]
+struct User {
+    name: String,
+    nick: Option<String>,
+}
+
+fn main() {
+    let u = User { name: String::from("ferris"), nick: Some(String::from("crab")) };
+    if let Some(nick) = u.nick {
+        println!("aka {nick}");
+    }
+    println!("{u:?}");
+}`,
+      err: {
+        kind: "compile", lines: [12],
+        text: `error[E0382]: borrow of partially moved value: \`u\`
+  --> src/main.rs:12:16
+   |
+9  |     if let Some(nick) = u.nick {
+   |                 ---- value partially moved here
+...
+12 |     println!("{u:?}");
+   |                ^ value borrowed here after partial move
+   |
+   = note: partial move occurs because value has type \`String\`, which does not implement the \`Copy\` trait
+help: borrow this binding in the pattern to avoid moving the value
+   |
+9  |     if let Some(ref nick) = u.nick {
+   |                 +++`,
+      },
+      steps: [
+        S(8, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")]),
+        S(9, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "moved", "moved → nick"), v("nick", "String", "own", null, "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "The pattern `Some(nick)` binds by value, so the `String` inside `u.nick` moves into `nick`. The buffer changes owner." }),
+        S(10, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "moved", "moved → nick"), v("nick", "String", "own", null, "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")]),
+        S(11, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "moved", "moved → nick"), v("nick", "String", "dropped")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4", "freed")],
+          { n: "`nick` goes out of scope at the end of the block and frees the buffer it took from `u`." }),
+        S(12, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "bad", "partially moved")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4", "freed")],
+          { n: "`{u:?}` needs all of `u`, but `u.nick` has a hole in it. That's error E0382. Fix: `Some(ref nick)`, `&u.nick` or `u.nick.as_ref()`." }),
+      ],
+    },
+    {
+      id: "field", name: "Partial move",
+      code: `#[derive(Debug)]
+struct User {
+    name: String,
+    nick: Option<String>,
+}
+
+fn main() {
+    let u = User { name: String::from("ferris"), nick: Some(String::from("crab")) };
+    let name = u.name;
+    println!("{name} aka {:?}", u.nick);
+}`,
+      steps: [
+        S(8, [f("main", [v("u.name", "String", "own", null, "h1"), v("u.nick", "Option<String>", "own", "Some", "h2")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")]),
+        S(9, [f("main", [v("u.name", "String", "moved", "moved → name"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("name", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "Only `u.name` moves. Its buffer now belongs to `name`, and `u.nick` is untouched." }),
+        S(10, [f("main", [v("u.name", "String", "moved", "moved → name"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("name", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { o: 'ferris aka Some("crab")', n: "Using a field that wasn't moved is fine. Only uses of the whole `u` are rejected." }),
+        S(11, [f("main", [v("u.name", "String", "moved", "moved → name"), v("u.nick", "Option<String>", "own", "Some", "h2"), v("name", "String", "dropped")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", "freed"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4")],
+          { n: "`name` is dropped first because it was declared last. It frees the buffer that used to be `u.name`'s." }),
+        S(11, [f("main", [v("u.name", "String", "moved", "moved → name"), v("u.nick", "Option<String>", "dropped"), v("name", "String", "dropped")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", "freed"), hp("h2", "heap bytes", '"crab"', "len 4 · cap 4", "freed")],
+          { n: "Then `u` is dropped field by field. Rust only drops `u.nick`, because `u.name` was moved out." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ mem::take */
+RF.lab({
+  id: "mem-take", cat: "ownership", title: "mem::take and mem::replace",
+  q: "`flush` gets `b: &mut Buffer`. Can it return `b.data`, a `String`, by value?",
+  opts: ["Yes, `&mut` gives full access to the value", "No, not directly: it must leave a valid `String` behind, for example with `mem::take`", "Only if `Buffer` derives `Clone`"],
+  ans: 1,
+  why: "Through `&mut` you may change the value but not leave it empty, because the owner will still use and drop it later. `mem::take(&mut b.data)` moves the `String` out and puts `String::new()` in its place in one step.",
+  key: "You can't move out of a `&mut T`. You can swap: `mem::take` leaves `Default::default()` behind, and `mem::replace` leaves a value you choose.",
+  explain: `<p>A <code>&amp;mut</code> borrow is temporary. When <code>flush</code> returns, <code>main</code> still owns <code>b</code> and will drop it at the end of its scope. If <code>flush</code> could move <code>b.data</code> out, <code>main</code> would be left holding a field with no valid value, and dropping it would free the buffer a second time. That's error E0507.</p>
+<p><code>std::mem::take</code> and <code>std::mem::replace</code> avoid the hole: they write a new value into the place and hand you the old one.</p>
+<ul><li><code>mem::take(&amp;mut x)</code> leaves <code>Default::default()</code>. For a <code>String</code> that's <code>String::new()</code>, which doesn't allocate, so the swap is cheap.</li><li><code>mem::replace(&amp;mut x, v)</code> leaves <code>v</code>, for types without a <code>Default</code> or when you want something else.</li><li><code>Option::take()</code> is the same idea for <code>Option</code>: it leaves <code>None</code>.</li></ul>
+<p>Watch the <b>Memory</b> tab: the heap buffer never moves or gets copied. Only the 24-byte header changes owner.</p>`,
+  variants: [
+    {
+      id: "works", name: "mem::take",
+      code: `use std::mem;
+
+struct Buffer {
+    data: String,
+}
+
+fn flush(b: &mut Buffer) -> String {
+    mem::take(&mut b.data)
+}
+
+fn main() {
+    let mut b = Buffer { data: String::from("log") };
+    let out = flush(&mut b);
+    println!("{out} / {:?}", b.data);
+}`,
+      steps: [
+        S(12, [f("main", [v("b.data", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { n: "`b` owns the buffer through its `data` field." }),
+        S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data")]), f("main", [v("b.data", "String", "own", null, "h1"), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { n: "`flush` has exclusive access to `b`, but `main` is still the owner." }),
+        S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data"), v("taken", "String", "own", null, "h1")]), f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { n: "`mem::take` swaps in `String::new()`, which has no heap buffer, and returns the old `String`. `b.data` is never left empty." }),
+        S(13, [f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { n: "The returned `String` moves into `out`. The buffer was never copied, only its header changed owner." }),
+        S(14, [f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { o: 'log / ""' }),
+        S(15, [f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "dropped")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3", "freed")],
+          { n: "`out` is dropped first and frees the buffer." }),
+        S(15, [f("main", [v("b.data", "String", "dropped"), v("out", "String", "dropped")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3", "freed")],
+          { n: "Then `b` is dropped. Its empty `String` has nothing to free." }),
+      ],
+    },
+    {
+      id: "replace", name: "mem::replace",
+      code: `use std::mem;
+
+struct Buffer {
+    data: String,
+}
+
+fn flush(b: &mut Buffer) -> String {
+    mem::replace(&mut b.data, String::from("new"))
+}
+
+fn main() {
+    let mut b = Buffer { data: String::from("log") };
+    let out = flush(&mut b);
+    println!("{out} / {:?}", b.data);
+}`,
+      steps: [
+        S(12, [f("main", [v("b.data", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")]),
+        S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data")]), f("main", [v("b.data", "String", "own", null, "h1"), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3")],
+          { n: "The replacement `String::from(\"new\")` is built first. It's a second allocation." }),
+        S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data"), v("old", "String", "own", null, "h1")]), f("main", [v("b.data", "String", "own", null, "h2"), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3")],
+          { n: "`mem::replace` writes the new value into `b.data` and returns the old one." }),
+        S(13, [f("main", [v("b.data", "String", "own", null, "h2"), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3")]),
+        S(14, [f("main", [v("b.data", "String", "own", null, "h2"), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3")],
+          { o: 'log / "new"' }),
+        S(15, [f("main", [v("b.data", "String", "own", null, "h2"), v("out", "String", "dropped")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3", "freed"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3")]),
+        S(15, [f("main", [v("b.data", "String", "dropped"), v("out", "String", "dropped")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3", "freed"), hp("h2", "heap bytes", '"new"', "len 3 · cap 3", "freed")],
+          { n: "Each buffer has exactly one owner, so each is freed exactly once." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Buffer {
+    data: String,
+}
+
+fn flush(b: &mut Buffer) -> String {
+    b.data
+}
+
+fn main() {
+    let mut b = Buffer { data: String::from("log") };
+    let out = flush(&mut b);
+    println!("{out} / {:?}", b.data);
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0507]: cannot move out of \`b.data\` which is behind a mutable reference
+ --> src/main.rs:6:5
+  |
+6 |     b.data
+  |     ^^^^^^ move occurs because \`b.data\` has type \`String\`, which does not implement the \`Copy\` trait
+  |
+help: consider cloning the value if the performance cost is acceptable
+  |
+6 |     b.data.clone()
+  |           ++++++++`,
+      },
+      steps: [
+        S(10, [f("main", [v("b.data", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")]),
+        S(6, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data"), v("ret", "String", "own", null, "h1")]), f("main", [v("b.data", "String", "bad", "moved out?", "h1"), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
+          { n: "Hypothetically: the header is copied out, but `main` still owns `b` and expects `b.data` to be valid." }),
+        S(13, [f("main", [v("b.data", "String", "bad", "double free", "h1"), v("out", "String", "dropped")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3", "freed")],
+          { n: "At the end of `main`, `out` frees the buffer, then dropping `b` would free it again. rustc rejects the move with E0507. Fix: `mem::take(&mut b.data)`." }),
+      ],
+    },
+  ],
+});

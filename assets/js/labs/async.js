@@ -192,3 +192,258 @@ async fn main() {
     },
   ],
 });
+
+/* ------------------------------------------------------------------ spawn needs 'static */
+RF.lab({
+  id: "spawn-static", cat: "async", kind: "async", title: "tokio::spawn needs 'static",
+  q: "Can a task started with `tokio::spawn` borrow a local from the function that spawned it?",
+  opts: ["Yes, if you `.await` its handle before returning", "No: a spawned task may outlive that function, so it must own its data", "Yes, async blocks borrow automatically"],
+  ans: 1,
+  why: "`tokio::spawn` requires a `'static` future. The runtime can run the task on any worker thread for as long as it likes, and awaiting the handle later isn't part of `spawn`'s signature.",
+  key: "Give spawned tasks owned data: `async move` with a value, or a clone of an `Arc` when several tasks need it.",
+  explain: `<p><code>tokio::spawn</code> is the async version of <code>thread::spawn</code>: its bound is <code>F: Future + Send + 'static</code>. Without <code>move</code>, the <code>async</code> block captures <code>&amp;name</code>, a borrow of <code>main</code>'s local, which can't satisfy <code>'static</code>.</p>
+<p>The <b>Arc + move</b> variant clones an <code>Arc&lt;String&gt;</code> and moves the clone into the task. The task owns a strong reference, so the string lives as long as anyone uses it, and <code>main</code> can still read its own handle afterwards.</p>
+<p>If the task is the only user, plain <code>async move</code> with the <code>String</code> itself is enough. Unlike threads, there's no scoped version of <code>tokio::spawn</code>. To borrow locals, run futures on the current task with <code>join!</code> or <code>select!</code> instead.</p>`,
+  variants: [
+    {
+      id: "works", name: "Arc + move",
+      code: `use std::sync::Arc;
+
+#[tokio::main]
+async fn main() {
+    let name = Arc::new(String::from("ferris"));
+    let n = Arc::clone(&name);
+    let handle = tokio::spawn(async move {
+        println!("hello from {n}");
+    });
+    handle.await.unwrap();
+    println!("main still has {name}");
+}`,
+      steps: [
+        S(5, [task("main task", "run", 5, [v("name", "Arc<String>", "rc", null, "h1")])], [hp("h1", "ArcInner<String>", '"ferris"', "strong 1")]),
+        S(6, [task("main task", "run", 6, [v("name", "Arc<String>", "rc", null, "h1"), v("n", "Arc<String>", "rc", null, "h1")])], [hp("h1", "ArcInner<String>", '"ferris"', "strong 2")]),
+        S(7, [task("main task", "run", 7, [v("name", "Arc<String>", "rc", null, "h1"), v("n", "Arc<String>", "moved", "moved → task"), v("handle", "JoinHandle<()>", "own", "spawned task")]),
+          task("spawned task", "ready", null, [v("n", "Arc<String>", "rc", null, "h1")])], [hp("h1", "ArcInner<String>", '"ferris"', "strong 2")],
+          { n: "`async move` moves `n` into the task. The task owns its own strong reference, so it's `'static`." }),
+        S(8, [task("main task", "wait", 10, [v("name", "Arc<String>", "rc", null, "h1"), v("handle", "JoinHandle<()>", "own", "spawned task")]),
+          task("spawned task", "run", 8, [v("n", "Arc<String>", "rc", null, "h1")])], [hp("h1", "ArcInner<String>", '"ferris"', "strong 2")],
+          { o: "hello from ferris", n: "`main` awaits the handle while the runtime runs the task." }),
+        S(9, [task("main task", "wait", 10, [v("name", "Arc<String>", "rc", null, "h1"), v("handle", "JoinHandle<()>", "own", "spawned task")]),
+          task("spawned task", "ready", null, [v("n", "Arc<String>", "dropped")])], [hp("h1", "ArcInner<String>", '"ferris"', "strong 1")],
+          { n: "The task finishes and drops `n`. The count goes back to 1." }),
+        S(11, [task("main task", "run", 11, [v("name", "Arc<String>", "rc", null, "h1"), v("handle", "JoinHandle<()>", "moved", "awaited")]), task("spawned task", "ready", null)], [hp("h1", "ArcInner<String>", '"ferris"', "strong 1")],
+          { o: "main still has ferris" }),
+        S(12, [task("main task", "done", null, [v("name", "Arc<String>", "dropped")]), task("spawned task", "ready", null)], [hp("h1", "ArcInner<String>", '"ferris"', "strong 0", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Borrows",
+      code: `#[tokio::main]
+async fn main() {
+    let name = String::from("ferris");
+    let handle = tokio::spawn(async {
+        println!("hello from {name}");
+    });
+    handle.await.unwrap();
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0373]: async block may outlive the current function, but it borrows \`name\`, which is owned by the current function
+ --> src/main.rs:4:31
+  |
+4 |     let handle = tokio::spawn(async {
+  |                               ^^^^^ may outlive borrowed value \`name\`
+5 |         println!("hello from {name}");
+  |                               ---- \`name\` is borrowed here
+  |
+  = note: async blocks are not executed immediately and must either take a reference or ownership of outside variables they use
+help: to force the async block to take ownership of \`name\` (and any other referenced variables), use the \`move\` keyword
+  |
+4 |     let handle = tokio::spawn(async move {
+  |                                     ++++`,
+      },
+      steps: [
+        S(3, [task("main task", "run", 3, [v("name", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6")]),
+        S(4, [task("main task", "run", 4, [v("name", "String", "own", null, "h1")]), task("spawned task", "pending", null, [v("name", "&String", "bad", "may dangle", "@name")])], [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6")],
+          { n: "The `async` block captures `&name`. `tokio::spawn` needs a `'static` future, and a borrow of a local can't be one." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ std Mutex across await */
+const cntBox = (val, strong, lock) => hp("h1", "ArcInner<Mutex<i32>>", val, `strong ${strong} · ${lock}`);
+RF.lab({
+  id: "mutex-await", cat: "async", kind: "async", title: "Holding a std Mutex across .await",
+  q: "A spawned task locks a `std::sync::Mutex` and then hits an `.await` while still holding the guard. What happens?",
+  opts: ["It works, but the lock stays held during the sleep", "It doesn't compile: the future is no longer `Send`", "It deadlocks at runtime"],
+  ans: 1,
+  why: "A future stores every local that's alive at an `.await`. `std::sync::MutexGuard` isn't `Send`, so a future holding one across an `.await` isn't `Send` either, and `tokio::spawn` requires `Send`.",
+  key: "Drop a `std` `MutexGuard` before any `.await`, usually by putting the lock in its own block. If you really need to hold a lock across an `.await`, use `tokio::sync::Mutex`.",
+  explain: `<p>An <code>async</code> block compiles to a state machine. At each <code>.await</code> it saves the locals still in use, so the guard <code>n</code> would become part of the future. On a multi-threaded runtime the task can resume on a different worker thread, and a <code>std</code> mutex must be unlocked by the thread that locked it. That's why <code>MutexGuard</code> is <code>!Send</code>.</p>
+<p>Even where it compiled, holding a blocking lock while suspended is a bad idea: other tasks that call <code>lock()</code> would block their whole worker thread until this task woke up.</p>
+<p>The <b>Fixed</b> variant puts the lock in a block, so the guard is dropped at the closing brace before the <code>.await</code>. The future no longer contains it, so it's <code>Send</code> again.</p>`,
+  variants: [
+    {
+      id: "fixed", name: "Fixed",
+      code: `use std::sync::{Arc, Mutex};
+use tokio::time::{sleep, Duration};
+
+#[tokio::main]
+async fn main() {
+    let count = Arc::new(Mutex::new(0));
+    let c = Arc::clone(&count);
+    let handle = tokio::spawn(async move {
+        {
+            let mut n = c.lock().unwrap();
+            *n += 1;
+        }
+        sleep(Duration::from_millis(10)).await;
+    });
+    handle.await.unwrap();
+    println!("count = {}", count.lock().unwrap());
+}`,
+      steps: [
+        S(7, [task("main task", "run", 7, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1"), v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])], [cntBox("0", 2, "unlocked")]),
+        S(10, [task("main task", "wait", 15, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1"), v("c", "Arc<Mutex<i32>>", "moved", "moved → task")]), task("spawned task", "run", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")])],
+          [cntBox("0", 2, "locked")], { n: "`c` moved into the task, and the task takes the lock inside its own block." }),
+        S(11, [task("main task", "wait", 15, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "run", 11, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")])],
+          [cntBox("1", 2, "locked")]),
+        S(12, [task("main task", "wait", 15, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "run", 12, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "dropped")])],
+          [cntBox("1", 2, "unlocked")], { n: "The block ends, `n` is dropped and the mutex unlocks, all before any `.await`." }),
+        S(13, [task("main task", "wait", 15, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "sleep", 13, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
+          [cntBox("1", 2, "unlocked")], { n: "The task suspends holding only `c`, an `Arc`, which is `Send`. The future is `Send` and the spawn compiles." }),
+        S(16, [task("main task", "run", 16, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "ready", null)],
+          [cntBox("1", 1, "locked by main")], { o: "count = 1" }),
+        S(17, [task("main task", "done", null, [v("count", "Arc<Mutex<i32>>", "dropped")]), task("spawned task", "ready", null)],
+          [hp("h1", "ArcInner<Mutex<i32>>", "1", "strong 0", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Guard across await",
+      code: `use std::sync::{Arc, Mutex};
+use tokio::time::{sleep, Duration};
+
+#[tokio::main]
+async fn main() {
+    let count = Arc::new(Mutex::new(0));
+    let c = Arc::clone(&count);
+    let handle = tokio::spawn(async move {
+        let mut n = c.lock().unwrap();
+        *n += 1;
+        sleep(Duration::from_millis(10)).await;
+    });
+    handle.await.unwrap();
+    println!("count = {}", count.lock().unwrap());
+}`,
+      err: {
+        kind: "compile", lines: [8, 9, 11],
+        text: `error: future cannot be sent between threads safely
+   --> src/main.rs:8:18
+    |
+8   |       let handle = tokio::spawn(async move {
+    |  __________________^
+9   | |         let mut n = c.lock().unwrap();
+10  | |         *n += 1;
+11  | |         sleep(Duration::from_millis(10)).await;
+12  | |     });
+    | |______^ future created by async block is not \`Send\`
+    |
+    = help: within \`{async block@src/main.rs:8:31: 8:41}\`, the trait \`Send\` is not implemented for \`std::sync::MutexGuard<'_, i32>\`
+note: future is not \`Send\` as this value is used across an await
+   --> src/main.rs:11:42
+    |
+9   |         let mut n = c.lock().unwrap();
+    |             ----- has type \`std::sync::MutexGuard<'_, i32>\` which is not \`Send\`
+10  |         *n += 1;
+11  |         sleep(Duration::from_millis(10)).await;
+    |                                          ^^^^^ await occurs here, with \`mut n\` maybe used later
+note: required by a bound in \`tokio::spawn\``,
+      },
+      steps: [
+        S(9, [task("main task", "wait", 13, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "run", 9, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")])],
+          [cntBox("0", 2, "locked")], { n: "The task takes the lock. The guard `n` lives until the end of the block." }),
+        S(11, [task("main task", "wait", 13, [v("count", "Arc<Mutex<i32>>", "rc", null, "h1")]), task("spawned task", "sleep", 11, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "bad", "stored in future", "h1")])],
+          [cntBox("1", 2, "locked")], { n: "At `.await` the task would suspend with `n` saved inside the future. The guard isn't `Send`, so neither is the future, and `tokio::spawn` rejects it." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ select! cancels */
+RF.lab({
+  id: "select-cancel", cat: "async", kind: "async", title: "select! cancels the loser",
+  q: "`select!` races a 50 ms future against a 10 ms one. What happens to the slow one?",
+  opts: ["It keeps running in the background and finishes later", "It's dropped as soon as the fast one wins, so its remaining code never runs", "`select!` waits for both, then returns the faster result"],
+  ans: 1,
+  why: "`select!` polls all its branches until one completes, then drops the others. Dropping a future cancels it: whatever came after its pending `.await` never runs.",
+  key: "Cancellation in async Rust is just `drop`. Any `.await` is a point where your future may be stopped for good, so don't leave state half-updated across one.",
+  explain: `<p><code>tokio::select!</code> polls every branch on the current task. The first branch to finish runs its handler, and the other futures are dropped right there, at the <code>.await</code> where they were suspended.</p>
+<p><code>biased;</code> makes <code>select!</code> poll the branches top to bottom instead of in random order, so "slow started" always prints first here. Without it, the two "started" lines could come out in either order.</p>
+<p>Compare the <b>join!</b> variant, which waits for both futures, so "slow finished" does print. In the <b>select!</b> variant, <code>main</code> sleeps another 50 ms after the race, long enough for the slow future to have finished if it were still alive. It isn't.</p>`,
+  variants: [
+    {
+      id: "select", name: "select!",
+      code: `use tokio::time::{sleep, Duration};
+
+async fn work(name: &str, ms: u64) -> &str {
+    println!("{name} started");
+    sleep(Duration::from_millis(ms)).await;
+    println!("{name} finished");
+    name
+}
+
+#[tokio::main]
+async fn main() {
+    let winner = tokio::select! {
+        biased;
+        w = work("slow", 50) => w,
+        w = work("fast", 10) => w,
+    };
+    println!("winner: {winner}");
+    sleep(Duration::from_millis(50)).await;
+    println!("done");
+}`,
+      steps: [
+        S(4, [task("main task", "wait", 12), task('work("slow")', "run", 4), task('work("fast")', "pending", null)], [], { time: "t = 0 ms", o: "slow started", n: "`select!` polls the first branch. It prints and reaches its sleep." }),
+        S(4, [task("main task", "wait", 12), task('work("slow")', "sleep", 5), task('work("fast")', "run", 4)], [], { time: "t = 0 ms", o: "fast started", n: "The slow future returned `Pending`, so `select!` polls the next one." }),
+        S(5, [task("main task", "wait", 12), task('work("slow")', "sleep", 5), task('work("fast")', "sleep", 5)], [], { time: "t = 0 ms", n: "Both are waiting on timers. `select!` returns `Pending` too, and the task sleeps." }),
+        S(6, [task("main task", "wait", 12), task('work("slow")', "sleep", 5), task('work("fast")', "run", 6)], [], { time: "t = 10 ms", o: "fast finished", n: "The 10 ms timer fires and the fast future runs to completion." }),
+        S(17, [task("main task", "run", 17, [v("winner", "&str", "val", '"fast"')]), task('work("slow")', "killed", 5), task('work("fast")', "ready", null)], [],
+          { time: "t = 10 ms", o: "winner: fast", n: "The fast branch won. `select!` dropped the slow future while it was suspended at line 5." }),
+        S(18, [task("main task", "sleep", 18, [v("winner", "&str", "val", '"fast"')]), task('work("slow")', "killed", null), task('work("fast")', "ready", null)], [], { time: "t = 10 ms" }),
+        S(18, [task("main task", "sleep", 18, [v("winner", "&str", "val", '"fast"')]), task('work("slow")', "killed", null), task('work("fast")', "ready", null)], [],
+          { time: "t = 50 ms", n: "This is when the slow timer would have fired. Nothing happens: that future no longer exists." }),
+        S(19, [task("main task", "run", 19, [v("winner", "&str", "val", '"fast"')]), task('work("slow")', "killed", null), task('work("fast")', "ready", null)], [],
+          { time: "t = 60 ms", o: "done", n: "\"slow finished\" never printed." }),
+        S(20, [task("main task", "done", null), task('work("slow")', "killed", null), task('work("fast")', "ready", null)], [], { time: "t = 60 ms" }),
+      ],
+    },
+    {
+      id: "join", name: "join!",
+      code: `use tokio::time::{sleep, Duration};
+
+async fn work(name: &str, ms: u64) -> &str {
+    println!("{name} started");
+    sleep(Duration::from_millis(ms)).await;
+    println!("{name} finished");
+    name
+}
+
+#[tokio::main]
+async fn main() {
+    let (a, b) = tokio::join!(work("slow", 50), work("fast", 10));
+    println!("both: {a} {b}");
+}`,
+      steps: [
+        S(4, [task("main task", "wait", 12), task('work("slow")', "run", 4), task('work("fast")', "pending", null)], [], { time: "t = 0 ms", o: "slow started" }),
+        S(4, [task("main task", "wait", 12), task('work("slow")', "sleep", 5), task('work("fast")', "run", 4)], [], { time: "t = 0 ms", o: "fast started" }),
+        S(6, [task("main task", "wait", 12), task('work("slow")', "sleep", 5), task('work("fast")', "run", 6)], [], { time: "t = 10 ms", o: "fast finished", n: "The fast future finishes first, but `join!` keeps polling the other one." }),
+        S(6, [task("main task", "wait", 12), task('work("slow")', "run", 6), task('work("fast")', "ready", null)], [], { time: "t = 50 ms", o: "slow finished", n: "Nothing was dropped, so the slow future gets to finish." }),
+        S(13, [task("main task", "run", 13, [v("a", "&str", "val", '"slow"'), v("b", "&str", "val", '"fast"')]), task('work("slow")', "ready", null), task('work("fast")', "ready", null)], [],
+          { time: "t = 50 ms", o: "both: slow fast" }),
+        S(14, [task("main task", "done", null), task('work("slow")', "ready", null), task('work("fast")', "ready", null)], [], { time: "t = 50 ms" }),
+      ],
+    },
+  ],
+});

@@ -290,3 +290,82 @@ fn main() {
     },
   ],
 });
+
+/* ------------------------------------------------------------------ cell */
+RF.lab({
+  id: "cell", cat: "smart", title: "Cell: copy in, copy out",
+  q: "`a` and `b` are both `&Cell<i32>` pointing at `n`. Why can `b.set(...)` change `n` without any runtime borrow check?",
+  opts: ["It can't: `set` needs `&mut self`", "`Cell` never hands out a reference to its contents. `get` copies the value out and `set` copies a new one in", "`Cell` takes a lock around every `set`"],
+  ans: 1,
+  why: "References into a `Cell` are impossible, so there's never a borrow of the inner value that a write could invalidate. `get` returns a copy and `set` overwrites the whole value. With nothing to track, `Cell` needs no borrow flag.",
+  key: "`Cell<T>` gives mutation through `&` by moving values in and out, never by lending them. No references means no borrows to check.",
+  explain: `<p>The rule "shared or mutable, never both" exists because a write could invalidate a reference someone else is holding. <code>Cell&lt;T&gt;</code> sidesteps it by never creating such a reference:</p>
+<ul><li><code>get()</code> returns a <b>copy</b> of the value, so it needs <code>T: Copy</code>.</li><li><code>set(v)</code> replaces the whole value. Nobody can be looking at the old one.</li><li>For non-<code>Copy</code> types, use <code>replace</code> or <code>take</code>, which move the old value out.</li></ul>
+<p>So <code>Cell</code> has no borrow flag and no runtime cost. It's the same size as the <code>i32</code> inside. Compare <code>RefCell</code>, which does hand out references (<code>Ref</code>/<code>RefMut</code>) and therefore has to count them at runtime and panic on conflicts.</p>
+<p>The price: you can't borrow the inside of a <code>Cell</code>, and it's not <code>Sync</code>, so it can't be shared across threads. Atomics like <code>AtomicI32</code> are the thread-safe equivalent.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::cell::Cell;
+
+fn bump(n: &Cell<i32>) {
+    n.set(n.get() + 1);
+}
+
+fn main() {
+    let n = Cell::new(5);
+    let a = &n;
+    let b = &n;
+    bump(a);
+    b.set(b.get() * 10);
+    println!("{}", n.get());
+}`,
+      steps: [
+        S(8, [f("main", [v("n", "Cell<i32>", "own", "Cell(5)")])], [],
+          { n: "A `Cell<i32>` is just an `i32` on the stack, 4 bytes. There's no heap allocation and no borrow flag." }),
+        S(9, [f("main", [v("n", "Cell<i32>", "own", "Cell(5)"), v("a", "&Cell<i32>", "ref", null, "@n")])], []),
+        S(10, [f("main", [v("n", "Cell<i32>", "own", "Cell(5)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
+          { n: "Two shared references to `n`. With a plain `i32`, neither could write." }),
+        S(4, [f("bump", [v("n", "&Cell<i32>", "ref", null, "@main.n")]), f("main", [v("n", "Cell<i32>", "own", "Cell(6)"), v("a", "&Cell<i32>", "ref", null, "@main.n"), v("b", "&Cell<i32>", "ref", null, "@main.n")])], [],
+          { n: "`n.get()` copies 5 out, and `n.set(6)` copies 6 in. Both take `&self`, and no reference to the inner `i32` ever exists." }),
+        S(11, [f("main", [v("n", "Cell<i32>", "own", "Cell(6)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
+          { n: "`bump` returns. The change is visible through `n`, `a` and `b`, because they all point at the same cell." }),
+        S(12, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
+          { n: "Same thing through `b`: copy 6 out, multiply, copy 60 in. Nothing is checked at runtime, because there's nothing that could conflict." }),
+        S(13, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [], { o: "60" }),
+        S(14, [f("main", [v("n", "Cell<i32>", "dropped"), v("a", "&Cell<i32>", "end"), v("b", "&Cell<i32>", "end")])], [],
+          { n: "The references end and `n` is popped off the stack." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn bump(n: &i32) {
+    *n += 1;
+}
+
+fn main() {
+    let n = 5;
+    bump(&n);
+    println!("{n}");
+}`,
+      err: {
+        kind: "compile", lines: [2],
+        text: `error[E0594]: cannot assign to \`*n\`, which is behind a \`&\` reference
+ --> src/main.rs:2:5
+  |
+2 |     *n += 1;
+  |     ^^^^^^^ \`n\` is a \`&\` reference, so it cannot be written to
+  |
+help: consider changing this to be a mutable reference
+  |
+1 | fn bump(n: &mut i32) {
+  |             +++`,
+      },
+      steps: [
+        S(6, [f("main", [v("n", "i32", "val", "5")])], []),
+        S(2, [f("bump", [v("n", "&i32", "bad", "write via &", "@main.n")]), f("main", [v("n", "i32", "val", "5")])], [],
+          { n: "A plain `&i32` is read-only. Writing through it could change a value that other shared references are reading, so rustc rejects it. Wrap the value in `Cell` to allow this through `&`, or take `&mut i32`." }),
+      ],
+    },
+  ],
+});

@@ -10,15 +10,18 @@ Each lab asks one question, has you predict the answer, then steps through a sma
 - **Explain:** the concept, a key takeaway, and a one-click link to run the exact code on the Rust Playground.
 - **Run for real** (optional): compile and run the lab with your own `rustc` through the local runner, and get a **real trace** of threads, lock waits, channel receives and heap allocations, each tied to a source line. **Scratch** (`#/scratch`) does the same for your own code.
 
-## Labs (23)
+## Labs (45)
 
 | Category | Labs |
 | --- | --- |
-| Ownership | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions |
-| Borrowing & lifetimes | Shared borrows · Borrowing into a Vec · When does a borrow end? (NLL) · Dangling references · Lifetime parameters |
-| Smart pointers | Box and recursive types · Rc · RefCell · Reference cycles and Weak |
-| Threads | Spawn and join · move closures · Arc<Mutex<T>> · mpsc channels · Deadlock · Send: Rc vs Arc |
-| Async | Futures are lazy · Sequential await vs join! · Blocking inside async |
+| Ownership | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · mem::take and mem::replace |
+| Borrowing & lifetimes | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: &str and &[T] · Structs that borrow |
+| Structs & traits | self, &self and &mut self · Generics and trait bounds · Trait objects: Box<dyn Trait> |
+| Enums & errors | Matching moves the value · Errors as values: Result and ? · unwrap and expect · Exhaustive matching |
+| Closures & iterators | What closures capture · iter, iter_mut and into_iter · Iterators are lazy · Changing a Vec while iterating |
+| Smart pointers | Box and recursive types · Rc: shared ownership · RefCell: borrows checked at runtime · Reference cycles and Weak · Cell: copy in, copy out |
+| Threads | Spawn and join · move closures · Arc<Mutex<T>> · mpsc channels · Deadlock · Send: Rc vs Arc · Scoped threads borrow locals · RwLock: many readers, one writer · Atomics without a lock |
+| Async | Futures are lazy · Sequential await vs join! · Blocking inside async · tokio::spawn needs 'static · Holding a std Mutex across .await · select! cancels the loser |
 
 ## Run locally
 
@@ -113,7 +116,8 @@ assets/
     icons.js        inline SVG icons
     labs/
       _core.js      registry + step DSL
-      ownership.js  borrowing.js  smart.js  threads.js  async.js
+      ownership.js  borrowing.js  traits.js  patterns.js  closures.js
+      smart.js  threads.js  async.js
 runner/             optional local runner (Cargo workspace)
   rt/               rustfn-rt: traced thread/sync/mpsc + allocator, event ring
   server/           rustfn-runner: axum HTTP server, cargo check/build/run
