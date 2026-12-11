@@ -19,6 +19,14 @@ window.RF = {
   lab(def) { this.labs.push(def); },
   byId(id) { return this.labs.find((l) => l.id === id); },
   labsIn(cat) { return this.labs.filter((l) => l.cat === cat); },
+
+  // challenges: { id, track, title, level: easy|medium|hard, lab?, prompt (HTML), starter, solution,
+  //               expect: { stdout }, rules?: [{ forbid|require: regex source, msg }], noWarnings?, hints: [] }
+  tracks: [],
+  challenges: [],
+  track(id, title, blurb) { this.tracks.push({ id, title, blurb }); },
+  challenge(def) { this.challenges.push(def); },
+  challengeById(id) { return this.challenges.find((c) => c.id === id); },
 };
 
 const v = (n, t, s, val, to) => ({ n, t, s, val, to });

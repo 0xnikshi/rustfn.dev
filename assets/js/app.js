@@ -46,6 +46,7 @@
         ${brand}
         <nav class="site-nav" aria-label="Main navigation">
           <a class="link" href="#labs">Labs</a>
+          <a class="link" href="#/challenges">Challenges</a>
           <a class="link" href="#how">How it works</a>
           <a class="link" href="#faq">FAQ</a>
           <button class="btn sm icon" data-theme-btn></button>
@@ -129,6 +130,20 @@
             <a class="btn" href="#/lab">All ${total} labs ${ICON.arrow}</a>
           </div>
           <div class="lab-cards">${cards}</div>
+        </section>
+
+        <section class="block" id="practice">
+          <div class="sec-head">
+            <div><div class="kicker">Practice</div><h2>Then fix it yourself.</h2>
+            <p>${RF.challenges.length} challenges: broken programs to repair and functions to finish, graded by the real compiler on your machine.</p></div>
+            <a class="btn" href="#/challenges">Open challenges ${ICON.arrow}</a>
+          </div>
+          <div class="lab-cards">${RF.tracks.map((t) => {
+            const list = RF.challenges.filter((c) => c.track === t.id);
+            const lv = ["easy", "medium", "hard"].map((l) => [l, list.filter((c) => c.level === l).length]).filter(([, n]) => n);
+            return `<a class="lab-card" href="#/challenges/${list[0] ? list[0].id : ""}"><span class="cat">${list.length} challenges</span><span class="ttl">${esc(t.title)}</span><span class="qq">${md(t.blurb)}</span>
+              <span class="meta">${lv.map(([l, n]) => `<span class="chip lvl-chip ${l}">${n} ${l}</span>`).join("")}</span></a>`;
+          }).join("")}</div>
         </section>
 
         <section class="block" id="how">
@@ -276,6 +291,7 @@
       <div class="side-top">${brand}</div>
       <div class="side-scroll">
         <a class="nav-item${activeId ? "" : " active"}" href="#/lab">${ICON.home}<span>Lab home</span></a>
+        <a class="nav-item${activeId === "__challenges" ? " active" : ""}" href="#/challenges">${ICON.target}<span>Challenges</span><span class="count" data-ch-count>${chSolvedCount()}/${RF.challenges.length}</span></a>
         <a class="nav-item${activeId === "__scratch" ? " active" : ""}" href="#/scratch">${ICON.term}<span>Scratch</span><span class="count">real</span></a>
         <a class="nav-item" href="#/">${ICON.back}<span>Back to site</span></a>
         <div class="side-label"><span>Labs</span><span>${answered}/${RF.labs.length}</span></div>
@@ -346,7 +362,7 @@
     </div></div>`);
   }
 
-  function renderLab(id, variantId) {
+  function renderLab(id, variantId, step) {
     const lab = RF.byId(id);
     if (!lab) return renderLabHome();
     const vIdx = Math.max(0, lab.variants.findIndex((v) => v.id === variantId));
@@ -356,6 +372,9 @@
       onVariant(vid) { history.replaceState(null, "", `#/lab/${lab.id}/${vid}`); },
     });
     cleanup.push(() => player.destroy());
+    // deep link to a step: #/lab/<id>/<variant>/<step>, 1-based
+    const n = parseInt(step, 10);
+    if (n > 0 && player.steps.length) { player.compiled = true; player.go(Math.min(n, player.steps.length) - 1); }
     const active = app.querySelector(".nav-sub a.active");
     if (active) active.scrollIntoView({ block: "center" });
   }
@@ -385,6 +404,55 @@ fn main() {
 }
 `;
 
+  /* ---------------------------------------------------------- code editor (textarea + highlight overlay) */
+  const EDITOR_HTML = `<div class="editor"><div class="ed-gutter" aria-hidden="true"></div><div class="ed-hl" aria-hidden="true"></div><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Rust source code"></textarea></div>`;
+  function codeEditor(el, { value = "", onInput, onRun } = {}) {
+    const ta = el.querySelector("textarea"), hl = el.querySelector(".ed-hl"), gut = el.querySelector(".ed-gutter");
+    let marks = { err: new Set(), warn: new Set(), line: null };
+    const sync = () => {
+      hl.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+      gut.style.transform = `translateY(${-ta.scrollTop}px)`;
+    };
+    const paint = () => {
+      const lines = highlightRust(ta.value);
+      hl.innerHTML = lines.map((h, i) => {
+        const n = i + 1;
+        const cls = marks.err.has(n) ? " err" : marks.warn.has(n) ? " warnl" : "";
+        return `<div class="er${cls}${marks.line === n ? " tline" : ""}">${h || " "}</div>`;
+      }).join("") + '<div class="er"> </div>';
+      gut.innerHTML = lines.map((_, i) => `<div>${i + 1}</div>`).join("");
+      sync();
+    };
+    const clear = () => { marks = { err: new Set(), warn: new Set(), line: null }; };
+    ta.value = value;
+    ta.addEventListener("input", () => { clear(); paint(); onInput && onInput(ta.value); });
+    ta.addEventListener("scroll", sync);
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onRun && onRun(); }
+      else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); ta.setRangeText("    ", ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); }
+    });
+    new ResizeObserver(sync).observe(ta);
+    paint();
+    return {
+      get value() { return ta.value; },
+      set(v) { ta.value = v; ta.scrollTop = 0; ta.dispatchEvent(new Event("input")); },
+      isConnected: () => ta.isConnected,
+      markDiagnostics(resp) {
+        clear();
+        for (const d of resp.diagnostics || []) for (const sp of d.spans) if (sp.is_primary) for (let l = sp.line_start; l <= sp.line_end; l++) (d.level === "error" ? marks.err : marks.warn).add(l);
+        paint();
+      },
+      goLine(n) {
+        marks.line = n;
+        paint();
+        const lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
+        const top = (n - 1) * lh;
+        if (top < ta.scrollTop || top > ta.scrollTop + ta.clientHeight - 2 * lh) ta.scrollTop = top - ta.clientHeight / 3;
+        sync();
+      },
+    };
+  }
+
   function renderScratch() {
     const code = localStorage.getItem("rustfn:scratch") || SCRATCH_DEFAULT;
     const examples = RF.labs.map((l) => `<optgroup label="${esc(l.title)}">${l.variants.map((v) => `<option value="${l.id}/${v.id}">${esc(l.title)}: ${esc(v.name)}</option>`).join("")}</optgroup>`).join("");
@@ -399,7 +467,7 @@ fn main() {
       <div class="lab-grid">
         <section class="panel">
           <div class="panel-head"><div class="file"><span class="rs">RS</span>src/main.rs</div><span class="small">⌘/Ctrl + Enter to run · saved in this browser</span></div>
-          <div class="editor"><div class="ed-gutter" aria-hidden="true"></div><div class="ed-hl" aria-hidden="true"></div><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Rust source code"></textarea></div>
+          ${EDITOR_HTML}
         </section>
         <section class="panel">
           <div class="panel-head"><div class="tabs"><button class="on">Real trace</button></div></div>
@@ -412,59 +480,24 @@ fn main() {
       </section>
     </div></div>`);
 
-    const ta = app.querySelector(".editor textarea");
-    const hl = app.querySelector(".ed-hl");
-    const gut = app.querySelector(".ed-gutter");
     const viz = app.querySelector("[data-viz]");
     const out = app.querySelector("[data-out]");
     const status = app.querySelector("[data-status]");
-    let marks = { err: new Set(), warn: new Set(), line: null };
-    ta.value = code;
-
-    const paint = () => {
-      const lines = highlightRust(ta.value);
-      hl.innerHTML = lines.map((h, i) => {
-        const n = i + 1;
-        const cls = marks.err.has(n) ? " err" : marks.warn.has(n) ? " warnl" : "";
-        return `<div class="er${cls}${marks.line === n ? " tline" : ""}">${h || " "}</div>`;
-      }).join("") + '<div class="er"> </div>';
-      gut.innerHTML = lines.map((_, i) => `<div>${i + 1}</div>`).join("");
-      sync();
-    };
-    const sync = () => {
-      hl.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
-      gut.style.transform = `translateY(${-ta.scrollTop}px)`;
-    };
-    ta.addEventListener("input", () => { marks = { err: new Set(), warn: new Set(), line: null }; paint(); localStorage.setItem("rustfn:scratch", ta.value); });
-    ta.addEventListener("scroll", sync);
-    ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); }
-      else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); ta.setRangeText("    ", ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); }
-    });
+    const ed = codeEditor(app.querySelector(".editor"), { value: code, onInput: (v) => localStorage.setItem("rustfn:scratch", v), onRun: () => run() });
     app.querySelector("[data-example]").addEventListener("change", (e) => {
       const val = e.target.value;
       if (!val) return;
-      if (val === "__default") ta.value = SCRATCH_DEFAULT;
-      else { const [lid, vid] = val.split("/"); ta.value = RF.byId(lid).variants.find((v) => v.id === vid).code + "\n"; }
+      if (val === "__default") ed.set(SCRATCH_DEFAULT);
+      else { const [lid, vid] = val.split("/"); ed.set(RF.byId(lid).variants.find((v) => v.id === vid).code + "\n"); }
       e.target.value = "";
-      ta.scrollTop = 0;
-      ta.dispatchEvent(new Event("input"));
     });
-    const goLine = (n) => {
-      marks.line = n;
-      paint();
-      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
-      const top = (n - 1) * lh;
-      if (top < ta.scrollTop || top > ta.scrollTop + ta.clientHeight - 2 * lh) ta.scrollTop = top - ta.clientHeight / 3;
-      sync();
-    };
     let token = 0;
     async function run() {
       if (!(await RFRunner.ensure())) return;
       const my = ++token;
       const show = (resp) => {
         viz.innerHTML = RFTrace.traceHTML(resp);
-        RFTrace.bindTrace(viz, goLine);
+        RFTrace.bindTrace(viz, (n) => ed.goLine(n));
         const c = RFTrace.consoleHTML(resp, rfDiag);
         out.innerHTML = c.html;
         status.textContent = c.status[0];
@@ -472,19 +505,189 @@ fn main() {
       };
       show({ loading: true });
       let resp;
-      try { resp = await RFRunner.run(ta.value); }
+      try { resp = await RFRunner.run(ed.value); }
       catch (e) { resp = { netError: String(e.message || e) }; RFRunner.check(); }
-      if (my !== token || !ta.isConnected) return;
-      marks = { err: new Set(), warn: new Set(), line: null };
-      for (const d of resp.diagnostics || []) for (const sp of d.spans) if (sp.is_primary) for (let l = sp.line_start; l <= sp.line_end; l++) (d.level === "error" ? marks.err : marks.warn).add(l);
-      paint();
+      if (my !== token || !ed.isConnected()) return;
+      ed.markDiagnostics(resp);
       show(resp);
     }
     app.querySelector("[data-run]").addEventListener("click", run);
     app.querySelector("[data-run2]").addEventListener("click", run);
-    new ResizeObserver(sync).observe(ta);
-    paint();
     document.title = "Scratch · rustfn";
+  }
+
+  /* ---------------------------------------------------------- challenges */
+  const chState = (id) => localStorage.getItem("rustfn:ch:" + id); // null | "solved" | "tried"
+  const chSolvedCount = () => RF.challenges.filter((c) => chState(c.id) === "solved").length;
+  const LEVELS = { easy: "Easy", medium: "Medium", hard: "Hard" };
+
+  function renderChallenges(id) {
+    let ch = (id && RF.challengeById(id)) || null;
+    let track = ch ? ch.track : sessionStorage.getItem("rustfn:ch-track") || RF.tracks[0].id;
+    if (!RF.tracks.find((t) => t.id === track)) track = RF.tracks[0].id;
+    let query = "";
+    if (!ch) ch = RF.challenges.find((c) => c.track === track && chState(c.id) !== "solved") || RF.challenges.find((c) => c.track === track);
+
+    shell("__challenges", `<div class="main-scroll"><div class="ch">
+      <header class="ch-head">
+        <div>
+          <h1>Challenges</h1>
+          <p>Fix and finish real Rust programs. <b>Check</b> compiles and runs your code with <code>rustc</code> through the runner, then grades it.</p>
+        </div>
+        <div class="ch-progress" data-progress></div>
+      </header>
+      <div class="ch-bar">
+        <div class="seg ch-tracks" role="tablist">${RF.tracks.map((t) => `<button role="tab" data-track="${t.id}">${esc(t.title)}<span class="n">${RF.challenges.filter((c) => c.track === t.id).length}</span></button>`).join("")}</div>
+        <label class="ch-search">${ICON.search || ""}<input data-q placeholder="Find a challenge" aria-label="Find a challenge"><kbd>/</kbd></label>
+      </div>
+      <p class="ch-blurb" data-blurb></p>
+      <div class="ch-grid">
+        <nav class="ch-list" data-list aria-label="Challenges"></nav>
+        <section class="ch-detail" data-detail></section>
+      </div>
+    </div></div>`);
+
+    const $ = (q) => app.querySelector(q);
+    const listEl = $("[data-list]"), detailEl = $("[data-detail]");
+    const renderProgress = () => {
+      const n = chSolvedCount(), tot = RF.challenges.length;
+      $("[data-progress]").innerHTML = `<span><b>${n}</b> / ${tot} solved</span><i><b style="width:${tot ? (n / tot) * 100 : 0}%"></b></i>`;
+      const c = app.querySelector("[data-ch-count]"); if (c) c.textContent = `${n}/${tot}`;
+    };
+    const renderList = () => {
+      app.querySelectorAll("[data-track]").forEach((b) => b.classList.toggle("on", !query && b.dataset.track === track));
+      const t = RF.tracks.find((x) => x.id === track);
+      $("[data-blurb]").innerHTML = query ? `Results for “${esc(query)}” across all tracks.` : md(t.blurb);
+      const q = query.toLowerCase();
+      const items = RF.challenges.filter((c) => (q ? `${c.title} ${c.level} ${c.track} ${c.lab || ""}`.toLowerCase().includes(q) : c.track === track));
+      listEl.innerHTML = items.length ? items.map((c) => {
+        const st = chState(c.id);
+        const num = RF.challenges.filter((x) => x.track === c.track).indexOf(c) + 1;
+        return `<a href="#/challenges/${c.id}" class="ch-item${ch && c.id === ch.id ? " on" : ""}" ${ch && c.id === ch.id ? 'aria-current="page"' : ""}>
+          <span class="ch-num">${st === "solved" ? `<span class="done" title="Solved">✓</span>` : String(num).padStart(2, "0")}</span>
+          <span class="ch-t"><b>${esc(c.title)}</b><small>${q ? esc(RF.tracks.find((x) => x.id === c.track).title) + " · " : ""}<span class="lvl ${c.level}">${LEVELS[c.level]}</span></small></span>
+        </a>`;
+      }).join("") : `<p class="small" style="padding:14px">No challenges match.</p>`;
+    };
+
+    let ed = null, token = 0, hintsShown = 0, lastResp = null;
+    const renderDetail = () => {
+      if (!ch) { detailEl.innerHTML = ""; return; }
+      const saved = localStorage.getItem("rustfn:chcode:" + ch.id);
+      const lab = ch.lab && RF.byId(ch.lab);
+      const t = RF.tracks.find((x) => x.id === ch.track);
+      hintsShown = 0; lastResp = null;
+      detailEl.innerHTML = `
+        <div class="ch-meta"><span class="lvl ${ch.level}">${LEVELS[ch.level]}</span><span>${esc(t.title)}</span>${lab ? `<a href="#/lab/${lab.id}">${ICON.flask || ""}Related lab: ${esc(lab.title)}</a>` : ""}${chState(ch.id) === "solved" ? `<span class="ch-solved">✓ Solved</span>` : ""}</div>
+        <h2>${esc(ch.title)}</h2>
+        <div class="ch-prompt">${ch.prompt}</div>
+        ${(ch.rules || []).length ? `<ul class="ch-rules">${ch.rules.map((r) => `<li>${md(r.msg)}</li>`).join("")}</ul>` : ""}
+        <div class="panel ch-editor">
+          <div class="panel-head">
+            <div class="file"><span class="rs">RS</span>src/main.rs${saved != null && saved !== ch.starter ? ` <span class="small">· edited</span>` : ""}</div>
+            <div class="ch-tools">
+              <button class="btn sm" data-reset title="Restore the starter code">Reset</button>
+              <a class="btn sm" data-play target="_blank" rel="noopener" title="Open this code in the Rust Playground">Playground ${ICON.ext || ""}</a>
+              <button class="btn sm primary" data-check>${ICON.play}<span>Check</span></button>
+            </div>
+          </div>
+          ${EDITOR_HTML}
+        </div>
+        <div class="ch-result" data-result>${resultHTML(null)}</div>
+        <div class="ch-help">
+          <div class="ch-hints" data-hints></div>
+          <div class="ch-help-btns"><button class="btn sm" data-hint>Show a hint <span class="small" data-hint-n></span></button><button class="btn sm" data-sol>Show solution</button></div>
+          <div data-solution></div>
+        </div>`;
+      ed = codeEditor(detailEl.querySelector(".editor"), {
+        value: saved != null ? saved : ch.starter,
+        onInput: (v) => localStorage.setItem("rustfn:chcode:" + ch.id, v),
+        onRun: () => check(),
+      });
+      const play = detailEl.querySelector("[data-play]");
+      play.addEventListener("click", () => { play.href = "https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&code=" + encodeURIComponent(ed.value); });
+      detailEl.querySelector("[data-check]").addEventListener("click", check);
+      detailEl.querySelector("[data-reset]").addEventListener("click", () => {
+        if (ed.value !== ch.starter && !confirm("Replace your code with the starter code?")) return;
+        localStorage.removeItem("rustfn:chcode:" + ch.id);
+        ed.set(ch.starter);
+        detailEl.querySelector("[data-result]").innerHTML = resultHTML(null);
+      });
+      const hintBtn = detailEl.querySelector("[data-hint]");
+      const showHints = () => {
+        detailEl.querySelector("[data-hints]").innerHTML = ch.hints.slice(0, hintsShown).map((h, i) => `<div class="ch-hint"><b>Hint ${i + 1}</b><p>${md(h)}</p></div>`).join("");
+        hintBtn.disabled = hintsShown >= ch.hints.length;
+        detailEl.querySelector("[data-hint-n]").textContent = `${Math.min(hintsShown, ch.hints.length)}/${ch.hints.length}`;
+      };
+      hintBtn.addEventListener("click", () => { hintsShown++; showHints(); });
+      showHints();
+      detailEl.querySelector("[data-sol]").addEventListener("click", (e) => {
+        const box = detailEl.querySelector("[data-solution]");
+        if (box.innerHTML) { box.innerHTML = ""; e.target.textContent = "Show solution"; return; }
+        e.target.textContent = "Hide solution";
+        box.innerHTML = `<div class="ch-sol"><div class="ch-sol-h"><b>One solution</b><button class="btn sm" data-load>Load into editor</button></div><pre class="code">${highlightRust(ch.solution).map((h) => `<div>${h || " "}</div>`).join("")}</pre></div>`;
+        box.querySelector("[data-load]").addEventListener("click", () => { if (confirm("Replace your code with this solution?")) ed.set(ch.solution); });
+      });
+      document.title = `${ch.title} · Challenges · rustfn`;
+    };
+
+    function resultHTML(state) {
+      if (!state) return `<div class="ch-res idle">${RFRunner.status === "ready" ? `Press <b>Check</b> or ⌘/Ctrl + Enter to compile, run and grade your code.` : `<b>Check</b> needs the runner on your computer. <button class="linkish" data-runner-setup>Connect a runner</button>, or try your code in the Playground.`}</div>`;
+      if (state.loading) return `<div class="ch-res"><div class="ch-checks">${["Compiles", "Finishes without hanging", "Exits cleanly (no panic)", "Prints the expected output"].map((l) => `<div class="chk wait"><i></i>${l}</div>`).join("")}</div></div>`;
+      if (state.netError) return `<div class="ch-res bad"><b>Couldn't run it.</b> ${esc(state.netError)} <button class="linkish" data-runner-setup>Connect a runner</button></div>`;
+      const g = state.grade;
+      const checks = g.checks.map((c) => `<div class="chk ${c.ok === true ? "ok" : c.ok === false ? "no" : "skip"}"><i></i>${md(c.label)}${c.detail ? `<span>${esc(c.detail)}</span>` : ""}</div>`).join("");
+      const diff = g.checks.find((c) => c.id === "stdout" && c.ok === false)
+        ? `<div class="ch-diff"><div><b>Expected</b><pre>${esc(g.want) || "<i>(nothing)</i>"}</pre></div><div><b>Your program printed</b><pre>${esc(g.got) || "(nothing)"}</pre></div></div>` : "";
+      const diag = state.resp.compile_ok ? "" : `<pre class="out ch-out">${(state.resp.diagnostics || []).filter((d) => d.level === "error").map((d) => rfDiag(d.rendered)).join("\n\n")}</pre>`;
+      const stderr = state.resp.compile_ok && state.resp.stderr && state.resp.exit_code !== 0 ? `<pre class="out ch-out"><span class="d-err">${esc(state.resp.stderr.trim())}</span></pre>` : "";
+      return `<div class="ch-res ${g.passed ? "pass" : "bad"}">
+        <div class="ch-verdict">${g.passed ? `<b>Solved.</b> Every check passed.${nextHTML()}` : `<b>Not yet.</b> ${g.checks.filter((c) => c.ok === false).length} check${g.checks.filter((c) => c.ok === false).length === 1 ? "" : "s"} failed.`}</div>
+        <div class="ch-checks">${checks}</div>${diff}${diag}${stderr}</div>`;
+    }
+    const nextHTML = () => {
+      const i = RF.challenges.indexOf(ch);
+      const next = RF.challenges.slice(i + 1).find((c) => chState(c.id) !== "solved") || RF.challenges.find((c) => chState(c.id) !== "solved");
+      return next && next !== ch ? ` <a href="#/challenges/${next.id}">Next: ${esc(next.title)} →</a>` : "";
+    };
+
+    async function check() {
+      if (!(await RFRunner.ensure())) return;
+      const my = ++token, code = ed.value, cur = ch;
+      const res = detailEl.querySelector("[data-result]");
+      const btn = detailEl.querySelector("[data-check]");
+      btn.disabled = true;
+      res.innerHTML = resultHTML({ loading: true });
+      let resp;
+      try { resp = await RFRunner.run(code); } catch (e) { resp = { netError: String(e.message || e) }; RFRunner.check(); }
+      if (my !== token || cur !== ch || !ed.isConnected()) return;
+      btn.disabled = false;
+      if (resp.netError) { res.innerHTML = resultHTML(resp); return; }
+      ed.markDiagnostics(resp);
+      const grade = RFGrade.grade(ch, code, resp);
+      if (grade.passed) localStorage.setItem("rustfn:ch:" + ch.id, "solved");
+      else if (chState(ch.id) !== "solved") localStorage.setItem("rustfn:ch:" + ch.id, "tried");
+      res.innerHTML = resultHTML({ resp, grade });
+      if (grade.passed) { renderList(); renderProgress(); detailEl.querySelector(".ch-meta").insertAdjacentHTML("beforeend", chState(ch.id) === "solved" && !detailEl.querySelector(".ch-solved") ? `<span class="ch-solved">✓ Solved</span>` : ""); }
+      res.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+
+    app.querySelectorAll("[data-track]").forEach((b) => b.addEventListener("click", () => {
+      track = b.dataset.track; sessionStorage.setItem("rustfn:ch-track", track);
+      query = ""; $("[data-q]").value = "";
+      const first = RF.challenges.find((c) => c.track === track && chState(c.id) !== "solved") || RF.challenges.find((c) => c.track === track);
+      location.hash = `#/challenges/${first.id}`;
+    }));
+    const qi = $("[data-q]");
+    qi.addEventListener("input", () => { query = qi.value.trim(); renderList(); });
+    qi.addEventListener("keydown", (e) => { if (e.key === "Escape") { qi.value = ""; query = ""; renderList(); qi.blur(); } if (e.key === "Enter") { const a = listEl.querySelector("a"); if (a) location.hash = a.getAttribute("href"); } });
+    const onSlash = (e) => { if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); qi.focus(); } };
+    document.addEventListener("keydown", onSlash);
+    cleanup.push(() => document.removeEventListener("keydown", onSlash));
+    const onRunner = () => { const r = detailEl.querySelector(".ch-res.idle"); if (r) r.outerHTML = resultHTML(null); };
+    document.addEventListener("rustfn:runner", onRunner);
+    cleanup.push(() => document.removeEventListener("rustfn:runner", onRunner));
+    renderProgress(); renderList(); renderDetail();
   }
 
   /* ---------------------------------------------------------- router */
@@ -500,7 +703,8 @@ fn main() {
     const parts = hash.split("/").filter(Boolean);
     document.title = "rustfn: Rust ownership, made visible";
     if (parts[0] === "scratch") renderScratch();
-    else if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2]);
+    else if (parts[0] === "challenges") renderChallenges(parts[1]);
+    else if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2], parts[3]);
     else if (parts[0] === "lab") renderLabHome();
     else renderHome();
     window.scrollTo(0, 0);

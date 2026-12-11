@@ -1,58 +1,123 @@
+<div align="center">
+
+<img src="assets/favicon.svg" width="72" height="72" alt="rustfn logo">
+
 # rustfn
 
-**Rust ownership. Made visible.**
+### Rust ownership. Made visible.
 
-Each lab asks one question, has you predict the answer, then steps through a small program line by line:
+Step through Rust programs line by line and watch values move, borrows start and end,<br>
+heap memory get freed and threads wait on locks. Then fix broken programs yourself,<br>
+graded by the real compiler.
 
-- **Memory view:** stack frames, heap allocations and pointer arrows. Owners are orange, `&` borrows blue, `&mut` purple, `Rc`/`Arc` green, and dangling or rejected pointers red.
-- **Timeline:** one lane per variable (memory labs) or per thread or task (concurrency labs), so you can see where borrows overlap or where threads block.
-- **Console:** program output, plus real `rustc` diagnostics, panics and hangs for the **Broken** variants.
-- **Explain:** the concept, a key takeaway, and a one-click link to run the exact code on the Rust Playground.
-- **Run for real** (optional): compile and run the lab with your own `rustc` through the local runner, and get a **real trace** of threads, lock waits, channel receives and heap allocations, each tied to a source line. **Scratch** (`#/scratch`) does the same for your own code.
+[**Open the lab →**](https://0xnikshi.github.io/rustfn.dev/) &nbsp;·&nbsp;
+[Challenges](https://0xnikshi.github.io/rustfn.dev/#/challenges) &nbsp;·&nbsp;
+[Run it locally](#run-it-locally) &nbsp;·&nbsp;
+[Real runs](#real-runs-with-the-local-runner)
 
-## Labs (45)
+<br>
 
-| Category | Labs |
-| --- | --- |
-| Ownership | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · mem::take and mem::replace |
-| Borrowing & lifetimes | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: &str and &[T] · Structs that borrow |
-| Structs & traits | self, &self and &mut self · Generics and trait bounds · Trait objects: Box<dyn Trait> |
-| Enums & errors | Matching moves the value · Errors as values: Result and ? · unwrap and expect · Exhaustive matching |
-| Closures & iterators | What closures capture · iter, iter_mut and into_iter · Iterators are lazy · Changing a Vec while iterating |
-| Smart pointers | Box and recursive types · Rc: shared ownership · RefCell: borrows checked at runtime · Reference cycles and Weak · Cell: copy in, copy out |
-| Threads | Spawn and join · move closures · Arc<Mutex<T>> · mpsc channels · Deadlock · Send: Rc vs Arc · Scoped threads borrow locals · RwLock: many readers, one writer · Atomics without a lock |
-| Async | Futures are lazy · Sequential await vs join! · Blocking inside async · tokio::spawn needs 'static · Holding a std Mutex across .await · select! cancels the loser |
+![45 labs](https://img.shields.io/badge/labs-45-f46a2a?style=flat-square)
+![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
+![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
+![no build step](https://img.shields.io/badge/build%20step-none-1f1f23?style=flat-square)
+![no dependencies](https://img.shields.io/badge/dependencies-0-1f1f23?style=flat-square)
 
-## Run locally
+<br>
 
-It's a static site with no build step and no dependencies.
+<img src="docs/screenshots/lab.png" alt="A lab: pushing to a Vec reallocates its buffer and leaves the reference dangling, so rustc rejects it with E0502" width="100%">
+
+</div>
+
+<br>
+
+## Why
+
+The borrow checker explains itself in text. rustfn shows it.
+
+Every lab is a tiny program with one question. **Predict** the answer, **step** through the program, then switch to the variant that **breaks**: one that fails to compile, panics, deadlocks or never exits. At every line you see:
+
+<table>
+<tr>
+<td width="25%" valign="top"><b>Memory</b><br><sub>Stack frames, heap allocations and pointer arrows. Owners in orange, <code>&amp;</code> in blue, <code>&amp;mut</code> in purple, <code>Rc</code>/<code>Arc</code> in green, dangling in red.</sub></td>
+<td width="25%" valign="top"><b>Timeline</b><br><sub>One lane per variable, or per thread or task, so you can see exactly where two borrows overlap or where a thread blocks.</sub></td>
+<td width="25%" valign="top"><b>Console</b><br><sub>Program output plus the real <code>rustc</code> diagnostics, panics and hangs for each broken variant.</sub></td>
+<td width="25%" valign="top"><b>Explain</b><br><sub>The concept, the one-line takeaway, and a link that opens the exact code in the Rust Playground.</sub></td>
+</tr>
+</table>
+
+<img src="docs/screenshots/threads.png" alt="The deadlock lab: main holds lock A and waits for B while thread #1 holds B and waits for A" width="100%">
+
+## Labs
+
+45 labs in 8 categories, from your first move to `select!` cancellation.
+
+| | Category | Labs |
+| :-: | --- | --- |
+| 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` |
+| 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow |
+| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` |
+| 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching |
+| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating |
+| 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` |
+| 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics |
+| ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser |
+
+Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://0xnikshi.github.io/rustfn.dev/#/lab/deadlock/broken/5).
+
+## Challenges
+
+Reading about the borrow checker is one thing; satisfying it is another. 19 challenges in 3 tracks, each a real program you edit in the browser:
+
+| Track | | What you do |
+| --- | :-: | --- |
+| **Fix the borrow checker** | 7 | rustc rejects the program. Make the smallest idiomatic change that compiles and prints the right output, without reaching for `.clone()`. |
+| **Concurrency bugs** | 6 | Programs that hang, deadlock or won't compile across threads and tasks. Make them finish with the right result. |
+| **Implement it** | 6 | Fill in the `todo!()`s and pick the right ownership for each signature, so `main`'s checks pass. |
+
+Press **Check** and your code is compiled and run by `rustc` through the [local runner](#real-runs-with-the-local-runner), then graded:
+
+```
+✓ No .clone()      ✓ Compiles      ✓ No compiler warnings
+✓ Finishes without hanging     ✓ Exits cleanly (no panic)     ✓ Prints the expected output
+```
+
+Each challenge has graduated hints, a reference solution and a link to the lab that teaches the idea. Progress is saved in your browser.
+
+<img src="docs/screenshots/challenges.png" alt="The challenges page with a list of challenges, the prompt, rules and an editor" width="100%">
+
+## Run it locally
+
+A static site with no build step and no dependencies:
 
 ```sh
+git clone https://github.com/0xnikshi/rustfn.dev && cd rustfn.dev
 python3 -m http.server 4173
 # open http://localhost:4173
 ```
 
-Any static host works: GitHub Pages, Netlify, Vercel or S3. Routing is hash-based (`#/lab/move`), so no rewrites are needed.
+Any static host works (GitHub Pages, Netlify, Vercel, S3). Routes are hash-based, so no rewrites are needed. On GitHub Pages, keep the `.nojekyll` file: Jekyll would otherwise drop `assets/js/labs/_core.js`.
 
-## Real runs: the local runner (optional)
+## Real runs with the local runner
 
-The site works without it. With it, the **Run for real** button and the **Scratch** page compile and execute code on your machine.
+The site works without it. Start it, and **Run for real**, **Scratch** and challenge **Check** compile and run code on your machine with your own toolchain.
 
 ```sh
-# once
 cargo install --git https://github.com/0xnikshi/rustfn.dev rustfn-runner
-
 rustfn-runner
-# rustfn-runner listening on http://127.0.0.1:7171
+#   rustfn-runner listening on http://127.0.0.1:7171
 #   session token: 3f9c…
-# ready.
+#   ready.
 ```
 
-From a clone, use `cargo install --path runner/server`, or run it without installing: `cd runner && cargo run --release -p rustfn-runner`.
+Click the runner badge in the sidebar and paste the session token. The *Connect a runner* dialog shows the exact start command for the site you're on, with a copy button. Needs a recent stable Rust (tested with 1.95). The first start builds `tokio` and the trace runtime once, in about a minute.
 
-Then click **Run for real** (or the runner badge in the sidebar), and paste the **session token** into the *Connect a runner* dialog. The dialog shows the exact start command for the site you're on, with a copy button.
+A real run gives you rustc's own diagnostics and a **real trace**: one lane per thread with lock waits, joins, sleeps and channel receives, which mutex each thread holds, every heap allocation, and each event tied to its source line. On a deadlock the runner stops the program and names the cycle: *main → thread #1 → main*.
 
-Needs a recent stable Rust (tested with 1.95). The first start builds the dependencies (`tokio` and the trace runtime), which takes about a minute. After that a run takes well under a second plus your program's run time.
+<details>
+<summary><b>Flags</b></summary>
+
+<br>
 
 ```
 rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T]
@@ -61,69 +126,95 @@ rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T
 | Flag | Default | |
 | --- | --- | --- |
 | `--port` | `7171` | Always binds `127.0.0.1` |
-| `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173` | Repeat it to allow the site from another origin, such as your deployed URL |
+| `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173` | Repeat to allow other origins, e.g. `--allow-origin https://0xnikshi.github.io` |
 | `--work-dir` | `~/.cache/rustfn/work` | Cargo project and build cache reused between runs |
-| `--token` | new random token on every start | Fixed token instead (at least 16 characters). Also read from `RUSTFN_TOKEN` |
+| `--token` | new random token on every start | Fixed token instead (16+ characters). Also read from `RUSTFN_TOKEN` |
 
-### What a run does
+From a clone you can also use `cargo install --path runner/server`, or `cd runner && cargo run --release -p rustfn-runner`.
 
-1. **`cargo check`** on your code, unchanged. The diagnostics you see are rustc's own JSON output.
-2. **Traced build.** The code is rewritten without moving any line: `std::thread` → `rustfn_rt::thread` and `std::sync` → `rustfn_rt::sync`, plus a tracking `#[global_allocator]`. `rustfn-rt` (in `runner/rt`) wraps `spawn`/`join`/`sleep`, `Mutex::lock` and `mpsc` send/recv. It records events into a preallocated lock-free ring, and gets each event's source line from `#[track_caller]`. If the traced build fails, the original code runs without a trace.
-3. **Run** with a timeout (3 s by default, at most 15 s). On timeout a watchdog dumps the trace before the process exits, so a deadlock shows exactly which thread waits on which lock, held by whom, at which line.
+</details>
 
-`POST /run {"code": "...", "timeout_ms": 3000}` with `Authorization: Bearer <token>` returns diagnostics, stdout, stderr, the exit code, timings and the trace. `GET /health` needs no token. It returns the rustc version, whether the warm-up build has finished, and `authorized` (whether the token sent, if any, is right), so the site can tell "runner is down" apart from "wrong token".
+<details>
+<summary><b>How a run is traced</b></summary>
 
-**What's traced:** threads, `Mutex`, `mpsc`, and heap allocations and frees. **Not yet traced:** async tasks (tokio worker threads appear as runtime lanes), `RwLock`, `Condvar`, atomics, and `std::sync::mpsc::sync_channel`. Ownership and borrows are never traced, because they don't exist at runtime. That's what the step-through models are for.
+<br>
 
-### Security model
+1. **`cargo check`** on your code, unchanged. Diagnostics are rustc's own JSON output.
+2. **Traced build.** The code is rewritten without moving a single line: `std::thread` → `rustfn_rt::thread` and `std::sync` → `rustfn_rt::sync`, plus a tracking `#[global_allocator]`. `rustfn-rt` wraps `spawn`/`join`/`sleep`, `Mutex::lock` and `mpsc` send/recv, records events into a preallocated lock-free ring, and gets each event's line from `#[track_caller]`. If the traced build fails, the original code runs untraced.
+3. **Run** with a timeout (3 s by default, 15 s max). On timeout a watchdog dumps the trace before exiting, so a hang still shows who waits on what.
 
-The runner executes arbitrary code **with your user's permissions**, just like `cargo run`. It is meant for a single person on their own machine:
+`POST /run {"code", "timeout_ms"}` with `Authorization: Bearer <token>` returns diagnostics, stdout, stderr, exit code, timings and the trace. `GET /health` is open and reports the rustc version, readiness and whether the token sent is valid.
 
-- It listens on `127.0.0.1` only.
-- It rejects requests whose `Host` isn't loopback, which blocks DNS rebinding.
-- It rejects any `Origin` that isn't on the allow-list, so other websites you visit can't use it.
-- It requires `Content-Type: application/json`, which forces a CORS preflight.
-- `/run` requires the **session token**: 32 random bytes, generated on every start, compared in constant time. Even a page on an allowed origin can't run code without it. The site keeps the token in `sessionStorage`, so it lives in that one tab, and stopping the runner revokes it.
-- One run at a time: a global lock and one shared work directory.
+**Traced:** threads, `Mutex`, `mpsc`, heap allocations. **Not yet:** async tasks (tokio workers show as runtime lanes), `RwLock`, `Condvar`, atomics, `sync_channel`. Ownership and borrows are never traced: they don't exist at runtime. That's what the step-through models are for.
 
-**Don't expose it to a network or run it as a shared service.** It has no sandbox.
+</details>
 
-## Deploying
+<details>
+<summary><b>Security model</b></summary>
 
-- **The site:** deploy the static files anywhere. Every visitor gets an independent copy. Labs, predictions and Scratch code live in their own browser (`localStorage`), and there is no backend.
-- **Real runs on a deployed site:** each visitor runs their own runner locally and starts it with `--allow-origin https://your-site.example`. The dialog fills that flag in for them. Their code never leaves their machine.
-- **A hosted runner** for visitors without Rust would need a separate service. It would need:
-  - a sandbox per run: a container or microVM with no network, a read-only filesystem, and CPU, memory, PID and time limits;
-  - a pool of pre-warmed workers with the dependencies already compiled;
-  - a job queue, per-IP rate limits and output size caps.
+<br>
 
-  The `/run` API, the bearer token and the trace format can stay the same. The dialog's **Remote runner** tab already connects to one: an address plus an access token from whoever hosts it. The bundled `rustfn-runner` is local-only: it binds `127.0.0.1` and rejects non-loopback `Host` headers, so it can't be used as a remote runner.
+The runner executes arbitrary code **with your user's permissions**, like `cargo run`. It's built for one person on their own machine:
+
+- listens on `127.0.0.1` only, and rejects non-loopback `Host` headers (DNS rebinding);
+- rejects any `Origin` not on the allow-list, so other sites you visit can't use it;
+- requires `Content-Type: application/json`, which forces a CORS preflight;
+- requires a **session token** on `/run`: 32 random bytes per start, compared in constant time. The site keeps it in `sessionStorage` (one tab only), and stopping the runner revokes it;
+- runs one program at a time.
+
+**Don't expose it to a network or run it as a shared service.** It has no sandbox. A hosted runner would need a per-run sandbox (container or microVM, no network, CPU/memory/PID/time limits), pre-warmed workers, a queue and rate limits; the dialog's **Remote runner** tab already speaks the same API and token.
+
+</details>
 
 ## How it works
 
-Rust has no runtime trace of ownership: moves and borrows are checked at compile time and erased. So the lab views are models: each lab is a hand-written sequence of snapshots of what `rustc` and the runtime do. The code, compiler errors and program output match real Rust, and every variant has been checked against rustc 1.95 through the runner. Thread interleavings show one plausible run. **Run for real** shows the interleaving your machine actually produced.
+Moves and borrows are checked at compile time and erased, so there's nothing to trace at runtime. Each lab is therefore a **model**: a hand-written sequence of snapshots of what `rustc` and the runtime do. Models stay honest because they're checked:
+
+- every variant is compiled and run with real rustc, and its error codes, panics, hangs and exact output must match the lab;
+- every challenge's starter must fail grading and its reference solution must pass.
+
+```sh
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 45 labs, 91 variants
+RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
+```
+
+Thread interleavings in the models show one plausible run; **Run for real** shows the one your machine produced.
+
+<details>
+<summary><b>Project layout</b></summary>
+
+<br>
 
 ```
-index.html
+index.html                  the whole app shell; plain scripts, no bundler
 assets/
-  css/style.css
+  css/style.css             design system, light and dark themes
   js/
-    app.js          router, landing page, lab home, sidebar, scratch page
-    player.js       lab player: code, memory view, timeline, console, stepper
-    runner.js       local runner client, setup dialog, real trace view
-    crab.js         dithered crab mascot (canvas)
-    highlight.js    tiny Rust syntax highlighter
-    icons.js        inline SVG icons
-    labs/
-      _core.js      registry + step DSL
-      ownership.js  borrowing.js  traits.js  patterns.js  closures.js
-      smart.js  threads.js  async.js
-runner/             optional local runner (Cargo workspace)
-  rt/               rustfn-rt: traced thread/sync/mpsc + allocator, event ring
-  server/           rustfn-runner: axum HTTP server, cargo check/build/run
+    app.js                  router, landing page, sidebar, scratch, challenges
+    player.js               lab player: code, memory view, timeline, console, stepper
+    runner.js               runner client, connect dialog, real trace view
+    crab.js                 dithered crab mascot (canvas)
+    highlight.js            tiny Rust syntax highlighter
+    icons.js                inline SVG icons
+    labs/                   _core.js (registry + step DSL) and one file per category
+    challenges/             _grade.js (grader) and one file per track
+runner/
+  rt/                       rustfn-rt: traced thread / sync / mpsc + allocator
+  server/                   rustfn-runner: axum server, cargo check / build / run
+tools/                      check-labs.js, check-challenges.js
+docs/screenshots/
 ```
 
-## Adding a lab
+</details>
+
+## Contributing
+
+Labs and challenges are plain data. Add one, then run the checkers above.
+
+<details>
+<summary><b>Adding a lab</b></summary>
+
+<br>
 
 ```js
 RF.lab({
@@ -145,8 +236,32 @@ RF.lab({
 });
 ```
 
-States: variables `own rc ref mut val moved dropped end uninit bad`, frames `run block wait sleep ready done killed pending`, heap `live freed leak zombie`. Pointer targets: `"h1"` (heap), `"@name"` (a variable), with a `~` prefix for weak edges.
+States: variables `own rc ref mut val moved dropped end uninit bad`, frames `run block wait sleep ready done killed pending`, heap `live freed leak zombie`. Pointer targets: `"h1"` (heap) or `"@name"` / `"@frame.name"` (a variable), with a `~` prefix for weak edges.
 
----
+</details>
 
-Not affiliated with the Rust Project or the Rust Foundation.
+<details>
+<summary><b>Adding a challenge</b></summary>
+
+<br>
+
+```js
+RF.challenge({
+  id: "fix-my-bug", track: "fix", title: "Short and specific", level: "easy", lab: "vec-push",
+  prompt: `<p>What the program should do, and the exact output.</p>`,
+  starter: `fn main() { … }`,           // must fail grading
+  solution: `fn main() { … }`,          // must pass
+  expect: { stdout: "first: 70\ncount: 4" },
+  rules: [{ forbid: "\\.clone\\(\\)", msg: "No `.clone()`" }],   // regexes, comments stripped
+  noWarnings: true,
+  hints: ["a nudge", "more specific", "almost the answer"],
+});
+```
+
+</details>
+
+<br>
+
+<div align="center">
+<sub>Made with 🦀 · Not affiliated with the Rust Project or the Rust Foundation.</sub>
+</div>
