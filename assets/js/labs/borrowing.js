@@ -1221,3 +1221,130 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ impl trait captures */
+const ITC_FNS = `fn evens(v: &Vec<i32>) -> impl Iterator<Item = &i32> {
+    v.iter().filter(|x| *x % 2 == 0)
+}
+
+fn long_words(text: &str, min: usize) -> impl Iterator<Item = String> + '_ {
+    text.split(' ').filter(move |w| w.len() >= min).map(String::from)
+}
+`;
+const ITC_MAIN = `
+fn main() {
+    let v = vec![1, 2, 3, 4];
+    let e: Vec<&i32> = evens(&v).collect();
+    println!("{e:?}");
+    let text = String::from("a borrow checker test");
+    let words = long_words(&text, 5);
+    for w in words {
+        println!("{w}");
+    }
+}`;
+const ITC_V = () => v("v", "Vec<i32>", "own", null, "h1");
+const ITC_HV = (s = "live") => hp("h1", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4", s);
+const ITC_E = () => v("e", "Vec<&i32>", "own", null, "h2");
+const ITC_HE = (s = "live") => hp("h2", "[&i32; 2]", "[●, ●]", "points into v's buffer", s, s === "live" ? "h1" : undefined);
+const ITC_HT = (s = "live") => hp("h3", "str", "\"a borrow checker test\"", "21 bytes", s);
+
+RF.lab({
+  id: "impl-trait-captures", cat: "borrowing", title: "Returning iterators that borrow: + '_",
+  q: "`fn long_words(text: &str, min: usize) -> impl Iterator<Item = String>` returns `text.split(' ').filter(..).map(String::from)`. The items are owned `String`s. Does it compile in edition 2021?",
+  opts: ["Yes: the items are owned, so nothing is borrowed", "No: the iterator itself still borrows `text`, and the return type has to say so with `+ '_`", "Only if `text` is a `String` instead of `&str`"],
+  ans: 1,
+  why: "The items are owned, but the iterator that makes them is not: `Split` keeps a `&str` into `text` and reads from it on every `next`. In edition 2021, `impl Trait` in return position only captures the lifetimes that appear in its bounds. `Iterator<Item = String>` names none, so rustc reports E0700. `+ '_` adds the lifetime to the bounds.",
+  key: "A returned `impl Iterator` that holds a borrow must mention that lifetime: `-> impl Iterator<Item = String> + '_`. The caller then can't drop the source while the iterator is alive.",
+  explain: `<p><code>impl Iterator</code> in return position hides a concrete type, here <code>Map&lt;Filter&lt;Split&lt;'_, char&gt;, ..&gt;, ..&gt;</code>. That hidden type contains a <code>&amp;str</code> into the caller's <code>String</code>. Watch <code>words</code> in the Memory view at line 14: it is a small struct on the stack with an arrow into <code>text</code>'s heap buffer.</p>
+<ul><li><code>evens</code> compiles without help: <code>Item = &amp;i32</code> already names the input lifetime (by elision), so the hidden type may use it.</li><li><code>long_words</code> has <code>Item = String</code>, which names no lifetime. Edition 2021 then assumes the hidden type borrows nothing, and the <b>No + '_</b> variant fails with E0700. Writing <code>+ '_</code> (or <code>+ 'a</code> with a named lifetime) says "this iterator may borrow from the input".</li><li>Edition 2024 changed the rule: return-position <code>impl Trait</code> captures every lifetime in scope, so <code>+ '_</code> is no longer needed there. The precise form, which works in both, is <code>+ use&lt;'_&gt;</code>: it lists exactly what the hidden type captures.</li></ul>
+<p>The signature is a promise to the caller. Because <code>words</code> borrows <code>text</code>, the <b>Drop too early</b> variant can't free <code>text</code> while the loop still reads from it: E0505, the same rule as Borrowing into a Vec.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works (+ '_)",
+      code: ITC_FNS + ITC_MAIN,
+      steps: [
+        S(10, [f("main", [ITC_V()])], [ITC_HV()],
+          { n: "`v` owns a heap buffer of four `i32`s." }),
+        S(2, [f("main", [ITC_V()]), f("evens", [v("v", "&Vec<i32>", "ref", null, "@main.v")])], [ITC_HV()],
+          { n: "`evens` returns a `Filter` over `v.iter()`. `Item = &i32` already mentions the borrowed lifetime, so elision ties the iterator to `v`." }),
+        S(11, [f("main", [ITC_V(), ITC_E()])], [ITC_HV(), ITC_HE()],
+          { n: "`collect` runs the iterator. `e` holds two references into `v`'s buffer: `&2` and `&4`." }),
+        S(12, [f("main", [ITC_V(), ITC_E()])], [ITC_HV(), ITC_HE()],
+          { o: "[2, 4]" }),
+        S(13, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3")])], [ITC_HV(), ITC_HE(), ITC_HT()],
+          { n: "`text` owns 21 bytes on the heap." }),
+        S(6, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3")]),
+              f("long_words", [v("text", "&str", "ref", null, "h3"), v("min", "usize", "val", "5")])], [ITC_HV(), ITC_HE(), ITC_HT()],
+          { n: "Nothing runs yet: `split`, `filter` and `map` only build a struct. `Split` stores the `&str`, the closure stores `min` by value." }),
+        S(14, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3"), v("words", "impl Iterator", "ref", "Map<Filter<Split>> · min 5", "h3")])], [ITC_HV(), ITC_HE(), ITC_HT()],
+          { n: "`words` lives on the stack, but its `Split` state points into `text`'s buffer. That borrow is why the return type needs `+ '_`." }),
+        S(16, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3"), v("words", "impl Iterator", "moved", "moved into the loop"), v("w", "String", "own", null, "h4")])],
+          [ITC_HV(), ITC_HE(), ITC_HT(), hp("h4", "str", "\"borrow\"", "6 bytes, copied from text")],
+          { o: "borrow", n: "`next` skips `\"a\"` (too short) and copies `\"borrow\"` into a new `String`. The item is owned, the iterator is not." }),
+        S(16, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3"), v("words", "impl Iterator", "moved", "moved into the loop"), v("w", "String", "own", null, "h5")])],
+          [ITC_HV(), ITC_HE(), ITC_HT(), hp("h4", "str", "\"borrow\"", "6 bytes", "freed"), hp("h5", "str", "\"checker\"", "7 bytes, copied from text")],
+          { o: "checker", n: "The previous `w` was dropped at the end of its iteration. `\"test\"` has 4 bytes, so it is filtered out and the loop ends." }),
+        S(18, [f("main", [v("v", "Vec<i32>", "dropped"), v("e", "Vec<&i32>", "dropped"), v("text", "String", "dropped")])],
+          [ITC_HV("freed"), ITC_HE("freed"), ITC_HT("freed"), hp("h5", "str", "\"checker\"", "7 bytes", "freed")],
+          { n: "`text`, `e` and `v` are dropped in reverse order and their buffers freed." }),
+      ],
+    },
+    {
+      id: "no-bound", name: "No + '_",
+      code: ITC_FNS.replace(" + '_ {", " {") + ITC_MAIN,
+      err: {
+        kind: "compile", lines: [5, 6],
+        text: `error[E0700]: hidden type for \`impl Iterator<Item = String>\` captures lifetime that does not appear in bounds
+ --> src/main.rs:6:5
+  |
+5 | fn long_words(text: &str, min: usize) -> impl Iterator<Item = String> {
+  |                     ----                 ---------------------------- opaque type defined here
+  |                     |
+  |                     hidden type \`Map<Filter<Split<'_, char>, ..>, ..>\` captures the anonymous lifetime defined here
+6 |     text.split(' ').filter(move |w| w.len() >= min).map(String::from)
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: add a \`use<...>\` bound to explicitly capture \`'_\`
+  |
+5 | fn long_words(text: &str, min: usize) -> impl Iterator<Item = String> + use<'_> {
+  |                                                                       +++++++++`,
+      },
+      steps: [
+        S(6, [f("main", [v("text", "String", "own", null, "h3")]),
+              f("long_words", [v("text", "&str", "ref", null, "h3"), v("min", "usize", "val", "5")])], [ITC_HT()],
+          { n: "The hidden type holds `text`, a `&str` with the caller's lifetime." }),
+        S(5, [f("main", [v("text", "String", "own", null, "h3")]),
+              f("long_words", [v("text", "&str", "bad", "lifetime not in bounds", "h3"), v("min", "usize", "val", "5")])], [ITC_HT()],
+          { n: "But `impl Iterator<Item = String>` mentions no lifetime. In edition 2021 that promises the iterator borrows nothing, which is false. rustc rejects it." }),
+      ],
+    },
+    {
+      id: "drop-early", name: "Drop too early",
+      code: ITC_FNS + ITC_MAIN.replace("    for w in words {", "    drop(text);\n    for w in words {"),
+      err: {
+        kind: "compile", lines: [15, 16],
+        text: `error[E0505]: cannot move out of \`text\` because it is borrowed
+  --> src/main.rs:15:10
+   |
+13 |     let text = String::from("a borrow checker test");
+   |         ---- binding \`text\` declared here
+14 |     let words = long_words(&text, 5);
+   |                            ----- borrow of \`text\` occurs here
+15 |     drop(text);
+   |          ^^^^ move out of \`text\` occurs here
+16 |     for w in words {
+   |              ----- borrow later used here`,
+      },
+      steps: [
+        S(14, [f("main", [ITC_V(), ITC_E(), v("text", "String", "own", null, "h3"), v("words", "impl Iterator", "ref", "Map<Filter<Split>> · min 5", "h3")])], [ITC_HV(), ITC_HE(), ITC_HT()],
+          { n: "Thanks to `+ '_`, the compiler knows `words` borrows `text`." }),
+        S(15, [f("main", [ITC_V(), ITC_E(), v("text", "String", "moved"), v("words", "impl Iterator", "bad", "dangling", "h3")])], [ITC_HV(), ITC_HE(), ITC_HT("freed")],
+          { n: "Hypothetically: `drop(text)` frees the buffer while `words` still points into it." }),
+        S(16, [f("main", [ITC_V(), ITC_E(), v("text", "String", "moved"), v("words", "impl Iterator", "bad", "dangling", "h3")])], [ITC_HV(), ITC_HE(), ITC_HT("freed")],
+          { n: "The loop would read freed memory. The borrow in the signature is what lets rustc catch this in `main`." }),
+      ],
+    },
+  ],
+});
+}

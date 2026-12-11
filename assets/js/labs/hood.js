@@ -1014,3 +1014,115 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ str-types */
+const stM = (vars, l) => f("main", vars);
+const stS = (val, s = "own") => v("s", "String", s, val, s === "own" ? "h1" : undefined);
+const stB = (s = "own") => v("b", "Box<str>", s, s === "own" ? "ptr · len 5" : s === "moved" ? "moved → Rc::from" : null, s === "own" ? "h1" : undefined);
+const stRcBox = (strong, s = "live") => hp("h2", "RcBox<str>", '"hello"', `strong ${strong} · weak 0 · 16-byte header + 5 bytes`, s);
+const stArcBox = (s = "live") => hp("h3", "ArcInner<str>", '"hello"', "strong 1 · weak 0 (atomic) · 16 + 5 bytes", s);
+const stR = (n, s = "rc") => v(n, "Rc<str>", s, s === "rc" ? "ptr · len 5" : null, s === "rc" ? "h2" : undefined);
+RF.lab({
+  id: "str-types", cat: "hood", title: "String, &str, Box<str>, Rc<str> and Arc<str>",
+  q: "`String` is 24 bytes on the stack. How big is an `Rc<str>`?",
+  opts: ["8: just a pointer to the reference-counted box", "16: a pointer plus the length", "24: like `String`, plus the counts"],
+  ans: 1,
+  why: "`str` is unsized, so every pointer to it is fat: address plus length. `Rc<str>` is no exception. The strong and weak counts live on the heap next to the bytes, not in the handle. So `&str`, `Box<str>`, `Rc<str>` and `Arc<str>` are all 16 bytes, and only `String` adds a third word for capacity.",
+  key: "All five hold UTF-8 bytes. `String` can grow, `Box<str>` owns exactly the bytes, `Rc<str>` and `Arc<str>` share one allocation of counts and bytes, and `&str` borrows from any of them.",
+  explain: `<p><b>Fat pointers: &amp;str and &amp;[T]</b> showed that <code>&amp;str</code> is a pointer and a length, and <b>String, &amp;str and UTF-8</b> what the bytes mean. This lab compares the <i>owning</i> string types. They differ in who owns the bytes and what else sits next to them:</p>
+<ul><li><code>String</code>: pointer, capacity, length (24 bytes). The buffer can have spare room, so <code>push_str</code> often doesn't reallocate.</li>
+<li><code>Box&lt;str&gt;</code>: pointer and length (16 bytes). No capacity, so it can't grow. <code>into_boxed_str()</code> shrinks the buffer to the exact length first, which may reallocate.</li>
+<li><code>Rc&lt;str&gt;</code> and <code>Arc&lt;str&gt;</code>: pointer and length (16 bytes) to <i>one</i> heap block holding the strong count, the weak count and then the bytes. Cloning bumps the count and copies no text. <code>Arc</code>'s counts are atomic, so it can cross threads.</li></ul>
+<p>Use <code>Box&lt;str&gt;</code> or <code>Rc&lt;str&gt;</code>/<code>Arc&lt;str&gt;</code> for strings that never change after you build them: names, keys, interned identifiers. Compared with <code>Rc&lt;String&gt;</code> (the <b>Rc</b> lab), <code>Rc&lt;str&gt;</code> saves a pointer hop and an allocation. Making one from a <code>String</code> or <code>Box&lt;str&gt;</code> copies the bytes once, because the counts have to sit in front of them.</p>
+<p>The <b>Temporary</b> variant shows the trap on the other side: a <code>&amp;str</code> owns nothing, so it can't outlive the <code>String</code> it points into. If you need text that doesn't borrow, see also <b>Cow: borrow until you must own</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::mem::size_of;
+use std::rc::Rc;
+use std::sync::Arc;
+
+fn main() {
+    println!("String: {}", size_of::<String>());
+    println!("&str: {}", size_of::<&str>());
+    println!("Box<str>: {}", size_of::<Box<str>>());
+    println!("Rc<str>: {}", size_of::<Rc<str>>());
+    println!("Arc<str>: {}", size_of::<Arc<str>>());
+
+    let mut s = String::with_capacity(16);
+    s.push_str("hello");
+    println!("String: len {} cap {}", s.len(), s.capacity());
+    let b: Box<str> = s.into_boxed_str();
+    println!("Box<str>: len {}", b.len());
+    let r: Rc<str> = Rc::from(b);
+    let r2 = Rc::clone(&r);
+    println!("{r2}: strong {}", Rc::strong_count(&r));
+    let a: Arc<str> = Arc::from("hello");
+    println!("{a}: strong {}", Arc::strong_count(&a));
+}`,
+      steps: [
+        S(6, [stM([])], [], { o: "String: 24", n: "Three words: pointer, capacity, length." }),
+        S(7, [stM([])], [], { o: "&str: 16", n: "Two words: pointer, length. It borrows the bytes, wherever they are." }),
+        S(8, [stM([])], [], { o: "Box<str>: 16", n: "Also pointer and length, but it owns the bytes and frees them on drop. No capacity word, because it can never grow." }),
+        S(9, [stM([])], [], { o: "Rc<str>: 16", n: "Still two words. The counts are on the heap, not in the handle." }),
+        S(10, [stM([])], [], { o: "Arc<str>: 16" }),
+        S(12, [stM([stS("ptr · cap 16 · len 0")])], [hp("h1", "heap bytes", '[·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ·· ··]', "len 0 · cap 16")],
+          { n: "`with_capacity(16)` allocates 16 bytes up front. None of them are used yet." }),
+        S(13, [stM([stS("ptr · cap 16 · len 5")])], [hp("h1", "heap bytes", '"hello" + 11 spare', "len 5 · cap 16")],
+          { n: "`push_str` copies 5 bytes into the buffer. 11 bytes of spare room stay reserved for later pushes." }),
+        S(14, [stM([stS("ptr · cap 16 · len 5")])], [hp("h1", "heap bytes", '"hello" + 11 spare', "len 5 · cap 16")],
+          { o: "String: len 5 cap 16" }),
+        S(15, [stM([stS(null, "moved"), stB()])], [hp("h1", "heap bytes", '"hello"', "5 bytes, shrunk from 16")],
+          { n: "`into_boxed_str()` consumes `s`. A `Box<str>` has nowhere to record a capacity, so the buffer is reallocated to exactly 5 bytes first. The allocator may move it while shrinking." }),
+        S(16, [stM([stS(null, "moved"), stB()])], [hp("h1", "heap bytes", '"hello"', "5 bytes")], { o: "Box<str>: len 5" }),
+        S(17, [stM([stS(null, "moved"), stB("moved"), stR("r")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(1)],
+          { n: "An `Rc<str>` needs its counts directly in front of the bytes, in one block. So `Rc::from` allocates a new 16 + 5 byte block, copies the 5 bytes in and frees the `Box`'s buffer." }),
+        S(18, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2)],
+          { n: "Cloning copies the 16-byte handle and adds 1 to the strong count. The text isn't copied." }),
+        S(19, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2)],
+          { o: "hello: strong 2", n: "`Rc<str>` derefs to `&str`, so it prints like any string." }),
+        S(20, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2"), v("a", "Arc<str>", "rc", "ptr · len 5", "h3")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2), stArcBox()],
+          { n: "Same layout for `Arc<str>`: counts, then bytes, in one block. The bytes are copied from the literal in static memory. The counts are atomic, so clones can go to other threads." }),
+        S(21, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2"), v("a", "Arc<str>", "rc", "ptr · len 5", "h3")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2), stArcBox()],
+          { o: "hello: strong 1" }),
+        S(22, [stM([stS(null, "moved"), stB("moved"), stR("r", "dropped"), stR("r2", "dropped"), v("a", "Arc<str>", "dropped")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(0, "freed"), stArcBox("freed")],
+          { n: "Locals drop in reverse order. `r2` takes the count to 1, `r` to 0, which frees the block, counts and bytes together." }),
+      ],
+    },
+    {
+      id: "temporary", name: "Temporary",
+      code: `fn main() {
+    let s: &str = String::from("hi").as_str();
+    println!("{s}");
+}`,
+      err: {
+        kind: "compile", lines: [2, 3],
+        text: `error[E0716]: temporary value dropped while borrowed
+ --> src/main.rs:2:19
+  |
+2 |     let s: &str = String::from("hi").as_str();
+  |                   ^^^^^^^^^^^^^^^^^^         - temporary value is freed at the end of this statement
+  |                   |
+  |                   creates a temporary value which is freed while still in use
+3 |     println!("{s}");
+  |                - borrow later used here
+  |
+help: consider using a \`let\` binding to create a longer lived value
+  |
+2 ~     let binding = String::from("hi");
+3 ~     let s: &str = binding.as_str();
+  |`,
+      },
+      steps: [
+        S(2, [stM([v("(temp)", "String", "own", "ptr · cap 2 · len 2", "h1"), v("s", "&str", "ref", "ptr · len 2", "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`String::from(\"hi\")` creates a `String` that no variable owns: a temporary. `.as_str()` borrows its buffer." }),
+        S(2, [stM([v("(temp)", "String", "dropped"), v("s", "&str", "bad", "dangling", "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", "freed")],
+          { n: "Temporaries are dropped at the end of the statement, at the `;`. The buffer is freed and `s` would point at freed memory." }),
+        S(3, [stM([v("(temp)", "String", "dropped"), v("s", "&str", "bad", "dangling", "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", "freed")],
+          { n: "Using `s` here is what makes it an error. The fix is to give the `String` a name, `let owned = String::from(\"hi\");`, and borrow from that, or keep an owning type such as `String` or `Box<str>`." }),
+      ],
+    },
+  ],
+});
+}

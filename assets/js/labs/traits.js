@@ -1355,3 +1355,322 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ asref-borrow */
+const abTable = (s = "live") => hp("h1", "HashMap table", '{ "alice" → 30 }', "1 entry · the key is a String header", s, "h2");
+const abKey = (s = "live") => hp("h2", "heap bytes", '"alice"', "len 5 · cap 5 · owned by the key", s);
+const abMap = () => v("ages", "HashMap<String, u32>", "own", "1 entry", "h1");
+const abA = () => v("a", "Option<&u32>", "ref", "Some(&30)", "h1");
+const abB = () => v("b", "Option<&u32>", "ref", "Some(&30)", "h1");
+RF.lab({
+  id: "asref-borrow", cat: "traits", title: "AsRef, Borrow and looking up String keys with &str",
+  q: "`ages` is a `HashMap<String, u32>`. Does `ages.get(\"alice\")` compile, and does it allocate a `String` for the lookup?",
+  opts: ["It doesn't compile: the key type is `String`, so you must pass `&String`", "It compiles and allocates a temporary `String` behind the scenes", "It compiles and allocates nothing: `String: Borrow<str>`, so the map can compare a `&str` with its `String` keys"],
+  ans: 2,
+  why: "`HashMap::get` takes `&Q` for any `Q` where the key type implements `Borrow<Q>`. `String: Borrow<str>`, so `Q = str` and `get` takes a plain `&str`. It hashes and compares the bytes directly. Writing `get(&\"alice\".to_string())` also works, but builds a `String` on the heap just to throw it away.",
+  key: "`Borrow` lets a map keyed by an owned type be searched with its borrowed form (`&str` for `String`). `AsRef<str>` lets a function accept `&str` and `String` alike.",
+  explain: `<p><code>HashMap&lt;K, V&gt;::get</code> is declared as <code>fn get&lt;Q: ?Sized&gt;(&amp;self, k: &amp;Q)</code> where <code>K: Borrow&lt;Q&gt;</code>. <code>String</code> implements <code>Borrow&lt;str&gt;</code>, so a <code>&amp;str</code> is a valid key. <code>Borrow</code> also promises that the borrowed form hashes and compares the same as the owned one, which is why the lookup finds <code>"alice"</code>. In the Memory view, line 11 adds nothing to the heap. Line 13 allocates a second <code>"alice"</code> and frees it at the end of the statement.</p>
+<p><code>AsRef&lt;str&gt;</code> is the looser cousin: "I can give you a <code>&amp;str</code> cheaply". <code>greet&lt;S: AsRef&lt;str&gt;&gt;</code> accepts <code>"bob"</code> and <code>String::from("cy")</code>. With a <code>String</code> it takes ownership, so the string is freed when <code>greet</code> returns.</p>
+<p>In the <b>Broken</b> variant, <code>shout</code> takes <code>&amp;String</code>. A literal is a <code>&amp;str</code>, and there is no conversion from <code>&amp;str</code> to <code>&amp;String</code>: that would need a heap allocation. Deref coercion only goes the other way, <code>&amp;String</code> to <code>&amp;str</code> (see the <b>Deref coercion</b> lab). The fix is to take <code>s: &amp;str</code>, which accepts both.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::HashMap;
+
+fn greet<S: AsRef<str>>(name: S) {
+    let s: &str = name.as_ref();
+    println!("hi {s} ({} bytes)", s.len());
+}
+
+fn main() {
+    let mut ages: HashMap<String, u32> = HashMap::new();
+    ages.insert(String::from("alice"), 30);
+    let a = ages.get("alice");
+    println!("borrowed key: {:?}", a);
+    let b = ages.get(&"alice".to_string());
+    println!("owned key: {:?}", b);
+    greet("bob");
+    greet(String::from("cy"));
+}`,
+      steps: [
+        S(9, [f("main", [v("ages", "HashMap<String, u32>", "own", "empty · no allocation")])], [],
+          { n: "An empty `HashMap` doesn't allocate. The key type is `String`: the map will own its keys." }),
+        S(10, [f("main", [abMap()])], [abTable(), abKey()],
+          { n: "`insert` moves the `String` into the map. The table holds the 24-byte `String` header, which still owns its 5 bytes `\"alice\"`." }),
+        S(11, [f("main", [abMap(), abA()])], [abTable(), abKey()],
+          { n: "`\"alice\"` is a `&str` pointing into the program binary. `get` accepts it because `String: Borrow<str>`. It hashes the 5 bytes, finds the entry and compares bytes. The heap is unchanged: no key was built." }),
+        S(12, [f("main", [abMap(), abA()])], [abTable(), abKey()],
+          { o: "borrowed key: Some(30)", n: "`a` is a reference to the value inside the table." }),
+        S(13, [f("main", [abMap(), abA(), v("(temp)", "String", "own", null, "h3")])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary")],
+          { n: "`\"alice\".to_string()` allocates a new `String` on the heap only so that we can pass `&String`. The lookup uses it once." }),
+        S(14, [f("main", [abMap(), abA(), v("(temp)", "String", "dropped"), abB()])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary", "freed")],
+          { o: "owned key: Some(30)", n: "Same answer, but it cost an allocation and a free. The temporary died at the end of line 13. Prefer `get(\"alice\")`." }),
+        S(4, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey()],
+          { n: "`S = &str`. `as_ref()` on a `&str` just returns it. The literal lives in the binary, so no heap is involved." }),
+        S(5, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey()],
+          { o: "hi bob (3 bytes)" }),
+        S(4, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
+          { n: "A second copy of `greet`, with `S = String`. `name` owns the `String`, and `as_ref()` borrows a `&str` from it." }),
+        S(5, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
+          { o: "hi cy (2 bytes)" }),
+        S(6, [f("greet::<String>", [v("name", "String", "dropped"), v("s", "&str", "end")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2", "freed")],
+          { n: "`greet` owned the `String`, so it frees `\"cy\"` when it returns." }),
+        S(17, [f("main", [v("ages", "HashMap<String, u32>", "dropped"), v("a", "Option<&u32>", "end"), v("b", "Option<&u32>", "end")])], [abTable("freed"), abKey("freed")],
+          { n: "Dropping the map drops its keys first, freeing `\"alice\"`, then the table." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn shout(s: &String) {
+    println!("{}!", s.to_uppercase());
+}
+
+fn main() {
+    let owned = String::from("hi");
+    shout(&owned);
+    shout("hey");
+}`,
+      err: {
+        kind: "compile", lines: [8],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:8:11
+  |
+8 |     shout("hey");
+  |     ----- ^^^^^ expected \`&String\`, found \`&str\`
+  |     |
+  |     arguments to this function are incorrect
+  |
+  = note: expected reference \`&String\`
+             found reference \`&'static str\``,
+      },
+      steps: [
+        S(6, [f("main", [v("owned", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")]),
+        S(7, [f("shout", [v("s", "&String", "ref", null, "@main.owned")]), f("main", [v("owned", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`&owned` is a `&String`, exactly what `shout` asks for." }),
+        S(8, [f("main", [v("owned", "String", "own", null, "h1"), v("(arg)", "&str", "bad", '"hey" in the binary, not a String')])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`\"hey\"` is a `&str`. A `&String` must point at a `String` header (pointer, length, capacity), and there is none: the bytes sit in the binary. Coercion can't invent one, so rustc stops. Taking `s: &str` fixes it, and `shout(&owned)` still works through deref coercion." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ orphan-rule */
+const orS = (s = "own") => v("s", "Scores", s, s === "own" ? "Scores(Vec { ptr ●, len 3, cap 3 })" : undefined, s === "own" ? "h1" : undefined);
+const orBuf = (s = "live") => hp("h1", "[i32; 3]", "[3, 5, 9]", "len 3 · cap 3 · owned through Scores.0", s);
+RF.lab({
+  id: "orphan-rule", cat: "traits", title: "The orphan rule: whose trait, whose type?",
+  q: "Can you write `impl std::fmt::Display for Vec<i32>` in your own crate?",
+  opts: ["Yes, any trait can be implemented for any type", "No: both `Display` and `Vec` come from another crate, so at least one of them must be yours", "Only if you add `#[derive(Display)]`"],
+  ans: 1,
+  why: "The orphan rule says an `impl Trait for Type` must live in the crate that defines the trait or the crate that defines the type. `Display` and `Vec` both belong to `std`, so your crate may not do it (E0117). Wrap the `Vec` in your own type and implement `Display` for that.",
+  key: "Your trait for any type, or any trait for your type: fine. A foreign trait for a foreign type: wrap it in a newtype.",
+  explain: `<p>Coherence means there is at most one <code>impl Display for Vec&lt;i32&gt;</code> in the whole program. If any crate could write one, two of your dependencies could both do it and the compiler couldn't choose. The orphan rule prevents that by requiring the trait or the type to be local:</p>
+<ul><li><b>Your trait, foreign type</b>: <code>impl&lt;T: Display&gt; Shout for T</code> is a blanket impl that gives <code>Shout</code> to every <code>Display</code> type, including <code>String</code>.</li><li><b>Foreign trait, your type</b>: <code>impl Display for Scores</code>.</li><li><b>Foreign trait, foreign type</b>: <code>impl Display for Vec&lt;i32&gt;</code> is E0117, as the <b>Broken</b> variant shows.</li></ul>
+<p>The fix is the <b>newtype</b> pattern: <code>struct Scores(Vec&lt;i32&gt;)</code>. It costs nothing: a one-field struct has the same layout as its field, and the program prints that both are 24 bytes. The buffer stays on the heap, owned through <code>Scores.0</code>. Reach the inner <code>Vec</code> with <code>.0</code>, or implement <code>Deref</code> if you want its methods.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt;
+
+trait Shout {
+    fn shout(&self);
+}
+
+impl<T: fmt::Display> Shout for T {
+    fn shout(&self) {
+        println!("{self}!");
+    }
+}
+
+struct Scores(Vec<i32>);
+
+impl fmt::Display for Scores {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let total: i32 = self.0.iter().sum();
+        write!(f, "{} scores, total {}", self.0.len(), total)
+    }
+}
+
+fn main() {
+    let s = Scores(vec![3, 5, 9]);
+    println!("{s}");
+    s.shout();
+    String::from("hi").shout();
+    let a = std::mem::size_of::<Scores>();
+    let b = std::mem::size_of::<Vec<i32>>();
+    println!("Scores: {a} bytes, Vec<i32>: {b} bytes");
+}`,
+      steps: [
+        S(23, [f("main", [orS()])], [orBuf()],
+          { n: "`Scores` is your type wrapping a `Vec<i32>`. On the stack it is just the `Vec` header. The three numbers live in one heap buffer that `s` owns through its field `.0`." }),
+        S(18, [f("<Scores as Display>::fmt", [v("self", "&Scores", "ref", null, "@main.s"), v("total", "i32", "val", "17")]), f("main", [orS()])], [orBuf()],
+          { n: "`{s}` calls your `fmt`. This impl is allowed: `Display` is foreign, but `Scores` is local. `self.0` reaches the inner `Vec`." }),
+        S(24, [f("main", [orS()])], [orBuf()],
+          { o: "3 scores, total 17" }),
+        S(9, [f("<Scores as Shout>::shout", [v("self", "&Scores", "ref", null, "@main.s")]), f("main", [orS()])], [orBuf()],
+          { o: "3 scores, total 17!", n: "`Shout` is your trait. The blanket impl `impl<T: Display> Shout for T` covers every type that implements `Display`, so `Scores` got `shout` for free." }),
+        S(9, [f("<String as Shout>::shout", [v("self", "&String", "ref", null, "h2")]), f("main", [orS()])], [orBuf(), hp("h2", "heap bytes", '"hi"', "len 2 · cap 2 · temporary")],
+          { o: "hi!", n: "`String` is foreign, but `Shout` is yours, so the blanket impl may cover it too. The temporary `String` lives until the end of line 26." }),
+        S(29, [f("main", [orS(), v("a", "usize", "val", "24"), v("b", "usize", "val", "24")])], [orBuf(), hp("h2", "heap bytes", '"hi"', "len 2 · cap 2 · temporary", "freed")],
+          { o: "Scores: 24 bytes, Vec<i32>: 24 bytes", n: "The wrapper adds no bytes: `Scores` is exactly its `Vec` header (pointer, length, capacity). The newtype exists only at compile time." }),
+        S(30, [f("main", [orS("dropped"), v("a", "usize", "val", "24"), v("b", "usize", "val", "24")])], [orBuf("freed"), hp("h2", "heap bytes", '"hi"', "len 2 · cap 2 · temporary", "freed")],
+          { n: "Dropping `s` drops its field, and the `Vec` frees the buffer." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::fmt;
+
+impl fmt::Display for Vec<i32> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} scores", self.len())
+    }
+}
+
+fn main() {
+    let v = vec![3, 5, 9];
+    println!("{v}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0117]: only traits defined in the current crate can be implemented for types defined outside of the crate
+ --> src/main.rs:3:1
+  |
+3 | impl fmt::Display for Vec<i32> {
+  | ^^^^^^^^^^^^^^^^^^^^^^--------
+  |                       |
+  |                       \`Vec\` is not defined in the current crate
+  |
+  = note: impl doesn't have any local type before any uncovered type parameters
+  = note: define and implement a trait or new type instead`,
+      },
+      steps: [],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ any-downcast */
+const adVt = [
+  hp("vt1", "vtable", "i32 as Any", "static · type_id, drop, size 4, align 4"),
+  hp("vt2", "vtable", "String as Any", "static · type_id, drop, size 24, align 8"),
+  hp("vt3", "vtable", "&str as Any", "static · type_id, drop, size 16, align 8"),
+];
+const adI = (s = "live") => hp("h2", "i32", "7", "4 bytes", s);
+const adS = (s = "live", m = "String header · 24 bytes") => hp("h3", "String", "{ ptr ●, len 3, cap 3 }", m, s, "h4");
+const adB = (s = "live") => hp("h4", "heap bytes", '"ann"', "len 3 · cap 3", s);
+const adR = (s = "live") => hp("h5", "&'static str", '"bob" (ptr · len 3)', "16 bytes · points into the binary", s);
+const adVec = (val, m, to, s = "live") => hp("h1", "[Box<dyn Any>; 3]", val, m, s, to);
+const adFull = () => [adVec("[(●, ●), (●, ●), (●, ●)]", "len 3 · 3 fat pointers · 48 bytes", "h2 vt1 h3 vt2 h5 vt3"), adI(), ...adVt.slice(0, 1), adS(), adB(), adVt[1], adR(), adVt[2]];
+const adItems = (val) => v("items", "Vec<Box<dyn Any>>", "own", val, "h1");
+RF.lab({
+  id: "any-downcast", cat: "traits", title: "dyn Any: checking a type at runtime",
+  q: "`items` is a `Vec<Box<dyn Any>>` holding an `i32`, a `String` and a `&str`. How does `item.downcast_ref::<String>()` know which one is the `String`?",
+  opts: ["It can't: `dyn Any` erases the type completely", "Each box's vtable has a `type_id` entry. `downcast_ref` compares it with `TypeId::of::<String>()` and returns `Some` only on a match", "It tries to parse the value as a `String` and returns `None` if that fails"],
+  ans: 1,
+  why: "`Any` has one method, `type_id`, so every `dyn Any` vtable can report the concrete type's `TypeId`. `downcast_ref::<T>()` calls it, compares with `TypeId::of::<T>()`, and on a match casts the data pointer to `&T`. Otherwise it returns `None`.",
+  key: "`dyn Any` keeps a runtime type tag. `downcast_ref` borrows the value as a concrete type, `downcast` takes the box back by value. Only `'static` types can be `Any`.",
+  explain: `<p><code>Box&lt;dyn Any&gt;</code> is a trait object like any other (see <b>Trait objects</b>): a data pointer and a vtable pointer. The <code>Any</code> vtable includes <code>type_id</code>, which returns a unique <code>TypeId</code> for the concrete type. That's the only runtime type information Rust keeps, and only for values you put behind <code>dyn Any</code>.</p>
+<ul><li><code>downcast_ref::&lt;T&gt;()</code> on <code>&amp;dyn Any</code> gives <code>Option&lt;&amp;T&gt;</code>: a borrow.</li><li><code>Box&lt;dyn Any&gt;::downcast::&lt;T&gt;()</code> gives <code>Result&lt;Box&lt;T&gt;, Box&lt;dyn Any&gt;&gt;</code>. On success you own the value again, in the same allocation. On failure you get your box back unchanged.</li></ul>
+<p><code>Any</code> requires <code>'static</code>. A <code>TypeId</code> can't tell lifetimes apart, so a downcast could turn a short borrow into a long one. That's why the <b>Broken</b> variant, which boxes a <code>&amp;s</code> to a local, fails with E0597. <code>&amp;'static str</code> is fine.</p>
+<p>The standard library uses this for panics: a panic payload is a <code>Box&lt;dyn Any + Send&gt;</code>, and code that catches a panic (<code>catch_unwind</code>, or <code>join()</code> on a thread) downcasts it to <code>&amp;str</code> or <code>String</code> to read the message. See the <b>A panic still runs Drop</b> lab. For your own code, an <code>enum</code> or a trait is usually clearer than <code>Any</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::any::Any;
+
+fn main() {
+    let mut items: Vec<Box<dyn Any>> = vec![
+        Box::new(7_i32),
+        Box::new(String::from("ann")),
+        Box::new("bob"),
+    ];
+    for item in &items {
+        if let Some(n) = item.downcast_ref::<i32>() {
+            println!("i32: {n}");
+        } else if let Some(s) = item.downcast_ref::<String>() {
+            println!("String: {s}");
+        } else {
+            println!("something else");
+        }
+    }
+    let last = items.pop().unwrap();
+    match last.downcast::<String>() {
+        Ok(s) => println!("a String: {s}"),
+        Err(_) => println!("not a String, box handed back"),
+    }
+    let mid = items.pop().unwrap();
+    let s: Box<String> = mid.downcast::<String>().unwrap();
+    println!("owned again: {s}");
+}`,
+      steps: [
+        S(8, [f("main", [adItems("len 3 · cap 3")])], adFull(),
+          { n: "Four heap allocations: the `Vec` buffer and one box per value. Each element is a fat pointer to the value and to its type's `Any` vtable. The `&str` box holds a 16-byte pointer and length; `\"bob\"` itself is in the binary." }),
+        S(10, [f("main", [adItems("len 3 · cap 3"), v("item", "&Box<dyn Any>", "ref", "element 0", "h1"), v("n", "&i32", "ref", null, "h2")])], adFull(),
+          { n: "`downcast_ref::<i32>()` calls `type_id` through `vt1`, gets the `TypeId` of `i32`, and compares it with `TypeId::of::<i32>()`. Equal, so it returns `Some(&i32)` pointing into the box." }),
+        S(11, [f("main", [adItems("len 3 · cap 3"), v("item", "&Box<dyn Any>", "ref", "element 0", "h1"), v("n", "&i32", "ref", null, "h2")])], adFull(),
+          { o: "i32: 7" }),
+        S(12, [f("main", [adItems("len 3 · cap 3"), v("item", "&Box<dyn Any>", "ref", "element 1", "h1"), v("s", "&String", "ref", null, "h3")])], adFull(),
+          { n: "Element 1: `vt2` reports `String`, so the `i32` check returns `None` and the `String` check returns `Some`." }),
+        S(13, [f("main", [adItems("len 3 · cap 3"), v("item", "&Box<dyn Any>", "ref", "element 1", "h1"), v("s", "&String", "ref", null, "h3")])], adFull(),
+          { o: "String: ann" }),
+        S(15, [f("main", [adItems("len 3 · cap 3"), v("item", "&Box<dyn Any>", "ref", "element 2", "h1")])], adFull(),
+          { o: "something else", n: "Element 2 is a `&'static str`. That's neither `i32` nor `String`: a `TypeId` matches one exact type, with no conversions." }),
+        S(18, [f("main", [adItems("len 2 · cap 3"), v("last", "Box<dyn Any>", "own", null, "h5 vt3")])],
+          [adVec("[(●, ●), (●, ●), _]", "len 2 · cap 3", "h2 vt1 h3 vt2"), adI(), adVt[0], adS(), adB(), adVt[1], adR(), adVt[2]],
+          { n: "`pop` moves the last fat pointer out of the `Vec` into `last`. The box on the heap doesn't move." }),
+        S(21, [f("main", [adItems("len 2 · cap 3"), v("last", "Box<dyn Any>", "moved", "into downcast")])],
+          [adVec("[(●, ●), (●, ●), _]", "len 2 · cap 3", "h2 vt1 h3 vt2"), adI(), adVt[0], adS(), adB(), adVt[1], adR("freed"), adVt[2]],
+          { o: "not a String, box handed back", n: "`downcast` takes the box by value. The type check fails, so it returns `Err` with the same `Box<dyn Any>`. The `_` pattern ignores it, and it is dropped at the end of the `match`." }),
+        S(24, [f("main", [adItems("len 1 · cap 3"), v("last", "Box<dyn Any>", "moved"), v("mid", "Box<dyn Any>", "moved", "into downcast"), v("s", "Box<String>", "own", null, "h3")])],
+          [adVec("[(●, ●), _, _]", "len 1 · cap 3", "h2 vt1"), adI(), adVt[0], adS("live", "same allocation, now a thin Box<String>"), adB(), adVt[1], adR("freed"), adVt[2]],
+          { n: "This time the check passes. `Ok` holds a `Box<String>` pointing at the same allocation: no copy. `s` is a plain one-pointer box again, and you own the `String`." }),
+        S(25, [f("main", [adItems("len 1 · cap 3"), v("last", "Box<dyn Any>", "moved"), v("mid", "Box<dyn Any>", "moved"), v("s", "Box<String>", "own", null, "h3")])],
+          [adVec("[(●, ●), _, _]", "len 1 · cap 3", "h2 vt1"), adI(), adVt[0], adS("live", "same allocation, now a thin Box<String>"), adB(), adVt[1], adR("freed"), adVt[2]],
+          { o: "owned again: ann" }),
+        S(26, [f("main", [v("items", "Vec<Box<dyn Any>>", "dropped"), v("last", "Box<dyn Any>", "moved"), v("mid", "Box<dyn Any>", "moved"), v("s", "Box<String>", "dropped")])],
+          [adVec("[(●, ●), _, _]", "len 1 · cap 3", undefined, "freed"), adI("freed"), adVt[0], adS("freed", "same allocation, now a thin Box<String>"), adB("freed"), adVt[1], adR("freed"), adVt[2]],
+          { n: "`s` frees `\"ann\"` and its box. `items` drops the `i32` box through `vt1`'s drop entry, then frees its buffer. The vtables are static and stay." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::any::Any;
+
+fn main() {
+    let s = String::from("x");
+    let b: Box<dyn Any> = Box::new(&s);
+    println!("{}", b.is::<String>());
+}`,
+      err: {
+        kind: "compile", lines: [5],
+        text: `error[E0597]: \`s\` does not live long enough
+ --> src/main.rs:5:36
+  |
+4 |     let s = String::from("x");
+  |         - binding \`s\` declared here
+5 |     let b: Box<dyn Any> = Box::new(&s);
+  |                           ---------^^-
+  |                           |        |
+  |                           |        borrowed value does not live long enough
+  |                           coercion requires that \`s\` is borrowed for \`'static\`
+6 |     println!("{}", b.is::<String>());
+7 | }
+  | - \`s\` dropped here while still borrowed
+  |
+  = note: due to object lifetime defaults, \`Box<dyn Any>\` actually means \`Box<(dyn Any + 'static)>\``,
+      },
+      steps: [
+        S(4, [f("main", [v("s", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"x"', "len 1 · cap 1")]),
+        S(5, [f("main", [v("s", "String", "own", null, "h1"), v("b", "Box<dyn Any>", "bad", "needs 'static", "h2 vt1")])],
+          [hp("h1", "heap bytes", '"x"', "len 1 · cap 1"), hp("h2", "&String", "●", "8 bytes · points at main.s", "live", "@main.s"), hp("vt1", "vtable", "&String as Any", "static · type_id, drop, size 8, align 8")],
+          { n: "Hypothetically: the box holds `&s`, a borrow of a local. `Box<dyn Any>` means `Box<dyn Any + 'static>`, so the borrow would have to last forever. `s` is dropped at the end of `main`, so rustc rejects it." }),
+      ],
+    },
+  ],
+});
+}

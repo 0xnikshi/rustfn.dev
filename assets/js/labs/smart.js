@@ -476,3 +476,117 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ linked list */
+const LL_TYPES = `struct Node {
+    val: i32,
+    next: Option<Box<Node>>,
+}
+
+struct Stack {
+    head: Option<Box<Node>>,
+}
+`;
+const LL_S = (to) => v("s", "Stack", "own", to ? "head: Some(●)" : "head: None", to);
+const LL_SELF = () => v("self", "&mut Stack", "mut", null, "@main.s");
+const LL_N1 = (s = "live") => hp("h1", "Node", "{ val: 1, next: None }", "16 bytes", s);
+const LL_N2 = (s = "live") => hp("h2", "Node", "{ val: 2, next: Some(●) }", "16 bytes", s, s === "live" ? "h1" : undefined);
+
+RF.lab({
+  id: "linked-list", cat: "smart", title: "A linked list with Box and Option::take",
+  q: "In `fn push(&mut self, val: i32)`, why write `let old = self.head.take();` instead of putting `next: self.head` in the new node?",
+  opts: ["`take` is faster than a move", "You can't move out of `self.head` through `&mut self`: `take` moves the box out and leaves `None` behind", "`next: self.head` would copy the whole list"],
+  ans: 1,
+  why: "`self` is only borrowed. Moving `self.head` out would leave a hole in a `Stack` that the caller still owns and will drop, so rustc rejects it (E0507). `Option::take` swaps in `None` and gives you the old value, so `self.head` is valid at every moment.",
+  key: "Through `&mut`, you can't move a field out, but you can swap: `Option::take()` is the tool for rewiring `Option<Box<Node>>` links.",
+  explain: `<p>Each <code>Node</code> holds a value and an <code>Option&lt;Box&lt;Node&gt;&gt;</code> to the next one. As in Box and recursive types, the <code>Box</code> gives the type a fixed size, and as in the <b>niche</b> lab, <code>Option&lt;Box&lt;Node&gt;&gt;</code> is one pointer: <code>None</code> is the null value. Each node is 16 bytes on the heap: 8 for <code>next</code>, 4 for <code>val</code>, 4 of padding.</p>
+<ul><li><code>push</code>: <code>self.head.take()</code> moves the current first box out, leaving <code>None</code>. A new box is allocated whose <code>next</code> is the old head, and it becomes the new head. No node is copied: only pointers change.</li><li><code>pop</code>: <code>take()</code> again, then <code>map</code> over the box. Inside, <code>self.head = n.next</code> moves the second node up to the front, and <code>n.val</code> is returned. The box <code>n</code> is dropped at the end of the closure, freeing that node.</li></ul>
+<p>This is the same move as mem::take and mem::replace: <code>Option::take()</code> is <code>mem::replace(&amp;mut self.head, None)</code>. The <b>Broken</b> variant moves <code>self.head</code> directly and gets E0507.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: LL_TYPES + `
+impl Stack {
+    fn push(&mut self, val: i32) {
+        let old = self.head.take();
+        self.head = Some(Box::new(Node { val, next: old }));
+    }
+
+    fn pop(&mut self) -> Option<i32> {
+        self.head.take().map(|n| {
+            self.head = n.next;
+            n.val
+        })
+    }
+}
+
+fn main() {
+    let mut s = Stack { head: None };
+    s.push(1);
+    s.push(2);
+    println!("{:?}", s.pop());
+    println!("{:?}", s.pop());
+    println!("{:?}", s.pop());
+}`,
+      steps: [
+        S(25, [f("main", [LL_S()])], [],
+          { n: "An empty stack is one null pointer on the stack. Nothing on the heap." }),
+        S(12, [f("main", [LL_S()]), f("push", [LL_SELF(), v("val", "i32", "val", "1"), v("old", "Option<Box<Node>>", "val", "None")])], [],
+          { n: "`take()` on `None` returns `None` and leaves `None`." }),
+        S(13, [f("main", [LL_S("h1")]), f("push", [LL_SELF(), v("val", "i32", "val", "1"), v("old", "Option<Box<Node>>", "moved")])], [LL_N1()],
+          { n: "A 16-byte node is allocated with `next: None`, and `s.head` now points to it." }),
+        S(12, [f("main", [LL_S()]), f("push", [LL_SELF(), v("val", "i32", "val", "2"), v("old", "Option<Box<Node>>", "own", "Some(●)", "h1")])], [LL_N1()],
+          { n: "Second push. `take()` moves the box out of `s.head` into `old` and leaves `None` behind. `s` is never left with a hole." }),
+        S(13, [f("main", [LL_S("h2")]), f("push", [LL_SELF(), v("val", "i32", "val", "2"), v("old", "Option<Box<Node>>", "moved")])], [LL_N1(), LL_N2()],
+          { n: "The new node's `next` takes over `old`. `s.head → node 2 → node 1`. Node 1 never moved on the heap." }),
+        S(17, [f("main", [LL_S()]), f("pop", [LL_SELF(), v("n", "Box<Node>", "own", null, "h2")])], [LL_N1(), LL_N2()],
+          { n: "`pop` takes the head box. Inside `map`, `n` owns node 2." }),
+        S(18, [f("main", [LL_S("h1")]), f("pop", [LL_SELF(), v("n", "Box<Node>", "own", "{ val: 2, next: <moved> }", "h2")])], [LL_N1(), hp("h2", "Node", "{ val: 2, next: <moved> }", "16 bytes")],
+          { n: "`self.head = n.next` moves the link to node 1 back into the stack. Moving a field out of a `Box` you own is allowed." }),
+        S(28, [f("main", [LL_S("h1")])], [LL_N1(), LL_N2("freed")],
+          { o: "Some(2)", n: "The closure returned `n.val`, then dropped `n`, freeing node 2." }),
+        S(18, [f("main", [LL_S()]), f("pop", [LL_SELF(), v("n", "Box<Node>", "own", "{ val: 1, next: <moved> }", "h1")])], [hp("h1", "Node", "{ val: 1, next: <moved> }", "16 bytes")],
+          { n: "Node 1's `next` is `None`, so `s.head` becomes `None` again." }),
+        S(29, [f("main", [LL_S()])], [LL_N1("freed")],
+          { o: "Some(1)" }),
+        S(17, [f("main", [LL_S()]), f("pop", [LL_SELF()])], [],
+          { n: "`take()` returns `None`, so `map` never calls the closure and `pop` returns `None`." }),
+        S(30, [f("main", [LL_S()])], [],
+          { o: "None" }),
+        S(31, [f("main", [v("s", "Stack", "dropped")])], [],
+          { n: "Nothing left to free. If nodes remained, dropping `s` would free them one after another through the boxes." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: LL_TYPES + `
+impl Stack {
+    fn push(&mut self, val: i32) {
+        self.head = Some(Box::new(Node { val, next: self.head }));
+    }
+}
+
+fn main() {
+    let mut s = Stack { head: None };
+    s.push(1);
+    s.push(2);
+}`,
+      err: {
+        kind: "compile", lines: [12],
+        text: `error[E0507]: cannot move out of \`self.head\` which is behind a mutable reference
+  --> src/main.rs:12:53
+   |
+12 |         self.head = Some(Box::new(Node { val, next: self.head }));
+   |                                                     ^^^^^^^^^ move occurs because \`self.head\` has type \`Option<Box<Node>>\`, which does not implement the \`Copy\` trait`,
+      },
+      steps: [
+        S(12, [f("main", [LL_S("h1")]), f("push", [LL_SELF(), v("val", "i32", "val", "2")])], [LL_N1()],
+          { n: "Second push. `self` borrows `s`, which owns node 1." }),
+        S(12, [f("main", [v("s", "Stack", "bad", "head: <moved>")]), f("push", [LL_SELF(), v("val", "i32", "val", "2")])], [LL_N1()],
+          { n: "Hypothetically: `next: self.head` moves the box out first. Until the assignment finishes, `s.head` holds nothing valid, and if anything panicked in between, `s` would be dropped with a hole. rustc forbids moving out through `&mut`. Use `self.head.take()`." }),
+      ],
+    },
+  ],
+});
+}

@@ -855,3 +855,277 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ joinset */
+const jsT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const jsSet = (val, s = "own") => v("set", "JoinSet<u32>", s, val);
+const jsHead = `use tokio::task::JoinSet;
+use tokio::time::{sleep, Duration};
+`;
+RF.lab({
+  id: "joinset", cat: "async", kind: "async", title: "JoinSet: spawn many, collect as they finish",
+  q: "Tasks 1, 2 and 3 are spawned into a `JoinSet` in that order. They sleep 30, 10 and 20 ms. In what order does `while let Some(res) = set.join_next().await` see them?",
+  opts: ["1, 2, 3: the order they were spawned", "2, 3, 1: the order they finish", "Random: the order changes on every run"],
+  ans: 1,
+  why: "`join_next()` returns whichever task completes next. Task 2 wakes at 10 ms, task 3 at 20 ms, task 1 at 30 ms. The sleeps are 10 ms apart, so the order is the same on every run.",
+  key: "A `JoinSet` owns a group of tasks: `join_next().await` hands them back in completion order, and dropping the set aborts whatever is still running.",
+  explain: `<p><code>JoinSet::spawn</code> works like <code>tokio::spawn</code>: the task starts running on the runtime right away, and it must be <code>Send + 'static</code> (see <b>tokio::spawn needs 'static</b>). The difference is who holds the handle. The set keeps every handle, and <code>join_next().await</code> returns <code>Some(result)</code> for the next task to finish, or <code>None</code> once the set is empty.</p>
+<p>Compare a <code>Vec&lt;JoinHandle&gt;</code> awaited in a <code>for</code> loop. That also runs all three tasks at once, but you get the results in spawn order: you wait 30 ms for task 1 before you even look at task 2, which finished 20 ms earlier. With a <code>JoinSet</code> you can act on each result as soon as it exists.</p>
+<p>Each result is a <code>Result&lt;T, JoinError&gt;</code>. If a task panics, the panic stays inside that task: <code>join_next</code> returns <code>Err</code>, and <code>is_panic()</code> tells you why (<b>Panic</b> variant).</p>
+<p>A plain <code>JoinHandle</code> detaches its task when dropped: the task keeps running. A <code>JoinSet</code> is stricter: dropping it aborts every task still inside (<b>Drop</b> variant). The aborted task is cancelled at its pending <code>.await</code>, just like the loser in <b>select! cancels the loser</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: jsHead + `
+async fn work(id: u32, ms: u64) -> u32 {
+    sleep(Duration::from_millis(ms)).await;
+    id
+}
+
+#[tokio::main]
+async fn main() {
+    let mut set = JoinSet::new();
+    set.spawn(work(1, 30));
+    set.spawn(work(2, 10));
+    set.spawn(work(3, 20));
+    while let Some(res) = set.join_next().await {
+        let id = res.unwrap();
+        println!("task {id} finished");
+    }
+    println!("all done");
+}`,
+      steps: [
+        S(11, [jsT("main task", "run", 11, [jsSet("empty")])], [], { n: "An empty `JoinSet`. Its type becomes `JoinSet<u32>` because the tasks return `u32`." }),
+        S(14, [jsT("main task", "run", 14, [jsSet("3 tasks")]), jsT("task 1", "ready", null), jsT("task 2", "ready", null), jsT("task 3", "ready", null)], [],
+          { n: "Each `spawn` hands a task to the runtime and keeps its handle inside the set. `main` doesn't wait here: all three are queued to start." }),
+        S(5, [jsT("main task", "wait", 15, [jsSet("3 running")]), jsT("task 1", "sleep", 5), jsT("task 2", "sleep", 5), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 0 ms", n: "All three tasks start their timers at the same time. No task is done yet, so `join_next().await` returns `Pending` and `main` is suspended." }),
+        S(17, [jsT("main task", "run", 17, [jsSet("2 running"), v("id", "u32", "val", "2")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 10 ms", o: "task 2 finished", n: "Task 2 finishes first. `join_next` wakes `main` and returns `Some(Ok(2))`, even though task 2 was spawned second." }),
+        S(17, [jsT("main task", "run", 17, [jsSet("1 running"), v("id", "u32", "val", "3")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "done", null)], [],
+          { time: "t = 20 ms", o: "task 3 finished" }),
+        S(17, [jsT("main task", "run", 17, [jsSet("empty"), v("id", "u32", "val", "1")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "done", null)], [],
+          { time: "t = 30 ms", o: "task 1 finished", n: "Task 1 was spawned first but sleeps longest, so it comes back last." }),
+        S(15, [jsT("main task", "run", 15, [jsSet("empty")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "done", null)], [],
+          { time: "t = 30 ms", n: "The set is empty, so `join_next()` returns `None` and the loop ends." }),
+        S(19, [jsT("main task", "run", 19, [jsSet("empty")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "done", null)], [],
+          { time: "t = 30 ms", o: "all done", n: "Total ≈ 30 ms, the longest single sleep. Awaiting three `JoinHandle`s in spawn order would also take 30 ms, but would print 1, 2, 3." }),
+        S(20, [jsT("main task", "done", null, [jsSet("dropped", "dropped")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "done", null)], []),
+      ],
+    },
+    {
+      id: "drop", name: "Drop",
+      code: jsHead + `
+async fn work(id: u32, ms: u64) -> u32 {
+    sleep(Duration::from_millis(ms)).await;
+    println!("task {id} woke up");
+    id
+}
+
+#[tokio::main]
+async fn main() {
+    let mut set = JoinSet::new();
+    set.spawn(work(1, 30));
+    set.spawn(work(2, 10));
+    set.spawn(work(3, 20));
+    let first = set.join_next().await.unwrap().unwrap();
+    println!("first: task {first}");
+    drop(set);
+    sleep(Duration::from_millis(50)).await;
+    println!("main done");
+}`,
+      err: {
+        kind: "note", lines: [18],
+        text: `note: "task 1 woke up" and "task 3 woke up" never print.
+      drop(set) aborts every task still in the set. They were sleeping at line 5,
+      and they are cancelled right there. main waits 50 ms afterwards: nothing wakes.`,
+      },
+      steps: [
+        S(15, [jsT("main task", "run", 15, [jsSet("3 tasks")]), jsT("task 1", "ready", null), jsT("task 2", "ready", null), jsT("task 3", "ready", null)], [],
+          { n: "Same three tasks. This time `work` prints when it wakes, so you can see which tasks get that far." }),
+        S(5, [jsT("main task", "wait", 16, [jsSet("3 running")]), jsT("task 1", "sleep", 5), jsT("task 2", "sleep", 5), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 0 ms", n: "`main` waits for the first task to finish, just once instead of in a loop." }),
+        S(6, [jsT("main task", "wait", 16, [jsSet("3 running")]), jsT("task 1", "sleep", 5), jsT("task 2", "run", 6), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 10 ms", o: "task 2 woke up" }),
+        S(17, [jsT("main task", "run", 17, [jsSet("2 running"), v("first", "u32", "val", "2")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 10 ms", o: "first: task 2", n: "`main` has the result it wanted. Tasks 1 and 3 are still sleeping inside the set." }),
+        S(18, [jsT("main task", "run", 18, [jsSet("dropped", "dropped"), v("first", "u32", "val", "2")]), jsT("task 1", "killed", 5), jsT("task 2", "done", null), jsT("task 3", "killed", 5)], [],
+          { time: "t = 10 ms", n: "Dropping a `JoinSet` aborts every task it still holds. Tasks 1 and 3 are cancelled at their pending `.await` on line 5. A dropped `JoinHandle` would have let them keep running." }),
+        S(19, [jsT("main task", "sleep", 19, [v("first", "u32", "val", "2")]), jsT("task 1", "killed", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], [],
+          { time: "t = 30 ms", n: "Their timers would have fired by now. Nothing prints: those tasks no longer exist." }),
+        S(20, [jsT("main task", "run", 20, [v("first", "u32", "val", "2")]), jsT("task 1", "killed", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], [],
+          { time: "t = 60 ms", o: "main done" }),
+        S(21, [jsT("main task", "done", null), jsT("task 1", "killed", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], []),
+      ],
+    },
+    {
+      id: "panic", name: "Panic",
+      code: jsHead + `
+async fn work(id: u32, ms: u64) -> u32 {
+    sleep(Duration::from_millis(ms)).await;
+    if id == 3 {
+        panic!("task 3 failed");
+    }
+    id
+}
+
+#[tokio::main]
+async fn main() {
+    let mut set = JoinSet::new();
+    set.spawn(work(1, 30));
+    set.spawn(work(2, 10));
+    set.spawn(work(3, 20));
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok(id) => println!("task {id} finished"),
+            Err(e) => println!("a task panicked: {}", e.is_panic()),
+        }
+    }
+    println!("all done");
+}`,
+      err: {
+        kind: "note", lines: [7, 21],
+        text: `thread 'tokio-rt-worker' panicked at src/main.rs:7:9:
+task 3 failed
+note: the program still exits normally (code 0).
+      The panic ends task 3 only. The runtime catches it, and join_next
+      returns Err(JoinError) for that task. main keeps looping.`,
+      },
+      steps: [
+        S(17, [jsT("main task", "run", 17, [jsSet("3 tasks")]), jsT("task 1", "ready", null), jsT("task 2", "ready", null), jsT("task 3", "ready", null)], []),
+        S(5, [jsT("main task", "wait", 18, [jsSet("3 running")]), jsT("task 1", "sleep", 5), jsT("task 2", "sleep", 5), jsT("task 3", "sleep", 5)], [], { time: "t = 0 ms" }),
+        S(20, [jsT("main task", "run", 20, [jsSet("2 running"), v("res", "Result<u32, JoinError>", "own", "Ok(2)")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "sleep", 5)], [],
+          { time: "t = 10 ms", o: "task 2 finished" }),
+        S(7, [jsT("main task", "wait", 18, [jsSet("2 running")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "killed", 7)], [],
+          { time: "t = 20 ms", n: "Task 3 panics. The panic message goes to stderr, but it only unwinds task 3. The runtime catches it at the task boundary, and the worker thread carries on." }),
+        S(21, [jsT("main task", "run", 21, [jsSet("1 running"), v("res", "Result<u32, JoinError>", "own", "Err(JoinError)")]), jsT("task 1", "sleep", 5), jsT("task 2", "done", null), jsT("task 3", "killed", null)], [],
+          { time: "t = 20 ms", o: "a task panicked: true", n: "`join_next` returns `Some(Err(e))`. `e.is_panic()` is `true` (the other kind of `JoinError` is a cancelled task). Calling `res.unwrap()` here would re-panic in `main`." }),
+        S(20, [jsT("main task", "run", 20, [jsSet("empty"), v("res", "Result<u32, JoinError>", "own", "Ok(1)")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], [],
+          { time: "t = 30 ms", o: "task 1 finished", n: "The other tasks were never affected." }),
+        S(24, [jsT("main task", "run", 24, [jsSet("empty")]), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], [],
+          { time: "t = 30 ms", o: "all done" }),
+        S(25, [jsT("main task", "done", null), jsT("task 1", "done", null), jsT("task 2", "done", null), jsT("task 3", "killed", null)], []),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ tokio-mutex */
+const tmT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const tmLog = (val, strong, lock, s = "live") => hp("h1", "ArcInner<Mutex<Vec<String>>>", val, `strong ${strong} · ${lock}`, s);
+const tmL = (s = "rc") => s === "rc" ? v("l", "Arc<Mutex<..>>", "rc", null, "h1") : v("l", "Arc<Mutex<..>>", s, s === "moved" ? "moved → task" : null);
+const tmMain = (st, l, extra = []) => tmT("main task", st, l, [v("log", "Arc<Mutex<Vec<String>>>", "rc", null, "h1"), ...extra]);
+const tmA = '["a: locked"]', tmAA = '["a: locked", "a: done"]', tmAAB = '["a: locked", "a: done", "b: locked"]';
+RF.lab({
+  id: "tokio-mutex", cat: "async", kind: "async", title: "tokio::sync::Mutex: holding a lock across .await",
+  q: "Task `a` holds a `tokio::sync::Mutex` guard across a 30 ms sleep. Task `b` calls `.lock().await` on the same mutex meanwhile. What does `b` do while it waits?",
+  opts: ["It blocks its worker thread until `a` unlocks", "It yields: `lock().await` returns `Pending`, and the thread runs other tasks until `a` unlocks", "It fails to compile, like a `std` guard across `.await`"],
+  ans: 1,
+  why: "`tokio::sync::Mutex::lock` is an `async fn`. When the mutex is taken, it registers the task's waker and returns `Pending`. Dropping `a`'s guard wakes `b`. The guard is `Send`, so holding it across an `.await` inside `tokio::spawn` compiles.",
+  key: "Use `tokio::sync::Mutex` only when you must hold the lock across an `.await`. For short critical sections with no `.await` inside, a `std::sync::Mutex` is simpler and faster.",
+  explain: `<p><b>Holding a std Mutex across .await</b> showed why a <code>std::sync::MutexGuard</code> can't be stored in a spawned future. <code>tokio::sync::Mutex</code> is built for exactly that case. Its guard is <code>Send</code>, so the task may suspend while holding it and resume on another worker thread, and waiting for the lock is an <code>.await</code> that frees the thread instead of blocking it.</p>
+<p>It is also fair: waiters get the lock in the order they asked for it. Here <code>b</code> asks at 10 ms, while <code>a</code> is still asleep holding the guard, so <code>b</code>'s entry always lands after both of <code>a</code>'s.</p>
+<p>tokio's own docs say to prefer <code>std::sync::Mutex</code> when you can. It's cheaper, and if you lock, change some data and unlock with no <code>.await</code> in between, nothing can go wrong. The async mutex is for things like a connection that must stay locked during an I/O call. Even then, it's often better to hand the resource to one task and talk to it over a channel (see <b>tokio::mpsc: tasks talking over a channel</b>).</p>
+<p>An async mutex is still a mutex. It is not reentrant, so locking it twice in the same task waits forever (<b>Hangs</b> variant), like the <b>Deadlock</b> lab with one participant.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::sync::Arc;
+use tokio::sync::Mutex;
+use tokio::time::{sleep, Duration};
+
+#[tokio::main]
+async fn main() {
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let l = Arc::clone(&log);
+    let a = tokio::spawn(async move {
+        let mut v = l.lock().await;
+        v.push(String::from("a: locked"));
+        sleep(Duration::from_millis(30)).await;
+        v.push(String::from("a: done"));
+    });
+    sleep(Duration::from_millis(10)).await;
+    let l = Arc::clone(&log);
+    let b = tokio::spawn(async move {
+        let mut v = l.lock().await;
+        v.push(String::from("b: locked"));
+    });
+    a.await.unwrap();
+    b.await.unwrap();
+    for line in log.lock().await.iter() {
+        println!("{line}");
+    }
+}`,
+      steps: [
+        S(7, [tmMain("run", 7)], [tmLog("[]", 1, "unlocked")],
+          { n: "One shared log behind an `Arc`. The `Mutex` here is `tokio::sync::Mutex`, imported on line 2." }),
+        S(9, [tmMain("run", 9, [tmL("moved"), v("a", "JoinHandle<()>", "own", "task a")]), tmT("task a", "ready", null, [tmL()])], [tmLog("[]", 2, "unlocked")],
+          { n: "Task `a` gets its own `Arc` clone, like in the std version." }),
+        S(10, [tmMain("sleep", 15, [v("a", "JoinHandle<()>", "own", "task a")]), tmT("task a", "run", 10, [tmL(), v("v", "MutexGuard<Vec<String>>", "mut", null, "h1")])], [tmLog("[]", 2, "locked by a")],
+          { time: "t = 0 ms", n: "The mutex is free, so `lock().await` completes at once and `a` gets a guard." }),
+        S(12, [tmMain("sleep", 15, [v("a", "JoinHandle<()>", "own", "task a")]), tmT("task a", "sleep", 12, [tmL(), v("v", "MutexGuard<Vec<String>>", "mut", "held across .await", "h1")])], [tmLog(tmA, 2, "locked by a")],
+          { time: "t = 0 ms", n: "`a` suspends with the guard saved inside its future. This compiles: tokio's `MutexGuard` is `Send`, so the future is too." }),
+        S(18, [tmMain("wait", 21, [v("a", "JoinHandle<()>", "own", "task a"), v("b", "JoinHandle<()>", "own", "task b")]),
+          tmT("task a", "sleep", 12, [tmL(), v("v", "MutexGuard<Vec<String>>", "mut", "held across .await", "h1")]),
+          tmT("task b", "wait", 18, [tmL(), v("v", "MutexGuard<Vec<String>>", "uninit", "waiting")])], [tmLog(tmA, 3, "locked by a · 1 waiter")],
+          { time: "t = 10 ms", n: "`b` asks for the lock while `a` holds it. `lock().await` returns `Pending`: `b` is queued as a waiter and its worker thread is free to run other tasks. A `std` mutex would block the thread here." }),
+        S(13, [tmMain("wait", 21, [v("a", "JoinHandle<()>", "own", "task a"), v("b", "JoinHandle<()>", "own", "task b")]),
+          tmT("task a", "run", 13, [tmL(), v("v", "MutexGuard<Vec<String>>", "mut", null, "h1")]),
+          tmT("task b", "wait", 18, [tmL(), v("v", "MutexGuard<Vec<String>>", "uninit", "waiting")])], [tmLog(tmAA, 3, "locked by a · 1 waiter")],
+          { time: "t = 30 ms", n: "`a` wakes up still holding the lock, so nothing could have changed the log in between." }),
+        S(14, [tmMain("wait", 21, [v("a", "JoinHandle<()>", "own", "task a"), v("b", "JoinHandle<()>", "own", "task b")]),
+          tmT("task a", "done", null), tmT("task b", "ready", 18, [tmL(), v("v", "MutexGuard<Vec<String>>", "uninit", "waiting")])], [tmLog(tmAA, 2, "handed to b")],
+          { time: "t = 30 ms", n: "`a` ends: its guard drops, then its `Arc`. Unlocking wakes the first waiter, `b`." }),
+        S(19, [tmMain("wait", 22, [v("a", "JoinHandle<()>", "moved", "awaited"), v("b", "JoinHandle<()>", "own", "task b")]),
+          tmT("task a", "done", null), tmT("task b", "run", 19, [tmL(), v("v", "MutexGuard<Vec<String>>", "mut", null, "h1")])], [tmLog(tmAAB, 2, "locked by b")],
+          { time: "t = 30 ms" }),
+        S(23, [tmMain("run", 23, [v("a", "JoinHandle<()>", "moved", "awaited"), v("b", "JoinHandle<()>", "moved", "awaited")]), tmT("task a", "done", null), tmT("task b", "done", null)], [tmLog(tmAAB, 1, "locked by main")],
+          { time: "t = 30 ms", n: "Both tasks are done. `main` locks the log with `.await` too: async code always locks a tokio mutex this way." }),
+        S(24, [tmMain("run", 24, [v("a", "JoinHandle<()>", "moved", "awaited"), v("b", "JoinHandle<()>", "moved", "awaited")]), tmT("task a", "done", null), tmT("task b", "done", null)], [tmLog(tmAAB, 1, "locked by main")],
+          { o: "a: locked\na: done\nb: locked", n: "`a`'s two entries are together, because no one else could lock the log while `a` slept." }),
+        S(26, [tmT("main task", "done", null, [v("log", "Arc<Mutex<Vec<String>>>", "dropped")]), tmT("task a", "done", null), tmT("task b", "done", null)], [tmLog(tmAAB, 0, "unlocked", "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: `use std::sync::Arc;
+use tokio::sync::Mutex;
+
+async fn count(log: &Mutex<Vec<String>>) -> usize {
+    log.lock().await.len()
+}
+
+#[tokio::main]
+async fn main() {
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut v = log.lock().await;
+    v.push(String::from("hello"));
+    println!("pushed while holding the lock");
+    let n = count(&log).await;
+    println!("entries: {n}");
+}`,
+      err: {
+        kind: "hang", lines: [11, 14],
+        text: `⏳ the program never exits.
+   main still holds the guard v from line 11 when it calls count on line 14.
+   count asks for the same lock and waits for v to drop, which only happens
+   when main returns. tokio's Mutex is not reentrant, and nothing detects this.
+   fix: drop(v); before calling count, or pass &v to the code that needs it.`,
+      },
+      steps: [
+        S(11, [tmT("main", "run", 11, [v("log", "Arc<Mutex<Vec<String>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<String>>", "mut", null, "h1")])], [tmLog("[]", 1, "locked by main")],
+          { n: "`main` takes the lock and keeps the guard in `v`." }),
+        S(13, [tmT("main", "run", 13, [v("log", "Arc<Mutex<Vec<String>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<String>>", "mut", null, "h1")])], [tmLog('["hello"]', 1, "locked by main")],
+          { o: "pushed while holding the lock" }),
+        S(5, [tmT("count()", "wait", 5, [v("log", "&Mutex<Vec<String>>", "ref", null, "h1")]), tmT("main", "wait", 14, [v("log", "Arc<Mutex<Vec<String>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<String>>", "bad", "still held", "h1")])], [tmLog('["hello"]', 1, "locked by main · 1 waiter")],
+          { n: "`count` runs inside the same task and asks for the lock. It's taken, by `v`, so `lock().await` returns `Pending` and the task is queued as a waiter." }),
+        S(5, [tmT("count()", "wait", 5, [v("log", "&Mutex<Vec<String>>", "ref", null, "h1")]), tmT("main", "wait", 14, [v("log", "Arc<Mutex<Vec<String>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<String>>", "bad", "still held", "h1")])], [tmLog('["hello"]', 1, "locked by main · 1 waiter")],
+          { n: "Only dropping `v` would wake it, and `v` lives in the very task that is waiting. The runtime is idle and line 15 never runs. A `std` mutex would deadlock or panic the same way." }),
+      ],
+    },
+  ],
+});
+}

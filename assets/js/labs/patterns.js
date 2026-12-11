@@ -910,3 +910,148 @@ help: ensure that all possible cases are being handled by adding a match arm wit
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ option combinators */
+const OC_HEAD = `use std::collections::HashMap;
+
+struct User {
+    email: Option<String>,
+}
+`;
+const OC_MAIN = `
+fn main() {
+    let mut users = HashMap::new();
+    users.insert(1, User { email: Some(String::from("ann@example.com")) });
+    users.insert(2, User { email: None });
+    println!("{}", domain(&users, 1).unwrap_or("none"));
+    println!("{}", domain(&users, 2).unwrap_or("none"));
+    println!("{:?}", domain(&users, 3).ok_or("no user"));
+}`;
+const OC_MATCH = OC_HEAD + `
+fn domain(users: &HashMap<u32, User>, id: u32) -> Option<&str> {
+    match users.get(&id) {
+        Some(u) => match &u.email {
+            Some(e) => match e.split_once('@') {
+                Some((_, d)) => Some(d),
+                None => None,
+            },
+            None => None,
+        },
+        None => None,
+    }
+}
+` + OC_MAIN;
+const OC_COMB = OC_HEAD + `
+fn domain(users: &HashMap<u32, User>, id: u32) -> Option<&str> {
+    users
+        .get(&id)
+        .and_then(|u| u.email.as_deref())
+        .and_then(|e| e.split_once('@'))
+        .map(|(_, d)| d)
+}
+` + OC_MAIN;
+const OC_T1 = "1 → User { email: Some(●) }";
+const OC_T2 = OC_T1 + " · 2 → User { email: None }";
+const OC_HM = (val, s = "live") => hp("h1", "hash table", val, "HashMap<u32, User>", s, s === "live" ? "h2" : undefined);
+const OC_HS = (s = "live") => hp("h2", "str", "\"ann@example.com\"", "15 bytes", s);
+const OC_U = () => v("users", "HashMap<u32, User>", "own", null, "h1");
+const OC_D = (id, vars) => f("domain", [v("users", "&HashMap", "ref", null, "@main.users"), v("id", "u32", "val", String(id)), ...vars]);
+// main steps shared by both working variants; `L` maps main's lines
+const OC_STEPS = (L, inside) => [
+  S(L.new, [f("main", [v("users", "HashMap<u32, User>", "own", "empty")])], [],
+    { n: "`HashMap::new()` doesn't allocate until the first insert." }),
+  S(L.new + 1, [f("main", [OC_U()])], [OC_HM(OC_T1), OC_HS()],
+    { n: "The table now holds user 1. Its `email` is a `String` header pointing to 15 bytes on the heap." }),
+  S(L.new + 2, [f("main", [OC_U()])], [OC_HM(OC_T2), OC_HS()],
+    { n: "User 2 has no email: `None`." }),
+  ...inside[0],
+  S(L.new + 3, [f("main", [OC_U()])], [OC_HM(OC_T2), OC_HS()],
+    { o: "example.com", n: "`unwrap_or` takes the `Some` value. The `&str` was a slice of the email, so nothing was copied." }),
+  ...inside[1],
+  S(L.new + 4, [f("main", [OC_U()])], [OC_HM(OC_T2), OC_HS()],
+    { o: "none", n: "`domain` returned `None`, so `unwrap_or` gives the default `\"none\"`." }),
+  ...inside[2],
+  S(L.new + 5, [f("main", [OC_U()])], [OC_HM(OC_T2), OC_HS()],
+    { o: "Err(\"no user\")", n: "`ok_or` turns `Option` into `Result`: `Some(x)` becomes `Ok(x)`, `None` becomes `Err(\"no user\")`. Now `?` could pass it up." }),
+  S(L.new + 6, [f("main", [v("users", "HashMap<u32, User>", "dropped")])], [OC_HM(OC_T2, "freed"), OC_HS("freed")],
+    { n: "Dropping `users` drops every `User`, which frees the email buffer and then the table." }),
+];
+
+RF.lab({
+  id: "option-combinators", cat: "patterns", title: "Option and Result combinators: map, and_then, ok_or",
+  q: "`user.email` is an `Option<String>`. After `let len = user.email.map(|e| e.len());`, can you still print `user.email`?",
+  opts: ["Yes: `map` only reads the value", "No: `map` takes the `Option` by value, so the `String` moved into the closure", "Yes, because `len` is a `usize` and `usize` is `Copy`"],
+  ans: 1,
+  why: "`Option::map` takes `self`, not `&self`. Calling it on `user.email` moves the `Option<String>` out of the struct, and the closure gets the `String` itself. The buffer is freed when the closure returns. `user.email.as_ref().map(..)` maps over an `Option<&String>` instead and leaves the original alone.",
+  key: "`map`, `and_then` and `ok_or` consume the `Option`. Call `as_ref()` or `as_deref()` first when you only want to look inside.",
+  explain: `<p>Looking up a user, then their email, then its domain is three steps that can each come back empty. Written with <code>match</code> (the <b>Nested match</b> variant) that's three levels of <code>Some(..) =&gt; .., None =&gt; None</code>. The combinators say the same thing in a chain:</p>
+<ul><li><code>map(f)</code>: <code>Some(x)</code> becomes <code>Some(f(x))</code>, <code>None</code> stays <code>None</code>.</li><li><code>and_then(f)</code>: for a step that can itself fail, <code>f</code> returns an <code>Option</code>. Without it you'd get <code>Option&lt;Option&lt;T&gt;&gt;</code>.</li><li><code>unwrap_or(default)</code> ends the chain with a value, and <code>ok_or(err)</code> turns <code>None</code> into <code>Err(err)</code> so <code>?</code> can use it. <code>Result</code> has the same <code>map</code> and <code>and_then</code>, plus <code>map_err</code>.</li></ul>
+<p>Each combinator takes <code>self</code> by value, like a <code>match</code> on the value in Matching moves the value. Inside <code>domain</code> that's fine: <code>users.get</code> already returns <code>Option&lt;&amp;User&gt;</code>, and <code>u.email.as_deref()</code> turns <code>&amp;Option&lt;String&gt;</code> into <code>Option&lt;&amp;str&gt;</code>. The result is a slice of the email's heap buffer: watch the arrow from <code>domain</code>'s values into the <code>"ann@example.com"</code> bytes.</p>
+<p>The <b>Moves</b> variant calls <code>map</code> directly on <code>user.email</code>. The <code>String</code> moves into the closure and is freed there, so the next line reads a moved value: E0382. Use <code>user.email.as_ref().map(|e| e.len())</code> (gives <code>&amp;String</code>) or <code>as_deref()</code> (gives <code>&amp;str</code>).</p>`,
+  variants: [
+    {
+      id: "match", name: "Nested match",
+      code: OC_MATCH,
+      steps: OC_STEPS({ new: 21 }, [
+        [S(11, [f("main", [OC_U()]), OC_D(1, [v("u", "&User", "ref", null, "h1"), v("e", "&String", "ref", null, "h2"), v("d", "&str", "ref", "\"example.com\"", "h2")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "Three nested matches, each binding by reference: `u`, then `e`, then `d`, a slice after the `@`." })],
+        [S(14, [f("main", [OC_U()]), OC_D(2, [v("u", "&User", "ref", null, "h1")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "User 2 exists but has no email. The middle `None` arm returns `None`." })],
+        [S(16, [f("main", [OC_U()]), OC_D(3, [])], [OC_HM(OC_T2), OC_HS()],
+          { n: "No user 3: the outer `None` arm." })],
+      ]),
+    },
+    {
+      id: "combinators", name: "Combinators",
+      code: OC_COMB,
+      steps: OC_STEPS({ new: 16 }, [
+        [S(9, [f("main", [OC_U()]), OC_D(1, [v("get", "Option<&User>", "ref", "Some(●)", "h1")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "`get` returns `Option<&User>`: a reference into the table, not a copy." }),
+         S(10, [f("main", [OC_U()]), OC_D(1, [v("email", "Option<&str>", "ref", "Some(●)", "h2")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "`as_deref` borrows the email as `Option<&str>`. Without it, `u.email` would be a move out of a borrowed `User`." }),
+         S(12, [f("main", [OC_U()]), OC_D(1, [v("d", "Option<&str>", "ref", "Some(\"example.com\")", "h2")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "`split_once` gives `Some((\"ann\", \"example.com\"))` and `map` keeps the second half. Still a slice of the same 15 bytes." })],
+        [S(10, [f("main", [OC_U()]), OC_D(2, [v("email", "Option<&str>", "val", "None")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "User 2's email is `None`. The next `and_then` and `map` don't call their closures, they pass `None` along." })],
+        [S(9, [f("main", [OC_U()]), OC_D(3, [v("get", "Option<&User>", "val", "None")])], [OC_HM(OC_T2), OC_HS()],
+          { n: "No user 3: `None` from the first step flows through the whole chain." })],
+      ]),
+    },
+    {
+      id: "moves", name: "Moves",
+      code: `struct User {
+    email: Option<String>,
+}
+
+fn main() {
+    let user = User { email: Some(String::from("ann@example.com")) };
+    let len = user.email.map(|e| e.len());
+    println!("{len:?}");
+    println!("{:?}", user.email);
+}`,
+      err: {
+        kind: "compile", lines: [7, 9],
+        text: `error[E0382]: borrow of moved value: \`user.email\`
+ --> src/main.rs:9:22
+  |
+7 |     let len = user.email.map(|e| e.len());
+  |                          ---------------- \`user.email\` moved due to this method call
+8 |     println!("{len:?}");
+9 |     println!("{:?}", user.email);
+  |                      ^^^^^^^^^^ value borrowed here after move
+  |
+note: \`std::option::Option::<T>::map\` takes ownership of the receiver \`self\`, which moves \`user.email\``,
+      },
+      steps: [
+        S(6, [f("main", [v("user", "User", "own", "User { email: Some(●) }", "h1")])], [hp("h1", "str", "\"ann@example.com\"", "15 bytes")],
+          { n: "`user.email` owns the 15-byte buffer." }),
+        S(7, [f("main", [v("user", "User", "moved", "User { email: <moved> }"), v("len", "Option<usize>", "val", "Some(15)")])], [hp("h1", "str", "\"ann@example.com\"", "15 bytes", "freed")],
+          { n: "`map(self, ..)` moves the `Option` out of `user`. The closure owns `e`, returns its length and drops it, freeing the buffer." }),
+        S(9, [f("main", [v("user", "User", "bad", "email moved", "h1"), v("len", "Option<usize>", "val", "Some(15)")])], [hp("h1", "str", "\"ann@example.com\"", "15 bytes", "freed")],
+          { n: "Printing `user.email` would read a moved, freed value. With `.as_ref()` before `map`, the closure gets a `&String` and nothing moves." }),
+      ],
+    },
+  ],
+});
+}
