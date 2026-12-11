@@ -38,8 +38,8 @@ Any static host works: GitHub Pages, Netlify, Vercel or S3. Routing is hash-base
 The site works without it. With it, the **Run for real** button and the **Scratch** page compile and execute code on your machine.
 
 ```sh
-# once, from a clone of this repo
-cargo install --path runner/server
+# once
+cargo install --git https://github.com/0xnikshi/rustfn.dev rustfn-runner
 
 rustfn-runner
 # rustfn-runner listening on http://127.0.0.1:7171
@@ -47,7 +47,7 @@ rustfn-runner
 # ready.
 ```
 
-Or run it without installing: `cd runner && cargo run --release -p rustfn-runner`.
+From a clone, use `cargo install --path runner/server`, or run it without installing: `cd runner && cargo run --release -p rustfn-runner`.
 
 Then click **Run for real** (or the runner badge in the sidebar), and paste the **session token** into the *Connect a runner* dialog. The dialog shows the exact start command for the site you're on, with a copy button.
 

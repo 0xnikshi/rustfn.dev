@@ -81,7 +81,7 @@
       document.querySelector(".modal-wrap")?.remove();
       const origin = location.origin;
       const allow = DEFAULT_ORIGIN.test(origin) ? "" : ` --allow-origin ${origin}`;
-      const install = "cargo install --path runner/server";
+      const install = "cargo install --git https://github.com/0xnikshi/rustfn.dev rustfn-runner";
       const start = `rustfn-runner${allow}`;
       const fromSrc = `cargo run --release -p rustfn-runner${allow ? ` --${allow}` : ""}`;
       let mode = this.mode;
@@ -103,9 +103,9 @@
 
           <div data-pane="local">
             <ol class="rs-steps">
-              <li><b>Install once</b>, from a clone of the rustfn repo. Needs stable Rust.${cmd("Terminal", install)}</li>
+              <li><b>Install once.</b> Needs stable Rust.${cmd("Terminal", install)}</li>
               <li><b>Start it.</b> The first start compiles its dependencies (about a minute).${cmd("Terminal", start)}
-                <details class="small rs-alt"><summary>Without installing</summary>From the repo's <code>runner/</code> folder:${cmd("Terminal", fromSrc)}</details></li>
+                <details class="small rs-alt"><summary>From a clone instead</summary>Install with <code>cargo install --path runner/server</code>, or run it from the repo's <code>runner/</code> folder:${cmd("Terminal", fromSrc)}</details></li>
               <li><b>Paste the session token</b> it prints.
                 <div class="rs-token"><input class="input" data-token="local" type="password" spellcheck="false" autocomplete="off" placeholder="session token from the terminal" value="${mode === "local" ? esc(this.token) : ""}"><button class="btn sm icon" data-reveal title="Show or hide">${ICON.eye}</button></div>
                 <details class="small rs-alt"><summary>Runner address</summary><input class="input" data-url="local" value="${esc(localUrl)}"></details></li>
