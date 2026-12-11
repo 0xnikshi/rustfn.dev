@@ -17,7 +17,7 @@ graded by the real compiler, right in your browser. Nothing to install.
 
 <br>
 
-![45 labs](https://img.shields.io/badge/labs-45-f46a2a?style=flat-square)
+![54 labs](https://img.shields.io/badge/labs-54-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
@@ -51,7 +51,7 @@ Every lab is a tiny program with one question. **Predict** the answer, **step** 
 
 ## Labs
 
-45 labs in 8 categories, from your first move to `select!` cancellation.
+54 labs in 9 categories, from your first move to `select!` cancellation and what your types look like in memory.
 
 | | Category | Labs |
 | :-: | --- | --- |
@@ -63,6 +63,7 @@ Every lab is a tiny program with one question. **Predict** the answer, **step** 
 | 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` |
 | 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics |
 | ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser |
+| 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` |
 
 Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://0xnikshi.github.io/rustfn.dev/#/lab/deadlock/broken/5).
 
@@ -188,7 +189,7 @@ Moves and borrows are checked at compile time and erased, so there's nothing to 
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 45 labs, 91 variants
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 54 labs, 111 variants
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground
 ```

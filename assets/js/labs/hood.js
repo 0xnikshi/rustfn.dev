@@ -1,0 +1,901 @@
+RF.category("hood", "Under the hood", "Sizes, layouts, pointers and state machines: what your types actually look like in memory.", "eye");
+
+
+/* ------------------------------------------------------------------ layout and padding */
+RF.lab({
+  id: "layout-padding", cat: "hood", title: "Size, alignment and padding",
+  q: "`Packet { a: u8, b: u32, c: u8 }` holds 6 bytes of data. What does `size_of::<Packet>()` print?",
+  opts: ["6: the sum of the fields", "8: the fields are packed as `b a c` and rounded up to a multiple of 4", "12: one 4-byte slot per field"],
+  ans: 1,
+  why: "A `u32` must start at an address divisible by 4, so the struct has alignment 4 and its size must be a multiple of 4. Rust's default layout may reorder fields: putting `b` first and the two `u8`s after it needs 6 bytes, rounded up to 8. With `#[repr(C)]` the declared order is kept and the size grows to 12.",
+  key: "Every type has an alignment. Padding keeps fields aligned, and Rust reorders fields to waste less of it unless you ask for `repr(C)`.",
+  explain: `<p>Each type has an <b>alignment</b>: the addresses it may start at must be a multiple of it. <code>u8</code> has alignment 1, <code>u32</code> 4, <code>u64</code> 8. A struct's alignment is the largest of its fields', and its size is always a multiple of that alignment, so that every element of an array <code>[Packet; N]</code> stays aligned.</p>
+<p>To keep fields aligned, the compiler inserts <b>padding</b>: unused bytes, shown as <code>··</code> in the Memory view. In declaration order, <code>a</code> takes 1 byte, then 3 bytes of padding so <code>b</code> starts at offset 4, then <code>c</code> at offset 8, then 3 more bytes to reach a multiple of 4. That's 12 bytes for 6 bytes of data.</p>
+<p>The default layout, <code>repr(Rust)</code>, makes no promise about field order, so the compiler can sort fields to cut padding. Today it places <code>b</code> first and gets 8 bytes. Don't rely on the exact order: it can change between compiler versions.</p>
+<p>Use <code>#[repr(C)]</code> when the layout must be fixed: passing structs to C (FFI), reading binary formats, or sharing memory with other programs. It keeps the declaration order and C's padding rules. If you write <code>repr(C)</code> structs, ordering fields from largest to smallest alignment avoids most of the padding by hand.</p>`,
+  variants: [
+    {
+      id: "rust", name: "repr(Rust)",
+      code: `use std::mem::{align_of, size_of};
+
+struct Packet {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+
+fn main() {
+    let p = Packet { a: 1, b: 2, c: 3 };
+    println!("align: {}", align_of::<Packet>());
+    println!("size: {}", size_of::<Packet>());
+    println!("sum: {}", p.a as u32 + p.b + p.c as u32);
+}`,
+      steps: [
+        S(10, [f("main", [v("p", "Packet", "val", "{ a: 1, b: 2, c: 3 }")])], [],
+          { n: "`p` lives entirely on `main`'s stack. Its fields hold 1 + 4 + 1 = 6 bytes of data." }),
+        S(11, [f("main", [v("p", "Packet", "val", "{ a: 1, b: 2, c: 3 }")])], [],
+          { o: "align: 4", n: "A struct's alignment is the largest alignment of its fields. `b: u32` needs an address divisible by 4, so `Packet` does too." }),
+        S(12, [f("main", [v("p", "Packet", "val", "b b b b a c ·· ··")])], [],
+          { o: "size: 8", n: "The default layout lets rustc reorder fields. It puts `b` at offset 0, `a` at 4 and `c` at 5. That's 6 bytes, and the size must be a multiple of 4, so 2 bytes of padding make it 8." }),
+        S(13, [f("main", [v("p", "Packet", "val", "b b b b a c ·· ··")])], [],
+          { o: "sum: 6", n: "Field access doesn't care about the order in memory. The compiler knows each field's offset and reads it directly." }),
+        S(14, [f("main", [v("p", "Packet", "dropped")])], [], { n: "`p` is popped off the stack. Nothing to free." }),
+      ],
+    },
+    {
+      id: "repr-c", name: "repr(C)",
+      code: `use std::mem::{align_of, offset_of, size_of};
+
+#[repr(C)]
+struct Packet {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+
+fn main() {
+    let p = Packet { a: 1, b: 2, c: 3 };
+    println!("align: {}", align_of::<Packet>());
+    println!("size: {}", size_of::<Packet>());
+    println!("offsets: a {} b {} c {}", offset_of!(Packet, a), offset_of!(Packet, b), offset_of!(Packet, c));
+    println!("sum: {}", p.a as u32 + p.b + p.c as u32);
+}`,
+      err: {
+        kind: "note", lines: [3, 13],
+        text: `note: same three fields, but 12 bytes instead of 8.
+      #[repr(C)] keeps the declared order a, b, c, so 3 bytes of padding
+      go after a (to align b) and 3 more after c (to round up to 4).`,
+      },
+      steps: [
+        S(11, [f("main", [v("p", "Packet", "val", "{ a: 1, b: 2, c: 3 }")])], [],
+          { n: "Same fields and values. `#[repr(C)]` tells rustc to lay them out the way a C compiler would." }),
+        S(12, [f("main", [v("p", "Packet", "val", "{ a: 1, b: 2, c: 3 }")])], [],
+          { o: "align: 4", n: "Alignment doesn't change: it still comes from `b: u32`." }),
+        S(13, [f("main", [v("p", "Packet", "val", "a ·· ·· ·· b b b b c ·· ·· ··")])], [],
+          { o: "size: 12", n: "No reordering allowed. `a` sits at offset 0, then 3 bytes of padding so `b` starts at 4, then `c` at 8, then 3 bytes to make the size a multiple of 4. Half the struct is padding." }),
+        S(14, [f("main", [v("p", "Packet", "val", "a ·· ·· ·· b b b b c ·· ·· ··")])], [],
+          { o: "offsets: a 0 b 4 c 8", n: "`offset_of!` confirms it. With `repr(C)` these offsets are guaranteed, which is what C code on the other side of an FFI call expects." }),
+        S(15, [f("main", [v("p", "Packet", "val", "a ·· ·· ·· b b b b c ·· ·· ··")])], [], { o: "sum: 6" }),
+        S(16, [f("main", [v("p", "Packet", "dropped")])], [], { n: "If you control the C side too, declaring `b` first would get this down to 8 bytes by hand." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ niche optimization */
+RF.lab({
+  id: "niche", cat: "hood", title: "Option<Box<T>> costs nothing",
+  q: "`Box<i32>` is 8 bytes. How big is `Option<Box<i32>>`?",
+  opts: ["8: `None` is stored as the null pointer", "9: 8 bytes of pointer plus a 1-byte tag", "16: a tag, padded to 8 bytes, plus the pointer"],
+  ans: 0,
+  why: "A `Box` is never null, so the all-zero bit pattern is a value the pointer can never hold. Rust uses that spare value, called a *niche*, to mean `None`. No separate tag is needed, so the `Option` is the same 8 bytes.",
+  key: "If a type has bit patterns it can never hold, `Option` stores `None` in one of them and costs zero extra bytes.",
+  explain: `<p>An enum normally needs a <b>tag</b> to say which variant it holds. For <code>Option&lt;u64&gt;</code> that's a tag byte, padded to 8 bytes for alignment, plus the 8-byte value: 16 bytes. Every one of the 2<sup>64</sup> bit patterns is a valid <code>u64</code>, so there's nowhere else to put the tag.</p>
+<p>Some types have <b>niches</b>: bit patterns that are never valid values.</p>
+<ul><li><code>Box&lt;T&gt;</code>, <code>&amp;T</code> and <code>&amp;mut T</code> are never null.</li><li><code>NonZero&lt;u64&gt;</code> (also spelled <code>NonZeroU64</code>) is never 0.</li><li><code>bool</code> only uses 0 and 1, and <code>char</code> leaves many values unused.</li></ul>
+<p>For those, the compiler encodes <code>None</code> as the forbidden value, so <code>Option&lt;T&gt;</code> has the same size as <code>T</code>. For <code>Option&lt;Box&lt;T&gt;&gt;</code> and <code>Option&lt;&amp;T&gt;</code> this is guaranteed by the language, and it's what makes <code>Option&lt;&amp;T&gt;</code> the safe version of a nullable C pointer.</p>
+<p>So you never pay for <code>Option</code> around a pointer. If you have a count or ID that can't be 0, <code>NonZero</code> gets you the same saving.</p>`,
+  variants: [
+    {
+      id: "works", name: "Niche",
+      code: `use std::mem::size_of;
+use std::num::NonZero;
+
+fn main() {
+    let some: Option<Box<i32>> = Some(Box::new(7));
+    let none: Option<Box<i32>> = None;
+    println!("Box<i32>: {}", size_of::<Box<i32>>());
+    println!("Option<Box<i32>>: {}", size_of::<Option<Box<i32>>>());
+    println!("Option<&u8>: {}", size_of::<Option<&u8>>());
+    println!("Option<NonZero<u64>>: {}", size_of::<Option<NonZero<u64>>>());
+    println!("{:?} {:?}", some, none);
+}`,
+      steps: [
+        S(5, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1")])], [hp("h1", "i32", "7", "4 bytes")],
+          { n: "`Box::new(7)` puts the `i32` on the heap. `some` is just the 8-byte pointer to it: there's no tag next to it." }),
+        S(6, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { n: "`None` is stored as the null pointer. A real `Box` can never be null, so 0 is free to mean \"nothing here\"." }),
+        S(7, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { o: "Box<i32>: 8", n: "A `Box` is one pointer: 8 bytes on a 64-bit machine." }),
+        S(8, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { o: "Option<Box<i32>>: 8", n: "Same size. Checking for `None` is a compare against 0, just like a null check in C, but the compiler makes you do it." }),
+        S(9, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { o: "Option<&u8>: 8", n: "References are never null either, so `Option<&T>` gets the same niche." }),
+        S(10, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { o: "Option<NonZero<u64>>: 8", n: "`NonZero<u64>` is an integer that can't be 0, so 0 becomes `None`. No pointer involved." }),
+        S(11, [f("main", [v("some", "Option<Box<i32>>", "own", "ptr → 0x…", "h1"), v("none", "Option<Box<i32>>", "val", "0x0 (null)")])], [hp("h1", "i32", "7", "4 bytes")],
+          { o: "Some(7) None" }),
+        S(12, [f("main", [v("some", "Option<Box<i32>>", "dropped"), v("none", "Option<Box<i32>>", "dropped")])], [hp("h1", "i32", "7", "4 bytes", "freed")],
+          { n: "Dropping `some` frees the box. Dropping `none` does nothing: there's no allocation behind a null pointer." }),
+      ],
+    },
+    {
+      id: "no-niche", name: "No niche",
+      code: `use std::mem::size_of;
+
+fn main() {
+    let some: Option<u64> = Some(0);
+    let none: Option<u64> = None;
+    println!("u64: {}", size_of::<u64>());
+    println!("Option<u64>: {}", size_of::<Option<u64>>());
+    println!("{:?} {:?}", some, none);
+}`,
+      err: {
+        kind: "note", lines: [7],
+        text: `note: Option<u64> is 16 bytes, twice the size of u64.
+      Every bit pattern is a valid u64 (Some(0) is a real value),
+      so there's no niche: None needs its own tag, padded to 8 bytes.`,
+      },
+      steps: [
+        S(4, [f("main", [v("some", "Option<u64>", "val", "tag 1 · 7 pad · 0u64")])], [],
+          { n: "`Some(0)` has to be different from `None`, so 0 can't double as the empty value. The `Option` gets a separate tag." }),
+        S(5, [f("main", [v("some", "Option<u64>", "val", "tag 1 · 7 pad · 0u64"), v("none", "Option<u64>", "val", "tag 0 · 7 pad · unused")])], [],
+          { n: "For `None`, the tag is 0 and the 8 value bytes are unused." }),
+        S(6, [f("main", [v("some", "Option<u64>", "val", "tag 1 · 7 pad · 0u64"), v("none", "Option<u64>", "val", "tag 0 · 7 pad · unused")])], [],
+          { o: "u64: 8" }),
+        S(7, [f("main", [v("some", "Option<u64>", "val", "tag 1 · 7 pad · 0u64"), v("none", "Option<u64>", "val", "tag 0 · 7 pad · unused")])], [],
+          { o: "Option<u64>: 16", n: "The tag needs 1 byte, but the `u64` after it must start at a multiple of 8. So 7 bytes of padding, and the total doubles to 16." }),
+        S(8, [f("main", [v("some", "Option<u64>", "val", "tag 1 · 7 pad · 0u64"), v("none", "Option<u64>", "val", "tag 0 · 7 pad · unused")])], [],
+          { o: "Some(0) None", n: "If 0 can never be a valid value in your program, `Option<NonZero<u64>>` would bring this back to 8 bytes." }),
+        S(9, [f("main", [v("some", "Option<u64>", "dropped"), v("none", "Option<u64>", "dropped")])], []),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ fat pointers */
+RF.lab({
+  id: "fat-pointers", cat: "hood", title: "Fat pointers: &str and &[T]",
+  q: "`&i32` is 8 bytes. How big is `&str`?",
+  opts: ["8: a reference is always one pointer", "16: a pointer to the first byte plus a length", "24: the same as `String`"],
+  ans: 1,
+  why: "A `str` has no size known at compile time: it could be 1 byte or a million. So a reference to one carries the length next to the pointer. That's two machine words, 16 bytes. `&[T]` works the same way, with the length counted in elements.",
+  key: "A reference to an unsized type is a fat pointer: address plus extra data. For slices and `str`, the extra data is the length.",
+  explain: `<p>Most types are <code>Sized</code>: the compiler knows how many bytes they take. <code>i32</code> is 4, <code>String</code> is 24 (pointer, capacity, length). A reference to a sized type is a plain address, 8 bytes on a 64-bit machine.</p>
+<p><code>str</code> and <code>[T]</code> are <b>unsized</b>. They mean "some number of bytes" or "some number of <code>T</code>s in a row", and the number isn't part of the type. You can't put one in a local variable, because the compiler couldn't reserve stack space for it. You always handle them through a pointer: <code>&amp;str</code>, <code>&amp;[T]</code>, <code>Box&lt;str&gt;</code>.</p>
+<p>That pointer is <b>fat</b>: an address plus a length, 16 bytes. Slicing is cheap because of it. <code>&amp;s[6..]</code> copies nothing: it points into the middle of the <code>String</code>'s heap buffer and records how many bytes to look at. <code>&amp;v[1..3]</code> does the same for a <code>Vec</code>.</p>
+<p><code>&amp;dyn Trait</code> is also 16 bytes, but its second word is a vtable pointer instead of a length. The Trait objects lab covers that one.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::mem::size_of;
+
+fn main() {
+    let s = String::from("hello world");
+    let word: &str = &s[6..];
+    let v = vec![10, 20, 30, 40];
+    let mid: &[i32] = &v[1..3];
+    println!("&i32: {}", size_of::<&i32>());
+    println!("&str: {}", size_of::<&str>());
+    println!("&[i32]: {}", size_of::<&[i32]>());
+    println!("{word} has len {}", word.len());
+    println!("{mid:?} has len {}", mid.len());
+}`,
+      steps: [
+        S(4, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "A `String` is three words on the stack (pointer, capacity, length) that own a buffer on the heap." }),
+        S(5, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "`&s[6..]` doesn't copy anything. `word` points at byte 6 of the same buffer, where `\"world\"` starts, and stores the length 5 next to the pointer." }),
+        S(6, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { n: "A `Vec<i32>` has the same shape as a `String`: three words pointing at a heap buffer." }),
+        S(7, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { n: "`&v[1..3]` is a pointer to element 1 and a length of 2. For slices the length counts elements, not bytes." }),
+        S(8, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { o: "&i32: 8", n: "An `i32` is always 4 bytes, so a reference to one only needs the address." }),
+        S(9, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { o: "&str: 16", n: "Address plus length: two words. No capacity, because a `&str` can't grow." }),
+        S(10, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { o: "&[i32]: 16", n: "Same layout for any slice. `&str` is really a `&[u8]` that promises valid UTF-8." }),
+        S(11, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { o: "world has len 5", n: "`word.len()` reads the length straight out of the fat pointer. No scanning for a terminator like C's `strlen`." }),
+        S(12, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
+          { o: "[20, 30] has len 2" }),
+        S(13, [f("main", [v("s", "String", "dropped"), v("word", "&str", "end", "borrow over"), v("v", "Vec<i32>", "dropped"), v("mid", "&[i32]", "end", "borrow over")])],
+          [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11", "freed"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4", "freed")],
+          { n: "The slices own nothing, so dropping them frees nothing. `s` and `v` free their buffers." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let s = String::from("hello world");
+    let word: str = s[6..];
+    println!("{}", word.len());
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0277]: the size for values of type \`str\` cannot be known at compilation time
+ --> src/main.rs:3:9
+  |
+3 |     let word: str = s[6..];
+  |         ^^^^ doesn't have a size known at compile-time
+  |
+  = help: the trait \`Sized\` is not implemented for \`str\`
+  = note: all local variables must have a statically known size
+help: consider borrowing here
+  |
+3 |     let word: &str = s[6..];
+  |               +`,
+      },
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")]),
+        S(3, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "str", "bad", "? bytes")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11")],
+          { n: "`s[6..]` without `&` is the `str` itself: \"some bytes\", with no length in the type. The compiler has to reserve a fixed number of stack bytes for `word` and can't. Add `&` to get a 16-byte fat pointer instead." }),
+      ],
+    },
+  ],
+});
+
+
+/* ------------------------------------------------------------------ vec-growth */
+{
+  const vec = (val, to) => v("v", "Vec<i32>", "own", val, to);
+  const x = (n) => v("x", "i32", "val", String(n));
+  const b4 = (val, s = "live") => hp("h1", "[i32; 4]", val, s === "freed" ? "old buffer · 16 bytes" : "16 bytes", s);
+  const b8 = (val, len) => hp("h2", "[i32; 8]", val, `len ${len} · cap 8 · 32 bytes`);
+  const c5 = (val, len, s = "live") => hp("h1", "[i32; 5]", val, `len ${len} · cap 5 · 20 bytes`, s);
+
+  RF.lab({
+    id: "vec-growth", cat: "hood", title: "How a Vec grows",
+    q: "You push 5 numbers into `Vec::new()`. How many times does the `Vec` ask the allocator for memory?",
+    opts: ["5 times, once per `push`", "2 times: a buffer of 4, then a buffer of 8", "Once, the first `push` reserves plenty"],
+    ans: 1,
+    why: "`Vec::new()` allocates nothing. The first `push` allocates room for 4 `i32`s. Pushes 2 to 4 fit. The 5th push finds the buffer full, so the `Vec` doubles its capacity: a new buffer of 8, the 4 elements copied over, the old buffer freed.",
+    key: "A `Vec` grows by doubling, so most pushes are cheap. If you know the size up front, `Vec::with_capacity` makes it one allocation.",
+    explain: `<p>A <code>Vec&lt;T&gt;</code> is three words on the stack: a pointer to a heap buffer, a <b>length</b> (elements in use) and a <b>capacity</b> (elements the buffer can hold). <code>push</code> writes into the next free slot. Only when <code>len == capacity</code> does it need a bigger buffer.</p>
+<p>Growing means: allocate a buffer twice as big, copy the elements, free the old one. Because capacity doubles (4, 8, 16, 32, ...), pushing <i>n</i> elements copies fewer than 2<i>n</i> elements in total. That's why <code>push</code> is cheap on average even though a single push can be slow.</p>
+<p>The move to a new buffer is also why the borrow checker rejects a reference into a <code>Vec</code> held across a <code>push</code>: the reference would point into the freed buffer. The <b>Borrowing into a Vec</b> lab (<code>vec-push</code>) shows that error.</p>
+<p>The exact growth rule is a detail of the standard library, not a language guarantee. What is guaranteed: <code>Vec::with_capacity(n)</code> gives room for at least <code>n</code> elements, so the first <code>n</code> pushes never reallocate.</p>`,
+    variants: [
+      {
+        id: "works", name: "Vec::new",
+        code: `fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    println!("len {} cap {}", v.len(), v.capacity());
+    for x in 1..=5 {
+        v.push(x);
+        println!("len {} cap {}", v.len(), v.capacity());
+    }
+}`,
+        steps: [
+          S(2, [f("main", [vec("len 0 · cap 0")])], [],
+            { n: "`Vec::new()` doesn't touch the heap. The pointer is a placeholder, and len and capacity are both 0." }),
+          S(3, [f("main", [vec("len 0 · cap 0")])], [], { o: "len 0 cap 0" }),
+          S(5, [f("main", [vec("len 1 · cap 4", "h1"), x(1)])], [b4("[1, _, _, _]")],
+            { n: "The first `push` has nowhere to write, so it allocates. For small types like `i32`, std starts at 4 slots: 16 bytes." }),
+          S(6, [f("main", [vec("len 1 · cap 4", "h1"), x(1)])], [b4("[1, _, _, _]")], { o: "len 1 cap 4" }),
+          S(6, [f("main", [vec("len 2 · cap 4", "h1"), x(2)])], [b4("[1, 2, _, _]")],
+            { o: "len 2 cap 4", n: "There was a free slot. `push` writes the value and bumps `len`. No allocation." }),
+          S(6, [f("main", [vec("len 3 · cap 4", "h1"), x(3)])], [b4("[1, 2, 3, _]")], { o: "len 3 cap 4" }),
+          S(6, [f("main", [vec("len 4 · cap 4", "h1"), x(4)])], [b4("[1, 2, 3, 4]")],
+            { o: "len 4 cap 4", n: "The buffer is now full: `len == cap`." }),
+          S(5, [f("main", [vec("len 5 · cap 8", "h2"), x(5)])], [b4("[1, 2, 3, 4]", "freed"), b8("[1, 2, 3, 4, 5, _, _, _]", 5)],
+            { n: "No room for 5. The `Vec` allocates a buffer of 8 (double), copies the 4 elements, frees the old buffer, then writes `5`. Any reference into the old buffer would now dangle." }),
+          S(6, [f("main", [vec("len 5 · cap 8", "h2"), x(5)])], [b8("[1, 2, 3, 4, 5, _, _, _]", 5)],
+            { o: "len 5 cap 8", n: "Three more pushes would fit before the next growth, to 16." }),
+          S(8, [f("main", [v("v", "Vec<i32>", "dropped")])], [hp("h2", "[i32; 8]", "[1, 2, 3, 4, 5, _, _, _]", "len 5 · cap 8 · 32 bytes", "freed")],
+            { n: "Two allocations in total, one copy of 4 elements." }),
+        ],
+      },
+      {
+        id: "with-capacity", name: "with_capacity",
+        code: `fn main() {
+    let mut v: Vec<i32> = Vec::with_capacity(5);
+    println!("len {} cap {}", v.len(), v.capacity());
+    for x in 1..=5 {
+        v.push(x);
+        println!("len {} cap {}", v.len(), v.capacity());
+    }
+}`,
+        steps: [
+          S(2, [f("main", [vec("len 0 · cap 5", "h1")])], [c5("[_, _, _, _, _]", 0)],
+            { n: "`with_capacity(5)` allocates room for 5 `i32`s right away: 20 bytes. Nothing is in it yet." }),
+          S(3, [f("main", [vec("len 0 · cap 5", "h1")])], [c5("[_, _, _, _, _]", 0)], { o: "len 0 cap 5" }),
+          S(6, [f("main", [vec("len 1 · cap 5", "h1"), x(1)])], [c5("[1, _, _, _, _]", 1)],
+            { o: "len 1 cap 5", n: "Each `push` fills the next slot. Capacity stays 5." }),
+          S(6, [f("main", [vec("len 2 · cap 5", "h1"), x(2)])], [c5("[1, 2, _, _, _]", 2)], { o: "len 2 cap 5" }),
+          S(6, [f("main", [vec("len 3 · cap 5", "h1"), x(3)])], [c5("[1, 2, 3, _, _]", 3)], { o: "len 3 cap 5" }),
+          S(6, [f("main", [vec("len 4 · cap 5", "h1"), x(4)])], [c5("[1, 2, 3, 4, _]", 4)], { o: "len 4 cap 5" }),
+          S(6, [f("main", [vec("len 5 · cap 5", "h1"), x(5)])], [c5("[1, 2, 3, 4, 5]", 5)],
+            { o: "len 5 cap 5", n: "The 5th push still fits. One allocation, no copies, and the buffer has no unused slots." }),
+          S(8, [f("main", [v("v", "Vec<i32>", "dropped")])], [c5("[1, 2, 3, 4, 5]", 5, "freed")]),
+        ],
+      },
+    ],
+  });
+}
+
+/* ------------------------------------------------------------------ mono-vs-dyn */
+{
+  const SHAPES = `trait Shape {
+    fn area(&self) -> f64;
+}
+
+struct Circle { r: f64 }
+struct Square { side: f64 }
+
+impl Shape for Circle {
+    fn area(&self) -> f64 { 3.0 * self.r * self.r }
+}
+impl Shape for Square {
+    fn area(&self) -> f64 { self.side * self.side }
+}
+`;
+  const circles = () => v("circles", "[Circle; 2]", "val", "[Circle { r: 1.0 }, Circle { r: 2.0 }]");
+  const squares = () => v("squares", "[Square; 1]", "val", "[Square { side: 3.0 }]");
+  const mixed = () => v("mixed", "[&dyn Shape; 2]", "ref", "[(●, Circle vtable), (●, Square vtable)]", "@circles @squares");
+  const sum = (n) => v("sum", "f64", "val", n);
+
+  RF.lab({
+    id: "mono-vs-dyn", cat: "hood", title: "Generics are copied, dyn is looked up",
+    q: "`total<T: Shape>` is called with `&[Circle]` and with `&[Square]`. How many copies of `total` end up in the binary?",
+    opts: ["One, shared by every type", "Two: `total::<Circle>` and `total::<Square>`, each compiled separately", "One per call site, so it depends on how often you call it"],
+    ans: 1,
+    why: "The compiler *monomorphizes* generics: for every concrete type a generic function is used with, it writes a separate copy with `T` replaced by that type. Two types, two functions. Calling it twice with `Circle` reuses the same copy.",
+    key: "Generics: one copy per type, direct calls, bigger binary. `dyn`: one copy for all types, a vtable lookup per call.",
+    explain: `<p><b>Static dispatch.</b> <code>total::&lt;Circle&gt;</code> and <code>total::&lt;Square&gt;</code> are two different functions in the compiled program. Inside each one the type is known, so <code>s.area()</code> is a direct call that the optimizer can inline. The cost is code size: ten types means ten copies.</p>
+<p><b>Dynamic dispatch.</b> <code>total_dyn</code> exists once. Each <code>&amp;dyn Shape</code> is a fat pointer (data + vtable), and <code>s.area()</code> looks up the function in the vtable at runtime. That lets one slice hold a <code>Circle</code> and a <code>Square</code> side by side, which a generic <code>&amp;[T]</code> can't. The <b>Trait objects</b> lab shows the vtable in detail.</p>
+<p><code>-&gt; impl Shape</code> is static too: it means "one concrete type, which I won't name". So a function can't return a <code>Circle</code> from one branch and a <code>Square</code> from the other. Returning <code>Box&lt;dyn Shape&gt;</code> fixes that, at the cost of a heap allocation per value.</p>`,
+    variants: [
+      {
+        id: "works", name: "Generic vs dyn",
+        code: `${SHAPES}
+fn total<T: Shape>(items: &[T]) -> f64 {
+    let mut sum = 0.0;
+    for s in items {
+        sum += s.area();
+    }
+    sum
+}
+
+fn total_dyn(items: &[&dyn Shape]) -> f64 {
+    let mut sum = 0.0;
+    for s in items {
+        sum += s.area();
+    }
+    sum
+}
+
+fn main() {
+    let circles = [Circle { r: 1.0 }, Circle { r: 2.0 }];
+    let squares = [Square { side: 3.0 }];
+    println!("circles: {}", total(&circles));
+    println!("squares: {}", total(&squares));
+    let mixed: [&dyn Shape; 2] = [&circles[0], &squares[0]];
+    println!("mixed: {}", total_dyn(&mixed));
+}`,
+        steps: [
+          S(33, [f("main", [circles(), squares()])], [],
+            { n: "Two arrays on the stack. No heap in this program: the lesson is about which *functions* exist." }),
+          S(16, [f("total::<Circle>", [v("items", "&[Circle]", "ref", "len 2", "@circles"), sum("0")]), f("main", [circles(), squares()])], [],
+            { n: "This frame is `total::<Circle>`: a copy of `total` the compiler wrote with every `T` replaced by `Circle`." }),
+          S(18, [f("total::<Circle>", [v("items", "&[Circle]", "ref", "len 2", "@circles"), v("s", "&Circle", "ref", "element 0", "@circles"), sum("3")]), f("main", [circles(), squares()])], [],
+            { n: "`s` is a plain `&Circle`, so `s.area()` is a direct call to `Circle::area`. No lookup, and the optimizer can inline it." }),
+          S(20, [f("total::<Circle>", [v("items", "&[Circle]", "ref", "len 2", "@circles"), sum("15")]), f("main", [circles(), squares()])], [],
+            { n: "3 + 12 = 15." }),
+          S(34, [f("main", [circles(), squares()])], [], { o: "circles: 15" }),
+          S(16, [f("total::<Square>", [v("items", "&[Square]", "ref", "len 1", "@squares"), sum("0")]), f("main", [circles(), squares()])], [],
+            { n: "Same source lines, different function: `total::<Square>` is a second copy in the binary, with direct calls to `Square::area`." }),
+          S(20, [f("total::<Square>", [v("items", "&[Square]", "ref", "len 1", "@squares"), sum("9")]), f("main", [circles(), squares()])], []),
+          S(35, [f("main", [circles(), squares()])], [], { o: "squares: 9" }),
+          S(36, [f("main", [circles(), squares(), mixed()])], [],
+            { n: "A generic `&[T]` needs every element to be the same `T`. To mix types, each element becomes a `&dyn Shape`: a pointer to the data plus a pointer to that type's vtable." }),
+          S(26, [f("total_dyn", [v("items", "&[&dyn Shape]", "ref", "len 2", "@mixed"), v("s", "&&dyn Shape", "ref", "element 0", "@mixed"), sum("3")]), f("main", [circles(), squares(), mixed()])], [],
+            { n: "There's only one `total_dyn`. It doesn't know what `s` is, so `s.area()` reads the function address from the vtable and calls through it." }),
+          S(28, [f("total_dyn", [v("items", "&[&dyn Shape]", "ref", "len 2", "@mixed"), sum("12")]), f("main", [circles(), squares(), mixed()])], [],
+            { n: "Circle 3 + Square 9 = 12, both through one function." }),
+          S(37, [f("main", [circles(), squares(), mixed()])], [], { o: "mixed: 12" }),
+        ],
+      },
+      {
+        id: "impl-broken", name: "impl Shape, two types",
+        code: `${SHAPES}
+fn make(round: bool) -> impl Shape {
+    if round {
+        Circle { r: 1.0 }
+    } else {
+        Square { side: 2.0 }
+    }
+}
+
+fn main() {
+    let a = make(true);
+    let b = make(false);
+    println!("a: {}, b: {}", a.area(), b.area());
+}`,
+        err: {
+          kind: "compile", lines: [19],
+          text: `error[E0308]: \`if\` and \`else\` have incompatible types
+  --> src/main.rs:19:9
+   |
+16 | /     if round {
+17 | |         Circle { r: 1.0 }
+   | |         ----------------- expected because of this
+18 | |     } else {
+19 | |         Square { side: 2.0 }
+   | |         ^^^^^^^^^^^^^^^^^^^^ expected \`Circle\`, found \`Square\`
+20 | |     }
+   | |_____- \`if\` and \`else\` have incompatible types
+   |
+help: you could change the return type to be a boxed trait object
+   |
+15 - fn make(round: bool) -> impl Shape {
+15 + fn make(round: bool) -> Box<dyn Shape> {
+   |`,
+        },
+        steps: [],
+      },
+      {
+        id: "boxed", name: "Box<dyn Shape>",
+        code: `${SHAPES}
+fn make(round: bool) -> Box<dyn Shape> {
+    if round {
+        Box::new(Circle { r: 1.0 })
+    } else {
+        Box::new(Square { side: 2.0 })
+    }
+}
+
+fn main() {
+    let a = make(true);
+    let b = make(false);
+    println!("a: {}, b: {}", a.area(), b.area());
+}`,
+        steps: [
+          S(17, [f("make", [v("round", "bool", "val", "true")]), f("main", [v("a", "Box<dyn Shape>", "uninit")])], [hp("h1", "Circle", "Circle { r: 1.0 }", "8 bytes")],
+            { n: "The `Circle` is moved to the heap. The box is turned into a `Box<dyn Shape>`: data pointer plus `Circle`'s vtable." }),
+          S(24, [f("main", [v("a", "Box<dyn Shape>", "own", "(●, Circle vtable)", "h1"), v("b", "Box<dyn Shape>", "uninit")])], [hp("h1", "Circle", "Circle { r: 1.0 }", "8 bytes")]),
+          S(19, [f("make", [v("round", "bool", "val", "false")]), f("main", [v("a", "Box<dyn Shape>", "own", "(●, Circle vtable)", "h1"), v("b", "Box<dyn Shape>", "uninit")])],
+            [hp("h1", "Circle", "Circle { r: 1.0 }", "8 bytes"), hp("h2", "Square", "Square { side: 2.0 }", "8 bytes")],
+            { n: "The other branch returns a `Square`, also boxed. Both branches now have the same type, `Box<dyn Shape>`, so `make` compiles." }),
+          S(26, [f("main", [v("a", "Box<dyn Shape>", "own", "(●, Circle vtable)", "h1"), v("b", "Box<dyn Shape>", "own", "(●, Square vtable)", "h2")])],
+            [hp("h1", "Circle", "Circle { r: 1.0 }", "8 bytes"), hp("h2", "Square", "Square { side: 2.0 }", "8 bytes")],
+            { o: "a: 3, b: 4", n: "Each `area()` call goes through its box's vtable." }),
+          S(27, [f("main", [v("a", "Box<dyn Shape>", "dropped"), v("b", "Box<dyn Shape>", "dropped")])],
+            [hp("h1", "Circle", "Circle { r: 1.0 }", "8 bytes", "freed"), hp("h2", "Square", "Square { side: 2.0 }", "8 bytes", "freed")],
+            { n: "The price of the fix: one heap allocation per shape, freed when the boxes are dropped." }),
+        ],
+      },
+    ],
+  });
+}
+
+/* ------------------------------------------------------------------ cow */
+{
+  const owned = (s = "live", id = "h1") => hp(id, "String", "\"hello_world\"", "11 bytes", s);
+  RF.lab({
+    id: "cow", cat: "hood", title: "Cow: borrow until you must own",
+    q: "`normalize(\"hello\")` has no spaces to replace. Does the call allocate?",
+    opts: ["Yes, a `Cow<str>` always holds a `String`", "No, it returns `Cow::Borrowed`, a reference to the input", "Yes, but the `String` is freed before the function returns"],
+    ans: 1,
+    why: "`Cow<str>` is an enum with two variants: `Borrowed(&str)` and `Owned(String)`. When nothing needs to change, `normalize` hands back the input reference wrapped in `Cow::Borrowed`. Only the input with a space gets a new `String`.",
+    key: "`Cow` (clone on write) lets a function return a borrow on the fast path and pay for an allocation only when it has to change the data.",
+    explain: `<p><code>Cow&lt;'a, str&gt;</code> is <code>enum Cow { Borrowed(&amp;'a str), Owned(String) }</code>. Both variants deref to <code>&amp;str</code>, so the caller can print it, compare it or pass it on without caring which one it got.</p>
+<p>This pays off when most inputs are already fine: sanitizing names, escaping HTML, normalizing paths. If 99 of 100 strings need no change, you make 1 allocation instead of 100.</p>
+<p>When you do need to change it, <code>cow.to_mut()</code> clones a borrowed value into an owned one first (the "clone on write"), and <code>cow.into_owned()</code> gives you a <code>String</code> either way.</p>
+<p>String literals like <code>"hello"</code> live in the program's static memory, not on the heap. That's why the heap column stays empty for the borrowed case.</p>`,
+    variants: [
+      {
+        id: "works", name: "Cow",
+        code: `use std::borrow::Cow;
+
+fn normalize(input: &str) -> Cow<'_, str> {
+    if input.contains(' ') {
+        Cow::Owned(input.replace(' ', "_"))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+fn main() {
+    let a = normalize("hello");
+    let b = normalize("hello world");
+    println!("{a} borrowed: {}", matches!(a, Cow::Borrowed(_)));
+    println!("{b} borrowed: {}", matches!(b, Cow::Borrowed(_)));
+}`,
+        steps: [
+          S(7, [f("normalize", [v("input", "&str", "ref", "\"hello\" (static)")]), f("main", [v("a", "Cow<str>", "uninit")])], [],
+            { n: "No space, nothing to change. `Cow::Borrowed(input)` just wraps the reference. Nothing is allocated." }),
+          S(12, [f("main", [v("a", "Cow<str>", "ref", "Borrowed(\"hello\")"), v("b", "Cow<str>", "uninit")])], [],
+            { n: "`a` points at the string literal in static memory. The heap is still empty." }),
+          S(5, [f("normalize", [v("input", "&str", "ref", "\"hello world\" (static)")]), f("main", [v("a", "Cow<str>", "ref", "Borrowed(\"hello\")"), v("b", "Cow<str>", "uninit")])], [owned()],
+            { n: "This input has a space. `replace` builds a new `String` on the heap, and `Cow::Owned` takes ownership of it." }),
+          S(13, [f("main", [v("a", "Cow<str>", "ref", "Borrowed(\"hello\")"), v("b", "Cow<str>", "own", "Owned(●)", "h1")])], [owned()],
+            { n: "Two calls, one allocation. `a` and `b` have the same type, but `b` owns its data." }),
+          S(14, [f("main", [v("a", "Cow<str>", "ref", "Borrowed(\"hello\")"), v("b", "Cow<str>", "own", "Owned(●)", "h1")])], [owned()],
+            { o: "hello borrowed: true", n: "`{a}` works without matching: `Cow<str>` derefs to `&str`. `matches!` tells us which variant it is." }),
+          S(15, [f("main", [v("a", "Cow<str>", "ref", "Borrowed(\"hello\")"), v("b", "Cow<str>", "own", "Owned(●)", "h1")])], [owned()],
+            { o: "hello_world borrowed: false" }),
+          S(16, [f("main", [v("a", "Cow<str>", "dropped"), v("b", "Cow<str>", "dropped")])], [owned("freed")],
+            { n: "Dropping `b` frees its `String`. Dropping `a` frees nothing: it only borrowed." }),
+        ],
+      },
+      {
+        id: "always-string", name: "Always String",
+        code: `fn normalize(input: &str) -> String {
+    input.replace(' ', "_")
+}
+
+fn main() {
+    let a = normalize("hello");
+    let b = normalize("hello world");
+    println!("{a}");
+    println!("{b}");
+}`,
+        err: {
+          kind: "note", lines: [2],
+          text: "Same text out, but every call allocates a new String, even when nothing was replaced: 2 allocations instead of 1.",
+        },
+        steps: [
+          S(2, [f("normalize", [v("input", "&str", "ref", "\"hello\" (static)")]), f("main", [v("a", "String", "uninit")])], [hp("h1", "String", "\"hello\"", "5 bytes")],
+            { n: "There's no space to replace, but `replace` always builds a new `String`. The heap gets a copy of `\"hello\"` for nothing." }),
+          S(6, [f("main", [v("a", "String", "own", null, "h1"), v("b", "String", "uninit")])], [hp("h1", "String", "\"hello\"", "5 bytes")]),
+          S(2, [f("normalize", [v("input", "&str", "ref", "\"hello world\" (static)")]), f("main", [v("a", "String", "own", null, "h1"), v("b", "String", "uninit")])],
+            [hp("h1", "String", "\"hello\"", "5 bytes"), owned("live", "h2")],
+            { n: "This one really needs a new string." }),
+          S(8, [f("main", [v("a", "String", "own", null, "h1"), v("b", "String", "own", null, "h2")])],
+            [hp("h1", "String", "\"hello\"", "5 bytes"), owned("live", "h2")],
+            { o: "hello", n: "Two calls, two allocations. The output is the same as with `Cow`; only the cost differs." }),
+          S(9, [f("main", [v("a", "String", "own", null, "h1"), v("b", "String", "own", null, "h2")])],
+            [hp("h1", "String", "\"hello\"", "5 bytes"), owned("live", "h2")], { o: "hello_world" }),
+          S(10, [f("main", [v("a", "String", "dropped"), v("b", "String", "dropped")])],
+            [hp("h1", "String", "\"hello\"", "5 bytes", "freed"), owned("freed", "h2")]),
+        ],
+      },
+    ],
+  });
+}
+
+
+// Helpers are block-scoped so they cannot clash with other lab files.
+{
+/* ------------------------------------------------------------------ forget and leak */
+const NOISY = `struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+`;
+const nA = (s = "live") => hp("h1", "Noisy", 'Noisy("a")', "16 bytes", s);
+const nB = (s = "live") => hp("h2", "Noisy", 'Noisy("b")', "16 bytes", s);
+
+RF.lab({
+  id: "forget-leak", cat: "hood", title: "Leaking is safe: mem::forget and Box::leak",
+  q: "`std::mem::forget(a)` takes a `Box` whose type has a `Drop` impl. What happens to it?",
+  opts: ["It's dropped right away, like `drop(a)`", "Its destructor never runs and the heap allocation is never freed", "It doesn't compile outside an `unsafe` block"],
+  ans: 1,
+  why: "`forget` takes ownership and then does nothing with it. `drop` is never called, so nothing prints and the 16-byte allocation stays allocated until the process exits. It's a safe function, because leaking memory can't cause undefined behavior.",
+  key: "Leaking is safe in Rust. Destructors usually run, but nothing guarantees they will.",
+  explain: `<p>Rust promises memory safety: no use after free, no double free, no data races. It does not promise that every value gets dropped. A leak just keeps memory allocated. Nothing reads freed memory, so it's not undefined behavior.</p>
+<ul><li><code>std::mem::forget(x)</code> takes ownership of <code>x</code> and skips its destructor.</li><li><code>Box::leak(b)</code> gives up the box on purpose and returns a <code>&amp;'static mut T</code>. The value lives for the rest of the program. It's handy for data you set up once and read everywhere, like a parsed config.</li><li>Safe code can also leak by accident: two <code>Rc</code>s that point to each other keep both counts above zero forever.</li></ul>
+<p>That's why <code>unsafe</code> code must never rely on a destructor running for soundness. The standard library learned this the hard way: an early API for scoped threads was unsound because <code>forget</code> could skip the guard that joined the threads.</p>`,
+  variants: [
+    {
+      id: "drop", name: "drop",
+      code: NOISY + `
+fn main() {
+    let a = Box::new(Noisy("a"));
+    let b = Box::new(Noisy("b"));
+    drop(a);
+    println!("end of main, {} still alive", b.0);
+}`,
+      steps: [
+        S(10, [f("main", [v("a", "Box<Noisy>", "own", null, "h1")])], [nA()],
+          { n: "`Box::new` puts the `Noisy` on the heap. A `&'static str` is a pointer plus a length, so the allocation is 16 bytes." }),
+        S(11, [f("main", [v("a", "Box<Noisy>", "own", null, "h1"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA(), nB()]),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h1")]), f("main", [v("a", "Box<Noisy>", "moved", "moved → drop()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA(), nB()],
+          { o: "drop a", n: "`drop(a)` moves the box into `std::mem::drop`, which ends its scope. The box first runs `Noisy::drop` on the value..." }),
+        S(12, [f("main", [v("a", "Box<Noisy>", "moved", "moved → drop()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("freed"), nB()],
+          { n: "...then frees the allocation." }),
+        S(13, [f("main", [v("a", "Box<Noisy>", "moved", "moved → drop()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("freed"), nB()],
+          { o: "end of main, b still alive" }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h2")]), f("main", [v("a", "Box<Noisy>", "moved", "moved → drop()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("freed"), nB()],
+          { o: "drop b", n: "At the closing brace, `b` goes out of scope and is dropped the same way." }),
+        S(14, [f("main", [v("a", "Box<Noisy>", "moved", "moved → drop()"), v("b", "Box<Noisy>", "dropped")])], [nA("freed"), nB("freed")],
+          { n: "Every allocation was freed and every destructor ran exactly once. This is the normal case." }),
+      ],
+    },
+    {
+      id: "forget", name: "mem::forget",
+      code: NOISY + `
+fn main() {
+    let a = Box::new(Noisy("a"));
+    let b = Box::new(Noisy("b"));
+    std::mem::forget(a);
+    println!("end of main, {} still alive", b.0);
+}`,
+      err: {
+        kind: "note", lines: [12],
+        text: `note: "drop a" is never printed.
+      mem::forget skipped the destructor, and the 16-byte allocation is never freed.
+      This compiles without unsafe and without a warning: leaking is not undefined behavior.`,
+      },
+      steps: [
+        S(10, [f("main", [v("a", "Box<Noisy>", "own", null, "h1")])], [nA()]),
+        S(11, [f("main", [v("a", "Box<Noisy>", "own", null, "h1"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA(), nB()]),
+        S(12, [f("main", [v("a", "Box<Noisy>", "moved", "moved → forget()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("leak"), nB()],
+          { n: "`forget` takes ownership of the box and returns without dropping it. No destructor runs and nobody owns the allocation any more: it's leaked." }),
+        S(13, [f("main", [v("a", "Box<Noisy>", "moved", "moved → forget()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("leak"), nB()],
+          { o: "end of main, b still alive" }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h2")]), f("main", [v("a", "Box<Noisy>", "moved", "moved → forget()"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA("leak"), nB()],
+          { o: "drop b", n: "Only `b` is dropped at the end of `main`. There is no \"drop a\" line." }),
+        S(14, [f("main", [v("a", "Box<Noisy>", "moved", "moved → forget()"), v("b", "Box<Noisy>", "dropped")])], [nA("leak"), nB("freed")],
+          { n: "The leaked 16 bytes stay allocated until the process exits and the OS takes back all its memory. Wasteful, but nothing reads freed memory, so it's safe." }),
+      ],
+    },
+    {
+      id: "leak", name: "Box::leak",
+      code: NOISY + `
+fn main() {
+    let a = Box::new(Noisy("a"));
+    let b = Box::new(Noisy("b"));
+    let r: &'static mut Noisy = Box::leak(a);
+    r.0 = "a (leaked)";
+    println!("{} lives on", r.0);
+    println!("end of main, {} still alive", b.0);
+}`,
+      steps: [
+        S(10, [f("main", [v("a", "Box<Noisy>", "own", null, "h1")])], [nA()]),
+        S(11, [f("main", [v("a", "Box<Noisy>", "own", null, "h1"), v("b", "Box<Noisy>", "own", null, "h2")])], [nA(), nB()]),
+        S(12, [f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "own", null, "h2"), v("r", "&'static mut Noisy", "mut", null, "h1")])], [nA("leak"), nB()],
+          { n: "`Box::leak` consumes the box and hands back a `&'static mut Noisy` to the same allocation. Nothing will ever free it, so the reference is valid for the rest of the program." }),
+        S(13, [f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "own", null, "h2"), v("r", "&'static mut Noisy", "mut", null, "h1")])], [hp("h1", "Noisy", 'Noisy("a (leaked)")', "16 bytes", "leak"), nB()],
+          { n: "Unlike `forget`, you keep access. You can read and write the leaked value through `r`." }),
+        S(14, [f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "own", null, "h2"), v("r", "&'static mut Noisy", "mut", null, "h1")])], [hp("h1", "Noisy", 'Noisy("a (leaked)")', "16 bytes", "leak"), nB()],
+          { o: "a (leaked) lives on" }),
+        S(15, [f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "own", null, "h2"), v("r", "&'static mut Noisy", "mut", null, "h1")])], [hp("h1", "Noisy", 'Noisy("a (leaked)")', "16 bytes", "leak"), nB()],
+          { o: "end of main, b still alive" }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h2")]), f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "own", null, "h2"), v("r", "&'static mut Noisy", "mut", null, "h1")])], [hp("h1", "Noisy", 'Noisy("a (leaked)")', "16 bytes", "leak"), nB()],
+          { o: "drop b", n: "`b` is dropped as usual. Dropping `r` does nothing: a reference doesn't own what it points to." }),
+        S(16, [f("main", [v("a", "Box<Noisy>", "moved", "moved → leak()"), v("b", "Box<Noisy>", "dropped"), v("r", "&'static mut Noisy", "end")])], [hp("h1", "Noisy", 'Noisy("a (leaked)")', "16 bytes", "leak"), nB("freed")],
+          { n: "The leaked value is never dropped. That's the deal you make with `Box::leak`: a `'static` reference in exchange for never getting the memory back." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ future size */
+const fut = (st, l, vars) => f("work() future", vars, { st, l });
+
+RF.lab({
+  id: "future-size", cat: "hood", title: "An async fn is a state machine",
+  q: "`work()` keeps a `[u8; 1024]` alive across an `.await`. How big is the future it returns, before it has run at all?",
+  opts: ["Almost nothing: the body hasn't run, so the buffer doesn't exist yet", "At least 1024 bytes: room for the buffer is part of the future", "8 bytes: a pointer to a frame on the heap"],
+  ans: 1,
+  why: "The compiler turns the `async fn` into an enum, with one variant per place it can be suspended. Each variant holds the locals that are still needed after that `.await`. `buf` is used after the await, so the \"suspended at await #1\" state stores it, and the enum is as big as its largest state.",
+  key: "A future is a plain value whose size is fixed at compile time: the largest set of locals it must keep across any `.await`.",
+  explain: `<p>Calling an <code>async fn</code> runs none of its body. It returns a value of an anonymous type that implements <code>Future</code>. That type is roughly an enum:</p>
+<ul><li><b>state 0: not started</b>: holds the arguments.</li><li><b>suspended at await #1</b>: holds every local still needed after that <code>.await</code>, plus the inner future being awaited.</li><li><b>returned</b>: holds nothing.</li></ul>
+<p>Locals that don't live across an <code>.await</code> go on the normal stack of whoever calls <code>poll</code>, and vanish when <code>poll</code> returns. In the <b>Scoped</b> variant, <code>buf</code> is gone before the await, so the future only stores one <code>u8</code>.</p>
+<p>The exact sizes aren't guaranteed by the language, so the program prints facts rather than numbers. Big futures cost real memory: every <code>tokio::spawn</code> stores one, and moving one copies all its bytes. Keep large buffers in a <code>Vec</code> or a smaller scope.</p>`,
+  variants: [
+    {
+      id: "holds", name: "Held across .await",
+      code: `async fn tick() {}
+
+async fn work() -> u8 {
+    let buf = [7u8; 1024];
+    tick().await;
+    buf[0]
+}
+
+fn main() {
+    let fut = work();
+    let size = std::mem::size_of_val(&fut);
+    println!("future created, body not run yet");
+    println!("holds the buffer: {}", size >= 1024);
+    println!("small: {}", size < 64);
+}`,
+      err: {
+        kind: "note", lines: [4, 5, 11],
+        text: `note: the future is over 1 KB before it has run a single line.
+      buf is used after tick().await, so the suspended state must store all 1024 bytes,
+      and the future's type is as big as its largest state.`,
+      },
+      steps: [
+        S(10, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("buf", "[u8; 1024]", "uninit", "1024 bytes reserved for await #1")])], [],
+          { n: "`work()` returns at once. Nothing in its body ran. `fut` is a state machine value, and its layout already includes a 1024-byte slot for `buf`, because the \"suspended at await #1\" state needs it." }),
+        S(11, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "≥ 1024")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("buf", "[u8; 1024]", "uninit", "1024 bytes reserved for await #1")])], [],
+          { n: "`size_of_val` measures the whole value on the stack. It's the size of the largest state plus a tag. No heap allocation is involved." }),
+        S(12, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "≥ 1024")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("buf", "[u8; 1024]", "uninit", "1024 bytes reserved for await #1")])], [],
+          { o: "future created, body not run yet" }),
+        S(13, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "≥ 1024")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("buf", "[u8; 1024]", "uninit", "1024 bytes reserved for await #1")])], [],
+          { o: "holds the buffer: true" }),
+        S(14, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "≥ 1024")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("buf", "[u8; 1024]", "uninit", "1024 bytes reserved for await #1")])], [],
+          { o: "small: false", n: "If it were polled, it would fill `buf`, return `Pending` at `tick().await`, and keep those 1024 bytes inside itself until it resumed." }),
+        S(15, [f("main", [v("fut", "impl Future<Output = u8>", "dropped"), v("size", "usize", "val", "≥ 1024")]),
+          fut("killed", null, [v("state", "tag", "dropped"), v("buf", "[u8; 1024]", "dropped")])], [],
+          { n: "`fut` is dropped without ever being polled. Its body never ran, but it still took up over a kilobyte of stack." }),
+      ],
+    },
+    {
+      id: "scoped", name: "Scoped",
+      code: `async fn tick() {}
+
+async fn work() -> u8 {
+    let first = {
+        let buf = [7u8; 1024];
+        buf[0]
+    };
+    tick().await;
+    first
+}
+
+fn main() {
+    let fut = work();
+    let size = std::mem::size_of_val(&fut);
+    println!("future created, body not run yet");
+    println!("holds the buffer: {}", size >= 1024);
+    println!("small: {}", size < 64);
+}`,
+      steps: [
+        S(13, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("first", "u8", "uninit", "1 byte reserved for await #1")])], [],
+          { n: "Same function shape, but `buf` lives in a block that ends before the `.await`. Only `first` is needed after it, so that's all the suspended state stores." }),
+        S(14, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "< 64")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("first", "u8", "uninit", "1 byte reserved for await #1")])], [],
+          { n: "When polled, `buf` would sit on the normal stack of the `poll` call and disappear when the block ends. It never has to be saved inside the future." }),
+        S(15, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "< 64")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("first", "u8", "uninit", "1 byte reserved for await #1")])], [],
+          { o: "future created, body not run yet" }),
+        S(16, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "< 64")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("first", "u8", "uninit", "1 byte reserved for await #1")])], [],
+          { o: "holds the buffer: false" }),
+        S(17, [f("main", [v("fut", "impl Future<Output = u8>", "own", "state 0: not started", "@state"), v("size", "usize", "val", "< 64")]),
+          fut("pending", null, [v("state", "tag", "val", "0: not started"), v("first", "u8", "uninit", "1 byte reserved for await #1")])], [],
+          { o: "small: true", n: "A few bytes instead of over a kilobyte, for the same result. What a future stores depends on what is live at each `.await`, not on what the body touches." }),
+        S(18, [f("main", [v("fut", "impl Future<Output = u8>", "dropped"), v("size", "usize", "val", "< 64")]),
+          fut("killed", null, [v("state", "tag", "dropped"), v("first", "u8", "dropped")])], []),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ pin */
+const PIN_HEAD = `use std::future::Future;
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
+
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        Poll::Pending
+    }
+}
+
+async fn work() -> usize {
+    let data = [1, 2, 3];
+    let r = &data;
+    YieldOnce(false).await;
+    r.len()
+}
+`;
+const cx = () => v("cx", "Context", "own", "no-op waker");
+const pinned = (val) => v("fut", "Pin<&mut impl Future>", "mut", val, "@state");
+const wf = (st, l, vars) => f("work() future", vars, { st, l });
+
+RF.lab({
+  id: "pin", cat: "hood", title: "Pin: values that must not move",
+  q: "`work()` borrows its own local `data` across an `.await`. Why does `Pin::new(&mut fut)` refuse this future?",
+  opts: ["Futures can only be polled by an async runtime like tokio", "After the first poll the future holds a pointer into itself, so moving it would leave that pointer dangling", "`Pin::new` only accepts heap pointers like `Box`"],
+  ans: 1,
+  why: "`data` and `r` both live inside the future's state, and `r` points at `data`. That makes the future self-referential. If it moved after the first poll, `data` would be at a new address but `r` would still hold the old one. `Pin::new` only works for `Unpin` types, which are safe to move, and async futures are not `Unpin`.",
+  key: "`Pin<P>` promises the value behind `P` stays put. Use `pin!` for the stack or `Box::pin` for the heap before polling an async future.",
+  explain: `<p>A reference to a local is normally fine: the local stays in its stack frame until the reference is gone. In an <code>async fn</code>, locals that live across an <code>.await</code> are stored <b>inside the future</b>. So <code>r = &amp;data</code> becomes a pointer from one field of the future to another field of the same future.</p>
+<p>Moving a value in Rust copies its bytes to a new place. The pointer inside is copied unchanged, so it still points to the old location. To prevent that, <code>poll</code> takes <code>self: Pin&lt;&amp;mut Self&gt;</code>: once a future is pinned, safe code can't move it again.</p>
+<ul><li><code>std::pin::pin!(fut)</code> pins it in the current stack frame. It can't be returned or moved, only polled.</li><li><code>Box::pin(fut)</code> pins it on the heap. The <code>Box</code> can move freely: only the pointer moves, not the future.</li><li><code>Pin::new</code> only accepts <code>Unpin</code> types. Most types are <code>Unpin</code>, like <code>YieldOnce</code> here. Async futures aren't.</li></ul>
+<p><code>.await</code> and runtimes like tokio do the pinning for you. You meet <code>Pin</code> when you poll a future by hand or write your own <code>Future</code>. The <code>Waker::noop()</code> here is a waker that does nothing, enough to call <code>poll</code> twice without a runtime.</p>`,
+  variants: [
+    {
+      id: "works", name: "pin!",
+      code: PIN_HEAD + `
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = pin!(work());
+    println!("{:?}", fut.as_mut().poll(&mut cx));
+    println!("{:?}", fut.as_mut().poll(&mut cx));
+}`,
+      steps: [
+        S(26, [f("main", [cx()])], [],
+          { n: "A `Context` carries the waker a future would use to ask to be polled again. A no-op waker is enough here: you'll poll by hand." }),
+        S(27, [f("main", [cx(), pinned("state 0: not started")]), wf("pending", null, [v("state", "tag", "val", "0: not started")])], [],
+          { n: "`work()` builds the future. `pin!` moves it into a hidden slot in `main`'s frame and gives you a `Pin<&mut _>` to it. From here on, safe code can't move the future." }),
+        S(19, [f("main", [cx(), pinned("polling")]), wf("run", 19, [v("state", "tag", "val", "running"), v("data", "[i32; 3]", "own", "[1, 2, 3]")])], [],
+          { n: "The first `poll` starts the body. `data` is needed after the `.await`, so it's stored inside the future, not in a normal stack frame." }),
+        S(20, [f("main", [cx(), pinned("polling")]), wf("run", 20, [v("state", "tag", "val", "running"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "ref", null, "@data")])], [],
+          { n: "`r` points at `data`, and both are fields of the same future. The future now holds a pointer into itself." }),
+        S(21, [f("main", [cx(), pinned("polling")]), wf("wait", 21, [v("state", "tag", "val", "suspended at await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "ref", null, "@data")])], [],
+          { n: "`YieldOnce` returns `Pending` the first time. The future records that it stopped at await #1 and returns `Pending` too. `data` and `r` stay inside it." }),
+        S(28, [f("main", [cx(), pinned("suspended at await #1")]), wf("wait", 21, [v("state", "tag", "val", "suspended at await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "ref", null, "@data")])], [],
+          { o: "Pending", n: "Back in `main`. The future is still in the same place, because it's pinned." }),
+        S(22, [f("main", [cx(), pinned("polling")]), wf("run", 22, [v("state", "tag", "val", "resumed after await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "ref", null, "@data")])], [],
+          { n: "The second `poll` jumps straight to the code after the `.await`. `r` still points at `data`, so `r.len()` is safe and returns 3." }),
+        S(29, [f("main", [cx(), pinned("returned")]), wf("done", null, [v("state", "tag", "val", "returned"), v("data", "[i32; 3]", "dropped"), v("r", "&[i32; 3]", "end")])], [],
+          { o: "Ready(3)", n: "The future finished. Polling it again would panic." }),
+        S(30, [f("main", [v("cx", "Context", "dropped"), v("fut", "Pin<&mut impl Future>", "dropped")])], []),
+      ],
+    },
+    {
+      id: "broken", name: "Pin::new",
+      code: PIN_HEAD.replace("use std::pin::{pin, Pin};", "use std::pin::Pin;") + `
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = work();
+    println!("{:?}", Pin::new(&mut fut).poll(&mut cx));
+    let mut moved = fut;
+    println!("{:?}", Pin::new(&mut moved).poll(&mut cx));
+}`,
+      err: {
+        kind: "compile", lines: [28, 30],
+        text: `error[E0277]: \`{async fn body of work()}\` cannot be unpinned
+  --> src/main.rs:28:31
+   |
+18 | async fn work() -> usize {
+   |                    ----- within this \`impl Future<Output = usize>\`
+...
+28 |     println!("{:?}", Pin::new(&mut fut).poll(&mut cx));
+   |                      -------- ^^^^^^^^ within \`impl Future<Output = usize>\`, the trait \`Unpin\` is not implemented for \`{async fn body of work()}\`
+   |                      |
+   |                      required by a bound introduced by this call
+   |
+   = note: consider using the \`pin!\` macro
+           consider using \`Box::pin\` if you need to access the pinned value outside of the current scope`,
+      },
+      steps: [
+        S(27, [f("main", [cx(), v("fut", "impl Future<Output = usize>", "own", "state 0: not started")]), f("fut", [v("state", "tag", "val", "0: not started")], { st: "pending" })], [],
+          { n: "`fut` is a plain, unpinned local. Moving it now would be harmless: nothing points into it yet." }),
+        S(28, [f("main", [cx(), v("fut", "impl Future<Output = usize>", "own", "suspended at await #1")]), f("fut", [v("state", "tag", "val", "suspended at await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "ref", null, "@data")], { st: "wait" })], [],
+          { n: "Hypothetically, if `Pin::new` accepted it: the first poll runs to the `.await`. Now `r`, inside `fut`, points at `data`, also inside `fut`." }),
+        S(29, [f("main", [cx(), v("fut", "impl Future<Output = usize>", "moved", "moved out"), v("moved", "impl Future<Output = usize>", "own", "suspended at await #1")]),
+          f("fut", [v("state", "tag", "moved"), v("data", "[i32; 3]", "moved", "old bytes"), v("r", "&[i32; 3]", "moved")], { st: "killed" }),
+          f("moved", [v("state", "tag", "val", "suspended at await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "bad", "dangling", "@fut.data")], { st: "wait" })], [],
+          { n: "`let mut moved = fut;` copies the future's bytes to a new place. `data` moves with them, but the address stored in `r` is copied unchanged: it still points at the old `fut.data`." }),
+        S(30, [f("main", [cx(), v("fut", "impl Future<Output = usize>", "moved", "moved out"), v("moved", "impl Future<Output = usize>", "own", "suspended at await #1")]),
+          f("fut", [v("state", "tag", "moved"), v("data", "[i32; 3]", "moved", "old bytes"), v("r", "&[i32; 3]", "moved")], { st: "killed" }),
+          f("moved", [v("state", "tag", "val", "suspended at await #1"), v("data", "[i32; 3]", "own", "[1, 2, 3]"), v("r", "&[i32; 3]", "bad", "dangling", "@fut.data")], { st: "wait" })], [],
+          { n: "Resuming would run `r.len()` through a dangling pointer. That's why `Pin::new` requires `Unpin` and rustc rejects line 28. The fix is `pin!(work())` or `Box::pin(work())`, as the error suggests." }),
+      ],
+    },
+  ],
+});
+}

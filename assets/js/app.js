@@ -23,6 +23,8 @@
   }
 
   const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><text x="16" y="21.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-weight="800" font-size="13" fill="#fff">fn</text></svg>`;
+  const REPO = "https://github.com/0xnikshi/rustfn.dev";
+  const ghLink = `<a class="btn sm icon gh-link" href="${REPO}" target="_blank" rel="noopener" aria-label="rustfn on GitHub" title="rustfn on GitHub">${ICON.github}</a>`;
   const brand = `<a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.dev</span></span></a>`;
 
   const solved = (id) => {
@@ -50,6 +52,7 @@
             <a class="link" href="#/challenges">Challenges</a>
             <a class="link" href="#how">How it works</a>
             <a class="link" href="#faq">FAQ</a>
+            ${ghLink}
             <button class="btn sm icon" data-theme-btn></button>
             <a class="btn sm primary" href="#/lab">Open lab ${ICON.arrow}</a>
           </nav>
@@ -300,7 +303,7 @@
         <div class="side-label"><span>Labs</span><span>${answered}/${RF.labs.length}</span></div>
         ${groups}
       </div>
-      <div class="side-foot"><div data-runner-slot>${RFRunner.badgeHTML()}</div><button class="btn sm icon" data-theme-btn></button></div>
+      <div class="side-foot"><div data-runner-slot>${RFRunner.badgeHTML()}</div><div class="side-acts">${ghLink}<button class="btn sm icon" data-theme-btn></button></div></div>
     </aside>`;
   }
 

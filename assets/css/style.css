@@ -849,3 +849,5 @@ select.input option, select.input optgroup { background: var(--panel); color: va
 .rs-compare li.no::before { content: "–"; background: var(--panel); color: var(--dim); }
 .rs-compare li.no { color: var(--dim); }
 .empty .banner, .empty .trace-sum { margin: 0 auto 14px; text-align: left; }
+.gh-link svg { width: 16px; height: 16px; }
+.side-acts { display: flex; gap: 6px; flex: none; }
