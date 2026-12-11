@@ -19,7 +19,7 @@ Then fix broken programs yourself, graded by the real compiler, right in your br
 
 ![73 labs](https://img.shields.io/badge/labs-73-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
-![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
+![checked against real rustc](https://img.shields.io/badge/checked%20against-rustc%201.95%20%2B%20stable-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
 ![no build step](https://img.shields.io/badge/build%20step-none-1f1f23?style=flat-square)
 ![no dependencies](https://img.shields.io/badge/dependencies-0-1f1f23?style=flat-square)
@@ -34,9 +34,9 @@ Then fix broken programs yourself, graded by the real compiler, right in your br
 
 ## Why
 
-The borrow checker explains itself in text. rustfn shows it.
+Most of what makes Rust hard is invisible. Who owns a value, how long a borrow lives, which `impl` a call reaches, how big a type is, why a thread is stuck, what a future holds across an `.await`: none of it is on the screen, and the compiler explains it in text.
 
-Every lab is a tiny program with one question. **Predict** the answer, **step** through the program, then switch to the variant that **breaks**: one that fails to compile, panics, deadlocks or never exits. At every line you see:
+rustfn draws it. Every lab is a tiny program with one question. **Predict** the answer, **step** through the program, then switch to the variant that **breaks**: one that fails to compile, panics, deadlocks or never exits. At every line you see:
 
 <table>
 <tr>
@@ -66,11 +66,13 @@ Every lab is a tiny program with one question. **Predict** the answer, **step** 
 | ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser · Build a tiny executor: poll and `Waker` |
 | 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` |
 
+**Where to start:** the sidebar is ordered as a path. New to Rust? Begin with **Foundations** and **Ownership**, then **Borrowing & lifetimes**. Already comfortable? Jump straight to **Threads**, **Async** or **Under the hood**: each lab stands on its own and links to the ones it builds on.
+
 Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://rustfn.dev/#/lab/deadlock/broken/5).
 
 ## Challenges
 
-Reading about the borrow checker is one thing; satisfying it is another. 19 challenges in 3 tracks, each a real program you edit in the browser:
+Reading about Rust is one thing; writing code the compiler accepts is another. 19 challenges in 3 tracks, each a real program you edit in the browser:
 
 | Track | | What you do |
 | --- | :-: | --- |
@@ -184,13 +186,15 @@ The runner executes arbitrary code **with your user's permissions**, like `cargo
 
 ## How it works
 
-Moves and borrows are checked at compile time and erased, so there's nothing to trace at runtime. Each lab is therefore a **model**: a hand-written sequence of snapshots of what `rustc` and the runtime do. Models stay honest because they're checked:
+Most of what the labs show leaves no trace at runtime: ownership, borrows and lifetimes are checked at compile time and erased, trait calls are resolved by the compiler, and a type's layout is just bytes. Each lab is therefore a **model**: a hand-written sequence of snapshots of what `rustc` and the runtime do. Models stay honest because they're checked against the real compiler:
 
-- every variant is compiled and run with real rustc, and its error codes, panics, hangs and exact output must match the lab;
+- every variant is compiled and run, and its error codes, panics, hangs and exact output must match the lab;
+- labs are checked on two compilers (a pinned local rustc and current stable on the Playground), so a new Rust release can't quietly break them;
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 73 labs, 154 variants
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 73 labs, 154 variants, local runner
+node tools/check-labs.js --playground --only <lab-id>        # one lab, on current stable
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground
 ```
@@ -219,15 +223,16 @@ assets/
 runner/
   rt/                       rustfn-rt: traced thread / sync / mpsc + allocator
   server/                   rustfn-runner: axum server, cargo check / build / run
-tools/                      check-labs.js, check-challenges.js
-docs/screenshots/
+tools/                      check-labs.js, check-challenges.js (local runner or --playground)
+docs/                       screenshots, crab.gif
+CNAME                       custom domain for GitHub Pages (rustfn.dev)
 ```
 
 </details>
 
 ## Contributing
 
-Labs and challenges are plain data. Add one, then run the checkers above.
+Labs and challenges are plain data, so adding one needs no build step. Add it, then run the checkers above: a lab isn't done until every variant matches real rustc.
 
 <details>
 <summary><b>Adding a lab</b></summary>
@@ -253,6 +258,8 @@ RF.lab({
   }],
 });
 ```
+
+Lab files share one global scope, so wrap any helper `const`s together with your `RF.lab` calls in a `{ … }` block. A new category is one line, `RF.category(id, title, blurb, icon)`, in its own file under `assets/js/labs/`, added to `index.html` and to `ALL` in `tools/check-labs.js`.
 
 States: variables `own rc ref mut val moved dropped end uninit bad`, frames `run block wait sleep ready done killed pending`, heap `live freed leak zombie`. Pointer targets: `"h1"` (heap) or `"@name"` / `"@frame.name"` (a variable), with a `~` prefix for weak edges.
 

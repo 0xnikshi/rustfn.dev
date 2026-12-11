@@ -83,8 +83,8 @@
 
         <section class="block" id="inside">
           <div class="sec-head">
-            <div><div class="kicker">Inside the laboratory</div><h2>See what the borrow checker sees.</h2>
-            <p>Each lab is a small program you can step through. Memory, borrows and threads update on every line.</p></div>
+            <div><div class="kicker">Inside the laboratory</div><h2>See what the compiler sees.</h2>
+            <p>Each lab is a small program you can step through. Memory, borrows, threads and futures update on every line.</p></div>
           </div>
           <div class="features">
             <div class="feature">
