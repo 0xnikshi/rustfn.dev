@@ -137,13 +137,13 @@ code, pre, kbd { font-family: var(--mono); font-variant-ligatures: none; }
 .site { min-height: 100vh; }
 .site-header {
   position: sticky; top: 0; z-index: 20;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 14px clamp(16px, 4vw, 48px);
+  padding: 14px 0;
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid transparent;
 }
 .site-header.scrolled { border-bottom-color: var(--line); }
+.site-header-in { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
 .brand .logo { width: 26px; height: 26px; }
 .brand .tld { color: var(--dim); font-weight: 500; }

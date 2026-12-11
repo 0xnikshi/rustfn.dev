@@ -23,7 +23,7 @@
   }
 
   const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><text x="16" y="21.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-weight="800" font-size="13" fill="#fff">fn</text></svg>`;
-  const brand = `<a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.lab</span></span></a>`;
+  const brand = `<a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.dev</span></span></a>`;
 
   const solved = (id) => {
     const p = rfPrediction(id);
@@ -43,15 +43,17 @@
     app.innerHTML = `
     <div class="site">
       <header class="site-header">
-        ${brand}
-        <nav class="site-nav" aria-label="Main navigation">
-          <a class="link" href="#labs">Labs</a>
-          <a class="link" href="#/challenges">Challenges</a>
-          <a class="link" href="#how">How it works</a>
-          <a class="link" href="#faq">FAQ</a>
-          <button class="btn sm icon" data-theme-btn></button>
-          <a class="btn sm primary" href="#/lab">Open lab ${ICON.arrow}</a>
-        </nav>
+        <div class="wrap site-header-in">
+          ${brand}
+          <nav class="site-nav" aria-label="Main navigation">
+            <a class="link" href="#labs">Labs</a>
+            <a class="link" href="#/challenges">Challenges</a>
+            <a class="link" href="#how">How it works</a>
+            <a class="link" href="#faq">FAQ</a>
+            <button class="btn sm icon" data-theme-btn></button>
+            <a class="btn sm primary" href="#/lab">Open lab ${ICON.arrow}</a>
+          </nav>
+        </div>
       </header>
 
       <main class="wrap">
@@ -351,7 +353,7 @@
     }).join("");
     const next = RF.labs.find((l) => solved(l.id) === null) || RF.labs[0];
     shell(null, `<div class="main-scroll"><div class="lab-home">
-      <a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.lab</span></span></a>
+      <a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.dev</span></span></a>
       <h1>Understand how your Rust code owns, borrows and shares.</h1>
       <p class="lede">Follow values as they're created, moved, borrowed and dropped. Watch threads take locks and wait on channels. ${total} labs, each with a question, a step-by-step trace and a variant that breaks.</p>
       <div class="hero-cta">
