@@ -631,3 +631,106 @@ help: to force the closure to take ownership of \`n\` (and any other referenced 
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ collect-result */
+const crIn = v("inputs", "[&str; 4]", "val", '["1", "2", "x", "4"]');
+const crGood = v("good", "[&str; 2]", "val", '["5", "6"]');
+const crNumsErr = v("nums", "Result<Vec<i32>, ParseIntError>", "val", "Err(InvalidDigit)");
+const crMain = (extra = []) => f("main", [crIn, ...extra]);
+const crCl = (s) => f("closure", [v("s", "&&str", "ref", s)]);
+const crPart = (val, len, s = "live") => hp("h1", "[i32]", val, `len ${len} · partial result`, s);
+const crAll = (s = "own") => v("all", "Result<Vec<i32>, ParseIntError>", s, s === "own" ? "Ok(..)" : undefined, s === "own" ? "h2" : undefined);
+const crAllHeap = (s = "live") => hp("h2", "[i32]", "[5, 6]", "len 2", s);
+RF.lab({
+  id: "collect-result", cat: "closures", title: "collect() into Result: stop at the first error",
+  q: "`[\"1\", \"2\", \"x\", \"4\"]` is parsed with `.map(|s| s.parse::<i32>())` and collected into `Result<Vec<i32>, _>`. How many strings get parsed?",
+  opts: ["All 4, then `collect` returns the first error it saw", "3: `collect` stops at `\"x\"` and `\"4\"` is never parsed", "None: you can't collect `Result`s into a `Result`"],
+  ans: 1,
+  why: "`Result<Vec<T>, E>` implements `FromIterator<Result<T, E>>`. It unwraps each `Ok` into the Vec, and on the first `Err` it stops pulling items and returns that error. Iterators are lazy, so stopping means the closure is never called for `\"4\"`.",
+  key: "Collect an iterator of `Result<T, E>` into `Result<Vec<T>, E>`: `Ok(vec)` if every item is `Ok`, otherwise the first `Err`, and nothing after it runs. `Option` and `sum` work the same way.",
+  explain: `<p><code>collect</code> doesn't decide the output type by itself. It calls <code>FromIterator</code> for whatever type you ask for. Besides <code>Vec&lt;T&gt;</code>, the standard library implements it for <code>Result&lt;Vec&lt;T&gt;, E&gt;</code> and <code>Option&lt;Vec&lt;T&gt;&gt;</code>, which turn "many results" into "one result".</p>
+<ul><li>Every item <code>Ok</code>: you get <code>Ok(vec)</code> with the unwrapped values.</li><li>An item is <code>Err(e)</code>: the partial Vec is dropped, you get <code>Err(e)</code>, and the rest of the iterator is never pulled. That's the <b>Iterators are lazy</b> lab at work: no <code>parse 4</code> line.</li><li><code>Option&lt;Vec&lt;T&gt;&gt;</code> does the same with <code>None</code>, and <code>sum::&lt;Result&lt;i32, _&gt;&gt;()</code> adds up the <code>Ok</code> values or returns the first <code>Err</code>.</li></ul>
+<p>It's the iterator version of <code>?</code>: inside a function returning <code>Result</code>, <code>let nums = iter.collect::&lt;Result&lt;Vec&lt;_&gt;, _&gt;&gt;()?;</code> parses everything or returns early. The <b>Broken</b> variant asks for a plain <code>Vec&lt;i32&gt;</code>, but the items are <code>Result</code>s, so there's no <code>FromIterator</code> impl to call: E0277.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let inputs = ["1", "2", "x", "4"];
+    let nums: Result<Vec<i32>, _> = inputs
+        .iter()
+        .map(|s| {
+            println!("parse {s}");
+            s.parse::<i32>()
+        })
+        .collect();
+    println!("{nums:?}");
+
+    let good = ["5", "6"];
+    let all: Result<Vec<i32>, _> = good.iter().map(|s| s.parse::<i32>()).collect();
+    println!("{all:?}");
+
+    let firsts: Option<Vec<char>> = ["ab", "", "cd"].iter().map(|s| s.chars().next()).collect();
+    println!("{firsts:?}");
+
+    let total = good.iter().map(|s| s.parse::<i32>()).sum::<Result<i32, _>>();
+    println!("{total:?}");
+}`,
+      steps: [
+        S(2, [crMain()], [], { n: "An array of four `&str`s on the stack. The string data lives in the program's binary, not on the heap." }),
+        S(9, [crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [],
+          { n: "Nothing has run yet: `iter` and `map` only built adapters. `collect` drives them. For `Result<Vec<_>, _>` it pulls items one at a time, pushes each `Ok` value into a new Vec, and watches for an `Err`." }),
+        S(6, [crCl('"1"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [], { o: "parse 1" }),
+        S(7, [crCl('"1"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [crPart("[1]", 1)],
+          { n: "`Ok(1)`: `collect` unwraps it and pushes `1` into the Vec it's building." }),
+        S(6, [crCl('"2"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [crPart("[1]", 1)], { o: "parse 2" }),
+        S(7, [crCl('"2"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [crPart("[1, 2]", 2)]),
+        S(6, [crCl('"x"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [crPart("[1, 2]", 2)], { o: "parse x" }),
+        S(7, [crCl('"x"'), crMain([v("nums", "Result<Vec<i32>, ParseIntError>", "uninit")])], [crPart("[1, 2]", 2)],
+          { n: "`\"x\".parse` returns `Err(InvalidDigit)`. `collect` keeps the error and stops asking for items." }),
+        S(9, [crMain([crNumsErr])], [crPart("[1, 2]", 2, "freed")],
+          { n: "The partial Vec `[1, 2]` is dropped and its buffer freed. `nums` is the error. `\"4\"` was never pulled through `map`, so its closure call never happened: there is no `parse 4` line." }),
+        S(10, [crMain([crNumsErr])], [], { o: "Err(ParseIntError { kind: InvalidDigit })" }),
+        S(13, [crMain([crNumsErr, crGood, crAll()])], [crAllHeap()],
+          { n: "This time both strings parse, so `collect` returns `Ok` with the full Vec inside." }),
+        S(14, [crMain([crNumsErr, crGood, crAll()])], [crAllHeap()], { o: "Ok([5, 6])" }),
+        S(16, [crMain([crNumsErr, crGood, crAll(), v("firsts", "Option<Vec<char>>", "val", "None")])], [crAllHeap()],
+          { n: "`Option<Vec<_>>` works the same way. `\"\".chars().next()` is `None`, so the whole result is `None` and `\"cd\"` is never looked at." }),
+        S(17, [crMain([crNumsErr, crGood, crAll(), v("firsts", "Option<Vec<char>>", "val", "None")])], [crAllHeap()], { o: "None" }),
+        S(19, [crMain([crNumsErr, crGood, crAll(), v("firsts", "Option<Vec<char>>", "val", "None"), v("total", "Result<i32, ParseIntError>", "val", "Ok(11)")])], [crAllHeap()],
+          { n: "`sum` follows the same rule: it adds up the `Ok` values, or returns the first `Err`. No Vec is built, so nothing is allocated." }),
+        S(20, [crMain([crNumsErr, crGood, crAll(), v("firsts", "Option<Vec<char>>", "val", "None"), v("total", "Result<i32, ParseIntError>", "val", "Ok(11)")])], [crAllHeap()], { o: "Ok(11)" }),
+        S(21, [crMain([crNumsErr, crGood, crAll("dropped"), v("firsts", "Option<Vec<char>>", "val", "None"), v("total", "Result<i32, ParseIntError>", "val", "Ok(11)")])], [crAllHeap("freed")],
+          { n: "`all` owns the only remaining Vec, and it's freed here." }),
+      ],
+    },
+    {
+      id: "broken", name: "Plain Vec",
+      code: `fn main() {
+    let inputs = ["1", "2", "x", "4"];
+    let nums: Vec<i32> = inputs.iter().map(|s| s.parse::<i32>()).collect();
+    println!("{nums:?}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0277]: a value of type \`Vec<i32>\` cannot be built from an iterator over elements of type \`Result<i32, ParseIntError>\`
+    --> src/main.rs:3:66
+     |
+   3 |     let nums: Vec<i32> = inputs.iter().map(|s| s.parse::<i32>()).collect();
+     |                                                                  ^^^^^^^ value of type \`Vec<i32>\` cannot be built from \`std::iter::Iterator<Item=Result<i32, ParseIntError>>\`
+     |
+help: the trait \`FromIterator<Result<i32, ParseIntError>>\` is not implemented for \`Vec<i32>\`
+      but trait \`FromIterator<i32>\` is implemented for it
+     = help: for that trait implementation, expected \`i32\`, found \`Result<i32, ParseIntError>\`
+note: the method call chain might not have had the expected associated types
+note: required by a bound in \`collect\``,
+      },
+      steps: [
+        S(2, [crMain()], []),
+        S(3, [crMain([v("nums", "Vec<i32>", "bad", "from Result items?")])], [],
+          { n: "Each item is a `Result<i32, ParseIntError>`, and `collect` looks for `impl FromIterator<Result<i32, ParseIntError>> for Vec<i32>`. There isn't one: a `Vec<i32>` has nowhere to put an error. Ask for `Result<Vec<i32>, _>` instead, or decide per item what an error means." }),
+      ],
+    },
+  ],
+});
+}

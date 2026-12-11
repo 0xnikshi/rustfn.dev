@@ -299,3 +299,98 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ macro-rules */
+const mrV = (s, val, to) => v("v", "Vec<i32>", s, val, to);
+const mrMv = (s, val, to) => v("v (macro)", "Vec<i32>", s, val, to);
+const mrHeap = (val, len, s = "live") => [hp("h1", "[i32]", val, `len ${len}`, s)];
+const MR_WORKS = `macro_rules! my_vec {
+    ($($x:expr),*) => {{
+        let mut v = Vec::new();
+        $(v.push($x);)*
+        v
+    }};
+}
+
+macro_rules! double {
+    ($e:expr) => {
+        $e + $e
+    };
+}
+
+fn noisy(n: i32) -> i32 {
+    println!("noisy({n})");
+    n
+}
+
+fn main() {
+    let v = my_vec![10, 20, 30];
+    println!("{v:?}");
+    let d = double!(noisy(4));
+    println!("d = {d}");
+}`;
+RF.lab({
+  id: "macro-rules", cat: "basics", title: "macro_rules!: code that writes code",
+  q: "`double!` is `($e:expr) => { $e + $e }`, and `noisy(4)` prints a line and returns 4. How many lines does `double!(noisy(4))` print?",
+  opts: ["One: the argument is evaluated once, like a function argument", "Two: the macro pastes `noisy(4)` in twice, and each copy runs", "None: macros run at compile time, so `noisy` never runs"],
+  ans: 1,
+  why: "A macro doesn't receive values, it receives code. `double!(noisy(4))` is replaced by `noisy(4) + noisy(4)` before the program is compiled, so the call happens twice at run time.",
+  key: "`macro_rules!` matches the tokens you pass against patterns and pastes in a template, at compile time. `$x` is pasted as code, so it's evaluated once per use.",
+  explain: `<p>A <code>macro_rules!</code> macro is a list of rules: <code>(pattern) =&gt; { template }</code>. The compiler matches the tokens inside <code>my_vec![...]</code> against each pattern in turn, and replaces the call with the first matching template. <code>$x:expr</code> matches one expression. <code>$( ... ),*</code> matches it zero or more times, separated by commas, and <code>$( ... )*</code> in the template repeats once per match. So <code>my_vec![10, 20, 30]</code> becomes:</p>
+<p><code>{ let mut v = Vec::new(); v.push(10); v.push(20); v.push(30); v }</code></p>
+<p>All of that happens before the program runs. At run time there is no macro and no macro frame: the pushes execute inside <code>main</code>, as if you had typed them there. The <code>v</code> inside the macro is a separate variable from <code>main</code>'s <code>v</code>, because local names in a macro are <b>hygienic</b> and can't clash with the caller's.</p>
+<ul><li><code>double!(noisy(4))</code> becomes <code>noisy(4) + noisy(4)</code>, so <code>noisy</code> prints twice. A function <code>fn double(x: i32)</code> would evaluate its argument once. To get that from a macro, bind it first: <code>{ let x = $e; x + x }</code>.</li><li>The <b>Broken</b> variant calls <code>my_vec![0; 3]</code>. No rule accepts <code>;</code>, so the call is rejected. The standard <code>vec!</code> has a second rule, <code>($elem:expr; $n:expr)</code>, for exactly that syntax.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: MR_WORKS,
+      steps: [
+        S(21, [f("main", [mrV("uninit")])], [],
+          { n: "By the time the program runs, `my_vec![10, 20, 30]` is gone. The compiler matched `10`, `20` and `30` as three `$x`s and pasted in the template: `{ let mut v = Vec::new(); v.push(10); v.push(20); v.push(30); v }`." }),
+        S(3, [f("main", [mrV("uninit"), mrMv("own", "empty")])], [],
+          { n: "This line of the template runs inside `main`'s frame: there is no frame for `my_vec`. `Vec::new()` doesn't allocate yet. The macro's `v` is a separate variable from `main`'s `v`: names inside a macro are hygienic." }),
+        S(4, [f("main", [mrV("uninit"), mrMv("own", null, "h1")])], mrHeap("[10]", 1),
+          { n: "The first copy of the repeated `v.push($x);`, with `$x` = `10`." }),
+        S(4, [f("main", [mrV("uninit"), mrMv("own", null, "h1")])], mrHeap("[10, 20]", 2),
+          { n: "The second copy, `v.push(20);`." }),
+        S(4, [f("main", [mrV("uninit"), mrMv("own", null, "h1")])], mrHeap("[10, 20, 30]", 3),
+          { n: "The third copy. `$( ... )*` repeated once per matched expression." }),
+        S(21, [f("main", [mrV("own", null, "h1"), mrMv("moved", "moved → v")])], mrHeap("[10, 20, 30]", 3),
+          { n: "The block's last expression is `v`, so the Vec moves out of the block into `main`'s `v`." }),
+        S(22, [f("main", [mrV("own", null, "h1")])], mrHeap("[10, 20, 30]", 3), { o: "[10, 20, 30]" }),
+        S(23, [f("main", [mrV("own", null, "h1"), v("d", "i32", "uninit")])], mrHeap("[10, 20, 30]", 3),
+          { n: "`double!(noisy(4))` was expanded to `noisy(4) + noisy(4)`. `$e` stands for the code `noisy(4)`, not for its value." }),
+        S(16, [f("noisy", [v("n", "i32", "val", "4")]), f("main", [mrV("own", null, "h1"), v("d", "i32", "uninit")])], mrHeap("[10, 20, 30]", 3),
+          { o: "noisy(4)", n: "The first copy of `$e` runs." }),
+        S(16, [f("noisy", [v("n", "i32", "val", "4")]), f("main", [mrV("own", null, "h1"), v("d", "i32", "uninit")])], mrHeap("[10, 20, 30]", 3),
+          { o: "noisy(4)", n: "And the second copy runs too. A function call would have evaluated `noisy(4)` once. If the argument had side effects, like reading input, they now happen twice." }),
+        S(24, [f("main", [mrV("own", null, "h1"), v("d", "i32", "val", "8")])], mrHeap("[10, 20, 30]", 3), { o: "d = 8" }),
+        S(25, [f("main", [mrV("dropped"), v("d", "i32", "val", "8")])], mrHeap("[10, 20, 30]", 3, "freed"),
+          { n: "The Vec the macro built is an ordinary Vec, freed when `v` goes out of scope." }),
+      ],
+    },
+    {
+      id: "broken", name: "No matching rule",
+      code: MR_WORKS.replace("my_vec![10, 20, 30]", "my_vec![0; 3]"),
+      err: {
+        kind: "compile", lines: [21],
+        text: `error: no rules expected \`;\`
+  --> src/main.rs:21:22
+   |
+ 1 | macro_rules! my_vec {
+   | ------------------- when calling this macro
+...
+21 |     let v = my_vec![0; 3];
+   |                      ^ no rules expected this token in macro call
+   |
+   = note: while trying to match \`,\``,
+      },
+      steps: [
+        S(21, [f("main", [mrV("bad", "my_vec![0; 3]?")])], [],
+          { n: "The only rule is `$($x:expr),*`: expressions separated by commas. The matcher takes `0` as the first `$x`, then expects `,` or the end of the input, and finds `;`. No rule matches, so nothing is expanded. This error has no `E` code: it comes from the macro matcher, not the type checker." }),
+      ],
+    },
+  ],
+});
+}

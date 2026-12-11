@@ -13,7 +13,7 @@ const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2
 const flag = (k) => { const i = args.indexOf(k); if (i >= 0) { args.splice(i, 1); return true; } return false; };
 const only = opt("--only"), noRun = flag("--no-run"), verbose = flag("-v"), viaPlayground = flag("--playground");
 global.window = global;
-for (const f of ["labs/_core.js", "challenges/_grade.js", "playground.js", "labs/basics.js", "labs/ownership.js", "labs/borrowing.js", "labs/traits.js", "labs/patterns.js", "labs/closures.js", "labs/smart.js", "labs/threads.js", "labs/async.js", "labs/hood.js"])
+for (const f of ["labs/_core.js", "challenges/_grade.js", "playground.js", "labs/basics.js", "labs/ownership.js", "labs/borrowing.js", "labs/traits.js", "labs/patterns.js", "labs/closures.js", "labs/smart.js", "labs/threads.js", "labs/async.js", "labs/hood.js", "labs/unsafe.js"])
   vm.runInThisContext(fs.readFileSync(ROOT + f, "utf8"), { filename: f });
 for (const f of args.length ? args : ALL) vm.runInThisContext(fs.readFileSync(path.isAbsolute(f) ? f : ROOT + "challenges/" + f, "utf8"), { filename: f });
 let problems = 0;

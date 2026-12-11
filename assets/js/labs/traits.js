@@ -547,3 +547,398 @@ help: consider changing this to be mutable
 
 /* ------------------------------------------------------------------ Fn, FnMut, FnOnce */
 }
+
+{
+/* ------------------------------------------------------------------ associated types */
+const AT_TOP = `trait Container {
+    type Item;
+    fn get(&self, i: usize) -> Option<&Self::Item>;
+}
+
+trait Convert<T> {
+    fn convert(&self) -> T;
+}
+
+struct Words {
+    list: Vec<String>,
+}
+
+impl Container for Words {
+    type Item = String;
+    fn get(&self, i: usize) -> Option<&String> {
+        self.list.get(i)
+    }
+}
+`;
+const AT_CONVERT = `
+impl Convert<i32> for Words {
+    fn convert(&self) -> i32 {
+        self.list.len() as i32
+    }
+}
+
+impl Convert<String> for Words {
+    fn convert(&self) -> String {
+        self.list.join(" ")
+    }
+}
+`;
+const atHeap = (st = "live") => [
+  hp("h1", "[String; 2]", "[●, ●]", "Vec buffer · len 2 · cap 2", st, "h2 h3"),
+  hp("h2", "heap bytes", '"hi"', "len 2 · cap 2", st),
+  hp("h3", "heap bytes", '"there"', "len 5 · cap 5", st),
+];
+const atW = (s = "own") => v("w", "Words", s, "{ list: ● }", s === "own" ? "h1" : undefined);
+RF.lab({
+  id: "assoc-types", cat: "traits", title: "Associated types vs generic parameters",
+  q: "`Words` implements both `Convert<i32>` and `Convert<String>`. Can it also implement `Container` twice, once with `type Item = String` and once with `type Item = char`?",
+  opts: ["Yes: it works the same way as `Convert`", "No: `Container` has no type parameter, so `Words` gets one impl and picks `Item` once. A second impl conflicts (E0119)", "Yes, but then every call to `w.get(1)` needs a type annotation"],
+  ans: 1,
+  why: "`Convert<i32>` and `Convert<String>` are two different traits as far as impls go: the parameter is part of the trait's name. `Container` is just `Container`, and a type can implement a trait only once. Its associated type `Item` is an output of that single impl, not an input you can vary.",
+  key: "Generic parameter: many impls per type, the caller picks one. Associated type: one impl per type, and the impl picks the type.",
+  explain: `<p>Both traits mention a type that the implementer fills in. The difference is <b>who chooses</b>:</p>
+<ul><li><code>trait Convert&lt;T&gt;</code>: <code>T</code> is an input. <code>Convert&lt;i32&gt;</code> and <code>Convert&lt;String&gt;</code> are separate traits, so <code>Words</code> can implement both. The cost is at the call site: <code>w.convert()</code> could mean either, so you write <code>let n: i32 = w.convert();</code> to pick. Leave the annotation off and you get E0283, "type annotations needed".</li><li><code>trait Container { type Item; }</code>: <code>Item</code> is an output. There is one <code>impl Container for Words</code>, and it sets <code>Item = String</code>. So <code>w.get(1)</code> needs no annotation: the compiler looks up the one impl and knows it returns <code>Option&lt;&amp;String&gt;</code>. Writing a second impl is E0119, "conflicting implementations".</li></ul>
+<p>Use an associated type when each implementer has exactly one natural answer. <code>Iterator::Item</code> is the classic example (see the Implementing Iterator lab). Use a type parameter when one type should support several versions, like <code>From&lt;T&gt;</code> or <code>Add&lt;Rhs&gt;</code>.</p>
+<p>None of this exists at runtime. The Memory view is just a <code>Vec&lt;String&gt;</code>: traits only decide which function each call goes to.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `${AT_TOP}${AT_CONVERT}
+fn main() {
+    let w = Words { list: vec![String::from("hi"), String::from("there")] };
+    println!("{:?}", w.get(1));
+    let n: i32 = w.convert();
+    let s: String = w.convert();
+    println!("{n} words: {s}");
+}`,
+      steps: [
+        S(34, [f("main", [atW()])], atHeap(),
+          { n: "`w` is a `Words`: one `Vec<String>` header on the stack, a buffer of two `String` headers on the heap, and one allocation per string." }),
+        S(17, [f("<Words as Container>::get", [v("self", "&Words", "ref", null, "@main.w"), v("i", "usize", "val", "1")]), f("main", [atW()])], atHeap(),
+          { n: "`w.get(1)` needs no annotation. `Words` has exactly one `Container` impl, and it says `Item = String`, so the compiler knows this returns `Option<&String>`." }),
+        S(35, [f("main", [atW()])], atHeap(), { o: 'Some("there")' }),
+        S(23, [f("<Words as Convert<i32>>::convert", [v("self", "&Words", "ref", null, "@main.w")]), f("main", [atW(), v("n", "i32", "uninit")])], atHeap(),
+          { n: "`Words` has two `convert` methods, one from each `Convert<T>` impl. The annotation `n: i32` is what picks this one." }),
+        S(36, [f("main", [atW(), v("n", "i32", "val", "2")])], atHeap()),
+        S(29, [f("<Words as Convert<String>>::convert", [v("self", "&Words", "ref", null, "@main.w")]), f("main", [atW(), v("n", "i32", "val", "2"), v("s", "String", "uninit")])], atHeap(),
+          { n: "Same method name, different impl: `s: String` selects `Convert<String>`. `join` allocates a new 8-byte string." }),
+        S(37, [f("main", [atW(), v("n", "i32", "val", "2"), v("s", "String", "own", null, "h4")])], [...atHeap(), hp("h4", "heap bytes", '"hi there"', "len 8 · cap 8")]),
+        S(38, [f("main", [atW(), v("n", "i32", "val", "2"), v("s", "String", "own", null, "h4")])], [...atHeap(), hp("h4", "heap bytes", '"hi there"', "len 8 · cap 8")],
+          { o: "2 words: hi there" }),
+        S(39, [f("main", [atW("dropped"), v("n", "i32", "dropped"), v("s", "String", "dropped")])], [...atHeap("freed"), hp("h4", "heap bytes", '"hi there"', "len 8 · cap 8", "freed")],
+          { n: "`s` and `w` are dropped and all four allocations are freed. The traits left nothing behind at runtime." }),
+      ],
+    },
+    {
+      id: "two-impls", name: "Container twice",
+      code: `${AT_TOP}
+impl Container for Words {
+    type Item = char;
+    fn get(&self, _i: usize) -> Option<&char> {
+        None
+    }
+}
+
+fn main() {
+    let w = Words { list: vec![String::from("hi"), String::from("there")] };
+    println!("{:?}", w.get(1));
+}`,
+      err: {
+        kind: "compile", lines: [14, 21],
+        text: `error[E0119]: conflicting implementations of trait \`Container\` for type \`Words\`
+  --> src/main.rs:21:1
+   |
+14 | impl Container for Words {
+   | ------------------------ first implementation here
+...
+21 | impl Container for Words {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for \`Words\``,
+      },
+      steps: [],
+    },
+    {
+      id: "no-annotation", name: "No annotation",
+      code: `${AT_TOP}${AT_CONVERT}
+fn main() {
+    let w = Words { list: vec![String::from("hi"), String::from("there")] };
+    println!("{:?}", w.get(1));
+    let n = w.convert();
+    println!("{n}");
+}`,
+      err: {
+        kind: "compile", lines: [36],
+        text: `error[E0283]: type annotations needed
+  --> src/main.rs:36:9
+   |
+36 |     let n = w.convert();
+   |         ^     ------- type must be known at this point
+   |
+note: multiple \`impl\`s satisfying \`Words: Convert<_>\` found
+  --> src/main.rs:21:1
+   |
+21 | impl Convert<i32> for Words {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+27 | impl Convert<String> for Words {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: consider giving \`n\` an explicit type
+   |
+36 |     let n: /* Type */ = w.convert();
+   |          ++++++++++++`,
+      },
+      steps: [
+        S(35, [f("main", [atW()])], atHeap(),
+          { n: "`w.get(1)` is fine without an annotation: one `Container` impl, one `Item`." }),
+        S(36, [f("main", [atW(), v("n", "?", "bad", "i32 or String?")])], atHeap(),
+          { n: "`w.convert()` matches both `Convert<i32>` and `Convert<String>`, and nothing about `n` says which. That's E0283. Write `let n: i32 = w.convert();`, or the fully qualified `<Words as Convert<i32>>::convert(&w)`." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ PhantomData typestate */
+const PT_TOP = `use std::marker::PhantomData;
+
+enum Open {}
+enum Closed {}
+
+struct Door<S> {
+    name: String,
+    _state: PhantomData<S>,
+}
+
+impl Door<Closed> {
+    fn new(name: &str) -> Door<Closed> {
+        Door { name: String::from(name), _state: PhantomData }
+    }
+
+    fn open(self) -> Door<Open> {
+        println!("opening {}", self.name);
+        Door { name: self.name, _state: PhantomData }
+    }
+}
+
+impl Door<Open> {
+    fn walk_through(&self) {
+        println!("walked through {}", self.name);
+    }
+}
+`;
+const ptBuf = (st = "live") => hp("h1", "heap bytes", '"front"', "len 5 · cap 5", st);
+RF.lab({
+  id: "phantom-typestate", cat: "traits", title: "PhantomData and typestate: states the compiler checks",
+  q: "`Door<S>` holds a `String` and a `PhantomData<S>`. How big is a `Door<Open>` on a 64-bit machine?",
+  opts: ["24 bytes: exactly the size of the `String`", "32 bytes: the marker takes another 8-byte word", "25 bytes: one extra byte records whether it's open"],
+  ans: 0,
+  why: "`PhantomData<S>` is zero-sized, and `Open` and `Closed` are empty enums that can never hold a value. The state lives only in the type, so a `Door<Open>` is the `String` header and nothing else: pointer, length, capacity, 24 bytes.",
+  key: "Put the state in a type parameter and a wrong-state call becomes a compile error, at zero runtime cost.",
+  explain: `<p><b>Typestate</b> means encoding which state a value is in as part of its type. <code>Door&lt;Closed&gt;</code> and <code>Door&lt;Open&gt;</code> are different types, so each can have its own methods:</p>
+<ul><li><code>impl Door&lt;Closed&gt;</code> has <code>new</code> and <code>open</code>. <code>impl Door&lt;Open&gt;</code> has <code>walk_through</code>. Calling <code>walk_through</code> on a closed door is not a runtime check that fails: the method doesn't exist for that type, error E0599.</li><li><code>open(self)</code> takes the closed door by value and returns an open one. The old variable is moved, so you can't keep using a stale <code>Door&lt;Closed&gt;</code>. The <code>String</code> moves across without copying its bytes.</li><li>A struct must use every type parameter in a field. <code>PhantomData&lt;S&gt;</code> is that field: it tells the compiler "this type is tied to <code>S</code>" and takes 0 bytes.</li></ul>
+<p><code>Open</code> and <code>Closed</code> are empty enums. No value of them can ever exist, which is fine because none is ever needed: they are only names for the type parameter.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `${PT_TOP}
+fn main() {
+    println!("String: {} bytes", std::mem::size_of::<String>());
+    println!("Door<Open>: {} bytes", std::mem::size_of::<Door<Open>>());
+    println!("PhantomData: {} bytes", std::mem::size_of::<PhantomData<Open>>());
+    let d = Door::new("front");
+    let d2 = d.open();
+    d2.walk_through();
+}`,
+      steps: [
+        S(29, [f("main", [])], [],
+          { o: "String: 24 bytes", n: "A `String` header is three 8-byte words: pointer, length, capacity." }),
+        S(30, [f("main", [])], [],
+          { o: "Door<Open>: 24 bytes", n: "A `Door<Open>` is exactly as big as its `String`. The state adds nothing to the value." }),
+        S(31, [f("main", [])], [],
+          { o: "PhantomData: 0 bytes", n: "`PhantomData<S>` is a zero-sized marker. It exists so the struct uses `S`, without storing anything." }),
+        S(13, [f("Door::<Closed>::new", [v("name", "&str", "ref", '"front" · static')]), f("main", [v("d", "Door<Closed>", "uninit")])], [ptBuf()],
+          { n: "`new` lives in `impl Door<Closed>`, so `Door::new(..)` can only make a closed door. `String::from` copies the 5 bytes onto the heap." }),
+        S(32, [f("main", [v("d", "Door<Closed>", "own", "{ name: ●, _state }", "h1")])], [ptBuf()],
+          { n: "In memory `d` is just a `String` header. `Closed` is written only in its type." }),
+        S(17, [f("Door::<Closed>::open", [v("self", "Door<Closed>", "own", "{ name: ●, _state }", "h1")]), f("main", [v("d", "Door<Closed>", "moved", "moved → open"), v("d2", "Door<Open>", "uninit")])], [ptBuf()],
+          { o: "opening front", n: "`open(self)` takes the door by value, so `d` moves into it. From here on, `main` can't use the closed door." }),
+        S(18, [f("Door::<Closed>::open", [v("self", "Door<Closed>", "moved", "name moved out")]), f("main", [v("d", "Door<Closed>", "moved", "moved → open"), v("d2", "Door<Open>", "uninit")])], [ptBuf()],
+          { n: "The new `Door<Open>` takes `self.name`. The header moves; the heap bytes stay where they are." }),
+        S(33, [f("main", [v("d", "Door<Closed>", "moved", "moved → open"), v("d2", "Door<Open>", "own", "{ name: ●, _state }", "h1")])], [ptBuf()],
+          { n: "Same buffer, new type. Nothing was checked or stored at runtime: the state change happened in the type system." }),
+        S(24, [f("Door::<Open>::walk_through", [v("self", "&Door<Open>", "ref", null, "@main.d2")]), f("main", [v("d", "Door<Closed>", "moved", "moved → open"), v("d2", "Door<Open>", "own", "{ name: ●, _state }", "h1")])], [ptBuf()],
+          { o: "walked through front", n: "`walk_through` exists because `d2` is a `Door<Open>`." }),
+        S(35, [f("main", [v("d", "Door<Closed>", "moved", "moved → open"), v("d2", "Door<Open>", "dropped")])], [ptBuf("freed")],
+          { n: "Dropping `d2` frees the name. `d` was moved, so there is nothing for it to drop." }),
+      ],
+    },
+    {
+      id: "broken", name: "Closed door",
+      code: `${PT_TOP}
+fn main() {
+    let d = Door::new("front");
+    d.walk_through();
+}`,
+      err: {
+        kind: "compile", lines: [30],
+        text: `error[E0599]: no method named \`walk_through\` found for struct \`Door<Closed>\` in the current scope
+  --> src/main.rs:30:7
+   |
+ 6 | struct Door<S> {
+   | -------------- method \`walk_through\` not found for this struct
+...
+30 |     d.walk_through();
+   |       ^^^^^^^^^^^^ method not found in \`Door<Closed>\`
+   |
+   = note: the method was found for
+           - \`Door<Open>\``,
+      },
+      steps: [
+        S(29, [f("main", [v("d", "Door<Closed>", "own", "{ name: ●, _state }", "h1")])], [ptBuf()],
+          { n: "`Door::new` returns a `Door<Closed>`." }),
+        S(30, [f("main", [v("d", "Door<Closed>", "bad", "no walk_through", "h1")])], [ptBuf()],
+          { n: "`walk_through` is only defined in `impl Door<Open>`. For a `Door<Closed>` it doesn't exist, so this is E0599, found before the program ever runs. Call `d.open()` first." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ dyn compatibility */
+const DC_REST = `
+struct Square {
+    side: f64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.side * self.side
+    }
+
+    fn unit() -> Self {
+        Square { side: 1.0 }
+    }
+}
+
+fn describe(s: &dyn Shape) {
+    println!("area {}", s.area());
+}
+`;
+const dcSmall = () => v("small", "Square", "val", "{ side: 1.0 }");
+const dcBig = () => v("big", "Square", "val", "{ side: 3.0 }");
+const dcMain = () => f("main", [dcSmall(), dcBig()]);
+const dcS = (who) => v("s", "&dyn Shape", "ref", "(data ●, vtable ●)", `@main.${who}`);
+RF.lab({
+  id: "dyn-compat", cat: "traits", title: "Which traits can be dyn? (dyn compatibility)",
+  q: "`Shape` has `fn unit() -> Self` and a generic method `fn scaled<T: Into<f64>>(&self, k: T)`. Can a function take `&dyn Shape`?",
+  opts: ["Yes: any trait can be used as `dyn`", "Not as written. Add `where Self: Sized` to those two and it can: they're left out of the vtable, and `area` still works through `&dyn Shape`", "No: you'd have to delete both methods from the trait"],
+  ans: 1,
+  why: "A `&dyn Shape` call goes through a vtable: one function pointer per method. `unit` has no `self` to find a vtable through and returns a `Self` of unknown size, and `scaled` would need a separate compiled copy for every `T`. Neither fits in a table. `where Self: Sized` says \"only callable on a concrete type\", so the compiler leaves them out and the trait is dyn compatible again.",
+  key: "A trait is dyn compatible if every method can go in a vtable. Put `where Self: Sized` on the ones that can't.",
+  explain: `<p>The <b>Trait objects</b> lab showed that <code>dyn Trait</code> calls go through a vtable. A trait can only be used as <code>dyn</code> if the compiler can build that table. Two common things break it:</p>
+<ul><li><b>No receiver, or returning <code>Self</code></b>: <code>fn unit() -&gt; Self</code>. Through a <code>&amp;dyn Shape</code> you don't know the concrete type, so there's no way to say which <code>unit</code> to call, or how many bytes its result needs.</li><li><b>Generic methods</b>: <code>fn scaled&lt;T&gt;(..)</code>. Generics are compiled once per <code>T</code> (see Generics and trait bounds). A vtable has a fixed number of slots, so it can't hold one for every possible <code>T</code>.</li></ul>
+<p>The fix keeps the methods: <code>where Self: Sized</code> limits them to concrete types. <code>dyn Shape</code> is not <code>Sized</code>, so they simply don't exist on it and get no vtable slot. You can still write <code>Square::unit()</code> and <code>big.scaled(2)</code>, and <code>describe</code> can still call <code>s.area()</code>. Calling <code>s.scaled(2)</code> inside <code>describe</code> would be an error.</p>
+<p>Older compilers called this "object safety" and said a trait "cannot be made into an object". It's the same rule and the same error code, E0038.</p>`,
+  variants: [
+    {
+      id: "works", name: "where Self: Sized",
+      code: `trait Shape {
+    fn area(&self) -> f64;
+
+    fn unit() -> Self
+    where
+        Self: Sized;
+
+    fn scaled<T: Into<f64>>(&self, k: T) -> f64
+    where
+        Self: Sized,
+    {
+        self.area() * k.into()
+    }
+}
+${DC_REST}
+fn main() {
+    let small = Square::unit();
+    let big = Square { side: 3.0 };
+    describe(&small);
+    describe(&big);
+    println!("scaled {}", big.scaled(2));
+    println!("&dyn Shape: {} bytes", std::mem::size_of::<&dyn Shape>());
+}`,
+      steps: [
+        S(26, [f("Square::unit", []), f("main", [v("small", "Square", "uninit")])], [],
+          { n: "`Square::unit()` names the type, so the compiler knows exactly which `unit` to call. `Square: Sized`, so the `where` clause is satisfied." }),
+        S(35, [f("main", [dcSmall()])], [], { n: "A `Square` is one `f64` on the stack, 8 bytes. This program never touches the heap." }),
+        S(36, [dcMain()], []),
+        S(31, [f("describe", [dcS("small")]), dcMain()], [],
+          { n: "`&small` becomes a `&dyn Shape`: a pointer to `small` plus a pointer to Square's vtable for `Shape`. That vtable holds drop, size 8, align 8 and `area`. There's no slot for `unit` or `scaled`: `where Self: Sized` left them out." }),
+        S(22, [f("Square::area", [v("self", "&Square", "ref", null, "@main.small")]), f("describe", [dcS("small")]), dcMain()], [],
+          { n: "`s.area()` reads the `area` slot and calls `Square::area` with the data pointer as `self`." }),
+        S(37, [dcMain()], [], { o: "area 1" }),
+        S(31, [f("describe", [dcS("big")]), dcMain()], [],
+          { n: "Same vtable, different data pointer." }),
+        S(38, [dcMain()], [], { o: "area 9" }),
+        S(12, [f("<Square as Shape>::scaled::<i32>", [v("self", "&Square", "ref", null, "@main.big"), v("k", "i32", "val", "2")]), dcMain()], [],
+          { n: "On a concrete `Square`, the generic method is fine. The compiler writes a copy for `T = i32` and calls it directly, no vtable involved." }),
+        S(39, [dcMain()], [], { o: "scaled 18" }),
+        S(40, [dcMain()], [],
+          { o: "&dyn Shape: 16 bytes", n: "Two 8-byte pointers: one to the data, one to the vtable." }),
+        S(41, [f("main", [v("small", "Square", "dropped"), v("big", "Square", "dropped")])], [],
+          { n: "Both squares are popped off the stack. Vtables are static data and are never freed." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `trait Shape {
+    fn area(&self) -> f64;
+
+    fn unit() -> Self;
+
+    fn scaled<T: Into<f64>>(&self, k: T) -> f64 {
+        self.area() * k.into()
+    }
+}
+${DC_REST}
+fn main() {
+    let small = Square::unit();
+    let big = Square { side: 3.0 };
+    describe(&small);
+    describe(&big);
+    println!("scaled {}", big.scaled(2));
+}`,
+      err: {
+        kind: "compile", lines: [4, 6, 25],
+        text: `error[E0038]: the trait \`Shape\` is not dyn compatible
+  --> src/main.rs:25:17
+   |
+25 | fn describe(s: &dyn Shape) {
+   |                 ^^^^^^^^^ \`Shape\` is not dyn compatible
+   |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+  --> src/main.rs:4:8
+   |
+ 1 | trait Shape {
+   |       ----- this trait is not dyn compatible...
+...
+ 4 |     fn unit() -> Self;
+   |        ^^^^ ...because associated function \`unit\` has no \`self\` parameter
+ 5 |
+ 6 |     fn scaled<T: Into<f64>>(&self, k: T) -> f64 {
+   |        ^^^^^^ ...because method \`scaled\` has generic type parameters
+   = help: consider moving \`scaled\` to another trait
+   = help: only type \`Square\` implements \`Shape\`; consider using it directly instead.
+help: consider turning \`unit\` into a method by giving it a \`&self\` argument
+   |
+ 4 |     fn unit(&self) -> Self;
+   |             +++++
+help: alternatively, consider constraining \`unit\` so it does not apply to trait objects
+   |
+ 4 |     fn unit() -> Self where Self: Sized;
+   |                       +++++++++++++++++`,
+      },
+      steps: [
+        S(25, [f("describe", [v("s", "&dyn Shape", "bad", "no vtable possible")])], [],
+          { n: "To build Square's vtable for `Shape`, the compiler needs one function pointer per method. `unit` has no `self` and returns `Self`, and `scaled` would need a copy per `T`. Neither fits, so `dyn Shape` is rejected with E0038. Add `where Self: Sized` to both." }),
+      ],
+    },
+  ],
+});
+}
