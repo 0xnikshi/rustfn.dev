@@ -1783,3 +1783,92 @@ called \`Result::unwrap()\` on an \`Err\` value: Any { .. }`,
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ guard-temporaries */
+const gtBuf = (val, len) => hp("h1", "Vec<i32> buffer", val, `len ${len} · cap 3`);
+const gtJobs = (lock, s = "own") => v("jobs", "Mutex<Vec<i32>>", s, lock, "h1");
+const gtGuard = (s = "mut") => v("(temp guard)", "MutexGuard<Vec<i32>>", s, s === "bad" ? "still alive" : null, "@main.jobs");
+const gtM = (st, l, vars) => f("main", vars, { st, l });
+RF.lab({
+  id: "guard-temporaries", cat: "threads", kind: "threads", title: "A lock guard that lives too long: temporaries in match and if let",
+  q: "`match jobs.lock().unwrap().pop() { Some(job) => { jobs.lock()... } ... }`: is the first lock released before the arm runs?",
+  opts: ["Yes: `pop()` returned an `Option<i32>`, so the guard isn't needed any more", "No: the temporary guard lives until the end of the whole `match`, so the second `lock()` waits forever", "Yes, but only in release builds"],
+  ans: 1,
+  why: "Temporaries created in a `match` scrutinee are dropped at the end of the `match` statement, not when the scrutinee has been evaluated. The `MutexGuard` from `lock()` is such a temporary, so the mutex stays locked through every arm.",
+  key: "Bind the result first: `let next = m.lock().unwrap().pop();`. The guard is dropped at that `;`, before you `match` on `next`.",
+  explain: `<p><code>jobs.lock().unwrap()</code> creates a <code>MutexGuard</code> that no variable owns: a <b>temporary</b>. Rust drops temporaries at the end of the enclosing statement. For <code>let next = ...;</code> that is the <code>;</code>. For <code>match expr { ... }</code> the statement is the whole <code>match</code>, so the guard stays alive until its closing brace, even though <code>pop()</code> already returned a plain <code>Option&lt;i32&gt;</code> that doesn't borrow from it.</p>
+<p>In the <b>Hangs</b> variant, the arm calls <code>jobs.lock()</code> again on the same thread while that temporary still holds the lock. A <code>std::sync::Mutex</code> isn't reentrant: the docs say locking it twice on one thread may deadlock or panic. Here it deadlocks. Unlike <b>Deadlock</b>, there is only one thread and one mutex: the thread waits for itself.</p>
+<p>The rule is the same for <code>if let</code> and <code>while let</code> in edition 2021, which these labs use. Edition 2024 drops <code>if let</code> temporaries before the <code>else</code> block, but they still live through the <code>then</code> block, and <code>match</code> is unchanged. Binding to a variable first is the fix in every edition.</p>`,
+  variants: [
+    {
+      id: "works", name: "Bind first",
+      code: `use std::sync::Mutex;
+
+fn main() {
+    let jobs = Mutex::new(vec![1, 2, 3]);
+    let next = jobs.lock().unwrap().pop();
+    match next {
+        Some(job) => {
+            println!("got job {job}");
+            let left = jobs.lock().unwrap().len();
+            println!("{left} jobs left");
+        }
+        None => println!("no jobs"),
+    }
+    println!("main done");
+}`,
+      steps: [
+        S(4, [gtM("run", 4, [gtJobs("unlocked")])], [gtBuf("[1, 2, 3]", 3)],
+          { n: "The `Mutex` itself sits on the stack. It guards a `Vec` whose buffer is on the heap." }),
+        S(5, [gtM("run", 5, [gtJobs("locked"), gtGuard()])], [gtBuf("[1, 2]", 2)],
+          { n: "`lock()` returns a `MutexGuard` that no variable owns: a temporary. `pop()` goes through it and returns `Some(3)`." }),
+        S(5, [gtM("run", 5, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)")])], [gtBuf("[1, 2]", 2)],
+          { n: "The statement ends at the `;`, so the temporary guard is dropped and the mutex unlocks. `next` is a plain `Option<i32>` that doesn't borrow anything." }),
+        S(8, [gtM("run", 8, [gtJobs("unlocked"), v("next", "Option<i32>", "moved", "matched"), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
+          { o: "got job 3", n: "The `match` only looks at `next`. No lock is held inside the arm." }),
+        S(9, [gtM("run", 9, [gtJobs("unlocked"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)],
+          { n: "The second `lock()` finds the mutex free. Its guard is again a temporary, dropped at this line's `;`." }),
+        S(10, [gtM("run", 10, [gtJobs("unlocked"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)], { o: "2 jobs left" }),
+        S(14, [gtM("run", 14, [gtJobs("unlocked")])], [gtBuf("[1, 2]", 2)], { o: "main done" }),
+        S(15, [gtM("done", null, [gtJobs("dropped", "dropped")])], [hp("h1", "Vec<i32> buffer", "[1, 2]", "len 2 · cap 3", "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: `use std::sync::Mutex;
+
+fn main() {
+    let jobs = Mutex::new(vec![1, 2, 3]);
+    match jobs.lock().unwrap().pop() {
+        Some(job) => {
+            println!("got job {job}");
+            let left = jobs.lock().unwrap().len();
+            println!("{left} jobs left");
+        }
+        None => println!("no jobs"),
+    }
+    println!("main done");
+}`,
+      err: {
+        kind: "hang", lines: [5, 8],
+        text: `⏳ the program never exits after "got job 3".
+   line 5: the temporary MutexGuard in the match scrutinee lives until line 12
+   line 8: jobs.lock() on the same thread waits for that guard to drop
+   One thread, one mutex: it waits for itself. It compiles without a warning.`,
+      },
+      steps: [
+        S(4, [gtM("run", 4, [gtJobs("unlocked")])], [gtBuf("[1, 2, 3]", 3)]),
+        S(5, [gtM("run", 5, [gtJobs("locked"), gtGuard()])], [gtBuf("[1, 2]", 2)],
+          { n: "Same temporary guard, same `pop()`. But this time the guard is created inside the `match` scrutinee, and the statement is the whole `match`, which ends on line 12." }),
+        S(7, [gtM("run", 7, [gtJobs("locked"), gtGuard(), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
+          { o: "got job 3", n: "`job` is a copied `i32` and doesn't need the guard. The guard is still alive anyway: the mutex is locked while the arm runs." }),
+        S(8, [gtM("block", 8, [gtJobs("locked · main waiting"), gtGuard("bad"), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
+          { n: "`lock()` waits until the mutex is free. It's held by the temporary from line 5, which is dropped only when the `match` ends. The `match` can't end until this line returns." }),
+        S(8, [gtM("block", 8, [gtJobs("locked · main waiting"), gtGuard("bad"), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
+          { n: "…forever. `std::sync::Mutex` doesn't know the waiting thread is the same one that holds it. Fix: `let next = jobs.lock().unwrap().pop();`, then `match next`." }),
+      ],
+    },
+  ],
+});
+}

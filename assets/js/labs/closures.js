@@ -1070,3 +1070,109 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ windows-chunks */
+const wcBuf = (s = "live") => hp("h1", "[i32; 5]", "[12, 15, 14, 18, 21]", "len 5 · cap 5", s);
+const wcTemps = () => v("temps", "Vec<i32>", "own", null, "h1");
+const wcSl = (name, start, len) => v(name, "&[i32]", "ref", `ptr → temps[${start}] · len ${len}`, "h1");
+const wcDays = () => v("days", "[&str; 3]", "val", '["mon", "tue", "wed"]');
+const wcZip = (i) => [wcTemps(), wcDays(), v("day", "&&str", "ref", `→ days[${i}]`, "@main.days"), v("t", "&i32", "ref", `→ temps[${i}]`, "h1")];
+const wcM = (vars) => f("main", vars);
+RF.lab({
+  id: "windows-chunks", cat: "closures", title: "windows, chunks and zip: looking at neighbours",
+  q: "`temps` holds 5 numbers. What does `temps.windows(2)` hand you?",
+  opts: ["2 new Vecs of 2 numbers each, plus a leftover", "4 overlapping `&[i32]` views of length 2 into `temps`'s own buffer", "5 slices: the last one has length 1"],
+  ans: 1,
+  why: "A window of size 2 starts at every index where 2 elements still fit: indexes 0 to 3, so 5 - 2 + 1 = 4 windows. Each one is a `&[i32]`, a pointer plus a length into the existing buffer. Nothing is copied or allocated.",
+  key: "`windows(n)` overlaps, `chunks(n)` doesn't (its last chunk may be shorter), `zip` pairs two iterators and stops at the shorter one. All of them borrow, none of them allocate.",
+  explain: `<p><code>windows(n)</code> and <code>chunks(n)</code> are methods on slices, so they work on a <code>Vec</code>, an array or any <code>&amp;[T]</code>. Both yield <code>&amp;[T]</code>: fat pointers (address + length) into the buffer you already have. In the Memory view every slice arrow lands on the same heap allocation, and the HEAP column never grows.</p>
+<ul><li><code>windows(2)</code> moves one element at a time, so neighbours overlap: ideal for "compare each item with the next" like finding rises. Each window has exactly <code>n</code> elements, so 5 items give 4 windows.</li>
+<li><code>chunks(3)</code> cuts the slice into pieces that don't overlap. The last piece gets whatever is left, here 2 elements. Nothing is dropped.</li>
+<li><code>a.zip(b)</code> takes one item from each side and yields a pair. It ends as soon as either side ends, so the extra temperatures are silently ignored.</li></ul>
+<p>The <b>chunks_exact</b> variant uses <code>chunks_exact(2)</code>, which only yields full chunks. The odd one out is skipped without a word: you have to ask for it with <code>remainder()</code>. A related trap: <code>windows(0)</code> and <code>chunks(0)</code> panic, because a size of 0 makes no sense.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let temps = vec![12, 15, 14, 18, 21];
+    for w in temps.windows(2) {
+        if w[1] > w[0] {
+            println!("rise {} -> {}", w[0], w[1]);
+        }
+    }
+    for c in temps.chunks(3) {
+        println!("chunk {c:?}");
+    }
+    let days = ["mon", "tue", "wed"];
+    for (day, t) in days.iter().zip(&temps) {
+        println!("{day}: {t}");
+    }
+}`,
+      steps: [
+        S(2, [wcM([wcTemps()])], [wcBuf()], { n: "Five readings in one heap buffer. This is the only allocation the program makes." }),
+        S(3, [wcM([wcTemps(), wcSl("w", 0, 2)])], [wcBuf()],
+          { n: "`windows(2)` yields `&[i32]` slices of length 2. The first is a fat pointer: the address of `temps[0]` and a length of 2. No numbers are copied." }),
+        S(5, [wcM([wcTemps(), wcSl("w", 0, 2)])], [wcBuf()], { o: "rise 12 -> 15", n: "`w[0]` and `w[1]` index into the window, so they read `temps[0]` and `temps[1]`." }),
+        S(4, [wcM([wcTemps(), wcSl("w", 1, 2)])], [wcBuf()],
+          { n: "The next window starts one element later, so it overlaps the previous one: `[15, 14]`. Not a rise, nothing printed." }),
+        S(5, [wcM([wcTemps(), wcSl("w", 2, 2)])], [wcBuf()], { o: "rise 14 -> 18" }),
+        S(5, [wcM([wcTemps(), wcSl("w", 3, 2)])], [wcBuf()],
+          { o: "rise 18 -> 21", n: "4 windows from 5 elements: 5 - 2 + 1. A window never runs past the end, so there is no `[21]` window." }),
+        S(8, [wcM([wcTemps(), wcSl("c", 0, 3)])], [wcBuf()],
+          { n: "`chunks(3)` also yields `&[i32]`, but the pieces don't overlap: the first covers `temps[0..3]`." }),
+        S(9, [wcM([wcTemps(), wcSl("c", 0, 3)])], [wcBuf()], { o: "chunk [12, 15, 14]" }),
+        S(9, [wcM([wcTemps(), wcSl("c", 3, 2)])], [wcBuf()],
+          { o: "chunk [18, 21]", n: "Only 2 elements are left, so the last chunk has length 2. `chunks` never pads and never drops elements." }),
+        S(11, [wcM([wcTemps(), wcDays()])], [wcBuf()],
+          { n: "`days` is an array on the stack. Its three `&str`s point at text in the binary, not at the heap." }),
+        S(13, [wcM(wcZip(0))], [wcBuf()],
+          { o: "mon: 12", n: "`zip` asks each side for its next item and yields them as a pair: a `&&str` into `days` and a `&i32` into the heap buffer." }),
+        S(13, [wcM(wcZip(1))], [wcBuf()], { o: "tue: 15" }),
+        S(13, [wcM(wcZip(2))], [wcBuf()], { o: "wed: 14" }),
+        S(12, [wcM([wcTemps(), wcDays()])], [wcBuf()],
+          { n: "`days.iter()` returns `None` on the 4th call, so `zip` stops. `18` and `21` are never paired: `zip` ends at the shorter side, without an error." }),
+        S(15, [wcM([v("temps", "Vec<i32>", "dropped"), v("days", "[&str; 3]", "dropped")])], [wcBuf("freed")],
+          { n: "All the slices were borrows. Only `temps` owns the buffer, and it frees it here." }),
+      ],
+    },
+    {
+      id: "exact", name: "chunks_exact",
+      code: `fn main() {
+    let temps = vec![12, 15, 14, 18, 21];
+    let mut total = 0;
+    for pair in temps.chunks_exact(2) {
+        println!("pair {pair:?}");
+        total += pair[0] + pair[1];
+    }
+    println!("total {total}");
+    let rest = temps.chunks_exact(2).remainder();
+    println!("remainder {rest:?}");
+}`,
+      err: {
+        kind: "note", lines: [4, 8],
+        text: `note: "total 59", but the five readings add up to 80.
+      chunks_exact(2) only yields full chunks of 2. The 21 at the end
+      doesn't fill a chunk, so the loop never sees it. No error, no warning:
+      ask for it with remainder() (line 9).`,
+      },
+      steps: [
+        S(3, [wcM([wcTemps(), v("total", "i32", "val", "0")])], [wcBuf()]),
+        S(5, [wcM([wcTemps(), v("total", "i32", "val", "0"), wcSl("pair", 0, 2)])], [wcBuf()],
+          { o: "pair [12, 15]", n: "`chunks_exact(2)` promises every chunk has exactly 2 elements, so `pair[0]` and `pair[1]` can never be out of bounds." }),
+        S(6, [wcM([wcTemps(), v("total", "i32", "val", "27"), wcSl("pair", 0, 2)])], [wcBuf()]),
+        S(5, [wcM([wcTemps(), v("total", "i32", "val", "27"), wcSl("pair", 2, 2)])], [wcBuf()], { o: "pair [14, 18]" }),
+        S(6, [wcM([wcTemps(), v("total", "i32", "val", "59"), wcSl("pair", 2, 2)])], [wcBuf()]),
+        S(4, [wcM([wcTemps(), v("total", "i32", "val", "59")])], [wcBuf()],
+          { n: "Only `temps[4]` is left, and 1 element can't fill a chunk of 2. To keep its promise, `chunks_exact` ends the loop here instead of yielding a short chunk." }),
+        S(8, [wcM([wcTemps(), v("total", "i32", "val", "59")])], [wcBuf()],
+          { o: "total 59", n: "The 21 was skipped silently. With `chunks(2)` the loop would have seen `[21]` and `pair[1]` would have panicked, which is at least loud." }),
+        S(9, [wcM([wcTemps(), v("total", "i32", "val", "59"), wcSl("rest", 4, 1)])], [wcBuf()],
+          { n: "`remainder()` hands you the leftover: one more borrowed slice into the same buffer, starting at `temps[4]`." }),
+        S(10, [wcM([wcTemps(), v("total", "i32", "val", "59"), wcSl("rest", 4, 1)])], [wcBuf()], { o: "remainder [21]" }),
+        S(11, [wcM([v("temps", "Vec<i32>", "dropped"), v("total", "i32", "dropped")])], [wcBuf("freed")]),
+      ],
+    },
+  ],
+});
+}

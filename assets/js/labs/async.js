@@ -1369,3 +1369,86 @@ async fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ oneshot */
+const osCode = (n) => `use tokio::sync::oneshot;
+
+async fn square(n: u32, reply: oneshot::Sender<u32>) {
+    if n > 100 {
+        return; // too big: give up without replying
+    }
+    let _ = reply.send(n * n);
+}
+
+#[tokio::main]
+async fn main() {
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(square(${n}, tx));
+    println!("request sent");
+    match rx.await {
+        Ok(n) => println!("reply: {n}"),
+        Err(_) => println!("no reply"),
+    }
+}`;
+const osT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const osChan = (val, senders, s = "live") => hp("h1", "oneshot inner<u32>", val, `sender ${senders} · receiver 1`, s);
+const osRx = (s = "own") => v("rx", "Receiver<u32>", s, null, s === "own" ? "h1" : null);
+const osTxMoved = () => v("tx", "Sender<u32>", "moved", "moved → square");
+const osWorker = (n, st, l, reply = "own") => osT("square task", st, l, [v("n", "u32", "val", `${n}`), reply === "own" ? v("reply", "Sender<u32>", "own", null, "h1") : v("reply", "Sender<u32>", reply)]);
+RF.lab({
+  id: "oneshot", cat: "async", kind: "async", title: "oneshot: one reply, then the channel is gone",
+  q: "A task gets a `oneshot::Sender` and returns early without calling `send`. What does the caller's `rx.await` do?",
+  opts: ["Waits forever for a reply", "Returns `Err(RecvError)`: dropping the `Sender` closes the channel", "Returns `Ok(0)`, the default value"],
+  ans: 1,
+  why: "A oneshot channel has exactly one `Sender`. When it's dropped without sending, the channel knows no reply can ever come, so it wakes the receiver and `rx.await` resolves to `Err(RecvError)` instead of hanging.",
+  key: "`oneshot` carries exactly one value. `send` consumes the `Sender`, so you can't reply twice, and dropping it unsent turns `rx.await` into an `Err`.",
+  explain: `<p><code>tokio::sync::oneshot::channel()</code> returns a <code>Sender</code> and a <code>Receiver</code> that share one small heap slot. It's the usual way to get an answer back from a task: put the <code>Sender</code> in the request, keep the <code>Receiver</code>, and <code>.await</code> it. Compare <b>tokio::mpsc: tasks talking over a channel</b>, which carries a stream of messages and has many senders.</p>
+<ul><li><code>send(value)</code> is not <code>async</code>: it stores the value, wakes the receiver and returns immediately. It takes <code>self</code>, so the <code>Sender</code> is used up and a second reply is a compile error. It returns <code>Err(value)</code> if the receiver is already gone, which is why the code writes <code>let _ =</code>.</li>
+<li>The <code>Receiver</code> is itself a future. <code>rx.await</code> gives <code>Ok(value)</code>, or <code>Err(RecvError)</code> once the <code>Sender</code> is dropped without sending.</li></ul>
+<p>The <b>No reply</b> variant asks for 700, and <code>square</code> takes the early <code>return</code>. Leaving the function drops <code>reply</code> unsent. That's not a hang: the caller gets <code>Err</code> right away and prints <code>no reply</code>. Every error path in a worker therefore answers the caller, even if it forgets to.</p>`,
+  variants: [
+    {
+      id: "works", name: "Reply",
+      code: osCode(7),
+      steps: [
+        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "own", null, "h1"), osRx()])], [osChan("empty", 1)],
+          { n: "One small heap allocation holds the slot for the value. `tx` and `rx` both point at it." }),
+        S(13, [osT("main task", "run", 13, [osTxMoved(), osRx()]), osWorker(7, "ready", null)], [osChan("empty", 1)],
+          { n: "`square(7, tx)` builds a future that owns `tx`, and `spawn` hands it to the runtime. `main` keeps only `rx`." }),
+        S(14, [osT("main task", "run", 14, [osTxMoved(), osRx()]), osWorker(7, "ready", null)], [osChan("empty", 1)], { o: "request sent" }),
+        S(15, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(7, "run", 4)], [osChan("empty", 1)],
+          { n: "The slot is empty, so `rx.await` returns `Pending` and `main` is suspended. The runtime polls `square`: 7 is not over 100." }),
+        S(7, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(7, "run", 7, "moved")], [osChan("Some(49)", 0)],
+          { n: "`send` writes 49 into the slot and wakes `main`. It takes `reply` by value, so the `Sender` is gone: there's no way to send a second value." }),
+        S(16, [osT("main task", "run", 16, [osTxMoved(), osRx("moved"), v("n", "u32", "val", "49")]), osT("square task", "done", null)], [osChan("taken", 0)],
+          { o: "reply: 49", n: "`rx.await` resolves to `Ok(49)`. Awaiting consumed `rx`, so the channel can't be read twice either." }),
+        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("taken", 0, "freed")],
+          { n: "Both ends are gone, so the shared slot is freed." }),
+      ],
+    },
+    {
+      id: "dropped", name: "No reply",
+      code: osCode(700),
+      err: {
+        kind: "note", lines: [5, 17],
+        text: `note: prints "no reply", and the program exits normally.
+      square(700, ..) takes the early return on line 5. Leaving the function
+      drops reply without sending, which closes the channel. rx.await wakes up
+      and returns Err(RecvError) instead of waiting forever.`,
+      },
+      steps: [
+        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "own", null, "h1"), osRx()])], [osChan("empty", 1)]),
+        S(14, [osT("main task", "run", 14, [osTxMoved(), osRx()]), osWorker(700, "ready", null)], [osChan("empty", 1)], { o: "request sent" }),
+        S(15, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(700, "run", 4)], [osChan("empty", 1)],
+          { n: "`main` waits on `rx` as before. This time `n` is 700, so `square` takes the early `return`." }),
+        S(5, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(700, "run", 5, "dropped")], [osChan("empty (closed)", 0)],
+          { n: "Returning drops `reply` without calling `send`. Its `Drop` marks the channel closed and wakes the receiver." }),
+        S(17, [osT("main task", "run", 17, [osTxMoved(), osRx("moved")]), osT("square task", "done", null)], [osChan("empty (closed)", 0)],
+          { o: "no reply", n: "The slot is empty and no `Sender` is left, so no value can ever arrive. `rx.await` returns `Err(RecvError)` instead of hanging." }),
+        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("empty", 0, "freed")]),
+      ],
+    },
+  ],
+});
+}

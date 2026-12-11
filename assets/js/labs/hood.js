@@ -1344,3 +1344,120 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ as-casts */
+const acBig = v("big", "i32", "val", "300 = …0001_0010_1100");
+const acA = v("a", "u8", "val", "44 = 0010_1100");
+const acNeg = v("neg", "i8", "val", "-1 = 1111_1111");
+const acB = v("b", "u8", "val", "255 = 1111_1111");
+const acC = v("c", "i32", "val", "-1 = 1111_1111 ×4 bytes");
+const acTop = v("top", "u8", "val", "255 = 1111_1111");
+const acD = v("d", "i8", "val", "-1 = 1111_1111");
+const acE = v("e", "u32", "val", "4294967295 = 1111_1111 ×4 bytes");
+const acX = v("x", "f64", "val", "3.9");
+const acT = v("t", "i32", "val", "3 (fraction dropped)");
+const acS = v("s", "u32", "val", "0 (clamped to u32::MIN)");
+const acN = v("n", "i32", "val", "0 (NaN becomes 0)");
+const acM = v("m", "i32", "val", "2147483647 = 0111_1111 1111_1111 ×3");
+
+RF.lab({
+  id: "as-casts", cat: "hood", title: "as casts: truncate, sign-extend, saturate",
+  q: "`let big: i32 = 300;` What is `big as u8`?",
+  opts: ["255: it clamps to the largest `u8`", "44", "It panics: 300 doesn't fit in a `u8`"],
+  ans: 1,
+  why: "Casting to a smaller integer keeps only the low bits. 300 is `1_0010_1100` in binary. The low 8 bits are `0010_1100`, which is 44 (300 - 256). Integer-to-integer `as` never clamps and never panics.",
+  key: "Between integers, `as` reinterprets bits: it truncates or sign-extends. From float to integer, `as` rounds toward zero and saturates, and NaN becomes 0.",
+  explain: `<p><code>as</code> never fails. It always produces a value, so each kind of cast has a fixed rule:</p>
+<ul><li><b>Integer to smaller integer</b>: keep the low bits, throw away the rest. <code>300i32 as u8</code> = 44.</li><li><b>Same size, other signedness</b>: same bits, read differently. <code>-1i8</code> is <code>1111_1111</code>, which as a <code>u8</code> is 255. <code>255u8 as i8</code> goes back to -1.</li><li><b>Smaller to larger</b>: a signed source is <i>sign-extended</i> (the top bit is copied), so <code>-1i8 as i32</code> is still -1. A negative to a wider unsigned type, like <code>-1i32 as u32</code>, gives the all-ones pattern 4294967295.</li><li><b>Float to integer</b>: drop the fraction (round toward zero), then <i>saturate</i> to the target's range. <code>-5.5 as u32</code> = 0, <code>1e10 as i32</code> = <code>i32::MAX</code>, NaN = 0. Since Rust 1.45 this is defined behaviour, not UB.</li></ul>
+<p>The <b>Surprise</b> variant shows why this matters: <code>len as u8</code> for a 300-item <code>Vec</code> silently writes 44. When a value might not fit, use <code>u8::try_from(len)</code>, which returns an <code>Err</code> instead of the wrong number (see <b>From, Into and TryFrom</b>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let big: i32 = 300;
+    let a = big as u8;
+    println!("300i32 as u8 = {a}");
+    let neg: i8 = -1;
+    let b = neg as u8;
+    let c = neg as i32;
+    println!("-1i8 as u8 = {b}, as i32 = {c}");
+    let top: u8 = 255;
+    let d = top as i8;
+    let e = -1i32 as u32;
+    println!("255u8 as i8 = {d}, -1i32 as u32 = {e}");
+    let x = 3.9_f64;
+    let t = x as i32;
+    let s = -5.5_f64 as u32;
+    println!("3.9 as i32 = {t}, -5.5 as u32 = {s}");
+    let n = f64::NAN as i32;
+    let m = 1e10_f64 as i32;
+    println!("NaN as i32 = {n}, 1e10 as i32 = {m}, max: {}", m == i32::MAX);
+}`,
+      steps: [
+        S(2, [f("main", [acBig])], [],
+          { n: "`big` is 4 bytes. 300 needs 9 bits: `1_0010_1100`. The higher bytes are all zero." }),
+        S(3, [f("main", [acBig, acA])], [],
+          { n: "`as u8` keeps the lowest byte, `0010_1100`, and drops the ninth bit. That's 300 - 256 = 44. No clamping, no panic." }),
+        S(4, [f("main", [acBig, acA])], [], { o: "300i32 as u8 = 44" }),
+        S(5, [f("main", [acBig, acA, acNeg])], [],
+          { n: "In two's complement, -1 is all ones: `1111_1111`." }),
+        S(6, [f("main", [acBig, acA, acNeg, acB])], [],
+          { n: "`i8` to `u8` is the same size, so the bits are copied unchanged. Read as unsigned, `1111_1111` is 255." }),
+        S(7, [f("main", [acBig, acA, acNeg, acB, acC])], [],
+          { n: "Widening a signed value *sign-extends*: the top bit (1) fills the 3 new bytes. 32 ones is still -1 as an `i32`." }),
+        S(8, [f("main", [acBig, acA, acNeg, acB, acC])], [], { o: "-1i8 as u8 = 255, as i32 = -1" }),
+        S(9, [f("main", [acBig, acA, acNeg, acB, acC, acTop])], []),
+        S(10, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD])], [],
+          { n: "The reverse: `1111_1111` read as signed is -1. Round-tripping `u8` and `i8` never loses bits, it only changes the meaning." }),
+        S(11, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE])], [],
+          { n: "-1 as an `i32` is 32 ones. As a `u32` those same bits mean 2^32 - 1 = 4294967295." }),
+        S(12, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE])], [], { o: "255u8 as i8 = -1, -1i32 as u32 = 4294967295" }),
+        S(13, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX])], []),
+        S(14, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT])], [],
+          { n: "Float to integer is a different rule: it converts the value, not the bits. The fraction is dropped (round toward zero), so 3.9 becomes 3, not 4." }),
+        S(15, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT, acS])], [],
+          { n: "-5.5 becomes -5, which is below `u32`'s range. Float casts *saturate*: anything too small becomes the minimum, 0." }),
+        S(16, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT, acS])], [], { o: "3.9 as i32 = 3, -5.5 as u32 = 0" }),
+        S(17, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT, acS, acN])], [],
+          { n: "NaN has no sensible integer value. Rust defines it as 0." }),
+        S(18, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT, acS, acN, acM])], [],
+          { n: "10 billion is too big for an `i32`, so it saturates to `i32::MAX`, 2147483647: a 0 sign bit and 31 ones." }),
+        S(19, [f("main", [acBig, acA, acNeg, acB, acC, acTop, acD, acE, acX, acT, acS, acN, acM])], [],
+          { o: "NaN as i32 = 0, 1e10 as i32 = 2147483647, max: true" }),
+      ],
+    },
+    {
+      id: "surprise", name: "Surprise",
+      code: `fn main() {
+    let ids: Vec<u32> = (0..300).collect();
+    let len = ids.len();
+    let header = len as u8;
+    println!("items: {len}, header byte: {header}");
+    let checked = u8::try_from(len);
+    println!("try_from ok: {}", checked.is_ok());
+}`,
+      err: {
+        kind: "note", lines: [4],
+        text: `note: "header byte: 44" for a list of 300 items.
+      \`len as u8\` keeps the low 8 bits of 300 and drops the rest.
+      No warning at compile time, no panic at run time.`,
+      },
+      steps: [
+        S(2, [f("main", [v("ids", "Vec<u32>", "own", null, "h1")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")],
+          { n: "Say you are writing a file format where the item count goes in a one-byte header." }),
+        S(3, [f("main", [v("ids", "Vec<u32>", "own", null, "h1"), v("len", "usize", "val", "300 = …0001_0010_1100")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")]),
+        S(4, [f("main", [v("ids", "Vec<u32>", "own", null, "h1"), v("len", "usize", "val", "300 = …0001_0010_1100"), v("header", "u8", "bad", "44 = 0010_1100")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")],
+          { n: "`as u8` truncates: only the low byte survives. The header now claims 44 items. A reader of this file would stop after 44 and lose the other 256." }),
+        S(5, [f("main", [v("ids", "Vec<u32>", "own", null, "h1"), v("len", "usize", "val", "300 = …0001_0010_1100"), v("header", "u8", "bad", "44 = 0010_1100")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")],
+          { o: "items: 300, header byte: 44" }),
+        S(6, [f("main", [v("ids", "Vec<u32>", "own", null, "h1"), v("len", "usize", "val", "300 = …0001_0010_1100"), v("header", "u8", "bad", "44 = 0010_1100"), v("checked", "Result<u8, TryFromIntError>", "val", "Err(out of range)")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")],
+          { n: "`u8::try_from(len)` checks the range first. 300 doesn't fit, so you get an `Err` you must handle, instead of a wrong number." }),
+        S(7, [f("main", [v("ids", "Vec<u32>", "own", null, "h1"), v("len", "usize", "val", "300 = …0001_0010_1100"), v("header", "u8", "bad", "44 = 0010_1100"), v("checked", "Result<u8, TryFromIntError>", "val", "Err(out of range)")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300")],
+          { o: "try_from ok: false" }),
+        S(8, [f("main", [v("ids", "Vec<u32>", "dropped"), v("len", "usize", "end"), v("header", "u8", "end"), v("checked", "Result<u8, TryFromIntError>", "end")])], [hp("h1", "[u32; 300]", "[0, 1, 2, …, 299]", "len 300 · cap 300", "freed")]),
+      ],
+    },
+  ],
+});
+}

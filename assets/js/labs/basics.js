@@ -462,3 +462,187 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ const-static */
+const csStat = (n, s = "live") => hp("s1", "static VISITS: AtomicU32", `${n}`, "static memory · one fixed address · never freed", s);
+const csBuf = (s = "live") => hp("h1", "[u32; 4]", "[7, _, _, _]", "len 1 · cap 4 · a's own buffer", s);
+
+RF.lab({
+  id: "const-static", cat: "basics", title: "const vs static: copied in, or one fixed place",
+  q: "`const START: Vec<u32> = Vec::new();`. After `let mut a = START; a.push(7); let b = START;`, what is `b`?",
+  opts: ["`[7]`: `a` and `b` both read the same `START`", "`[]`: every use of a const is a fresh value", "Compile error: `START` was moved into `a`"],
+  ans: 1,
+  why: "A `const` has no memory location of its own. The compiler pastes its value in at each use, so `let b = START;` builds a brand-new empty `Vec`. `a.push(7)` changed `a`'s copy only.",
+  key: "`const` is inlined at every use (a new value each time). `static` is one place in memory for the whole program, with a `'static` address.",
+  explain: `<p>A <code>const</code> is a named value, not a variable. Each time you write <code>START</code>, the compiler puts a fresh <code>Vec::new()</code> there. Nothing is shared and nothing is moved, which is why <code>START</code> can be used twice even though <code>Vec</code> isn't <code>Copy</code>.</p>
+<p>A <code>static</code> is a single location that exists for the whole run of the program. Every use of <code>VISITS</code> touches the same 4 bytes, and <code>&amp;VISITS</code> is a <code>&amp;'static AtomicU32</code> you can keep forever or hand to other threads.</p>
+<ul><li>A plain <code>static</code> is read-only. The <b>Broken</b> variant tries <code>LIMIT = 4;</code> and gets E0594.</li><li><code>static mut</code> allows writes, but every access needs <code>unsafe</code>, because two threads could race on it. Prefer an atomic (as here) or a <code>Mutex</code> inside a plain <code>static</code>: they change the value through <code>&amp;</code>, safely.</li></ul>
+<p>Rule of thumb: use <code>const</code> for numbers, strings and settings. Use <code>static</code> when you need one shared place, like a counter or a lazily built table (see <b>OnceLock and LazyLock</b>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::sync::atomic::{AtomicU32, Ordering};
+
+const START: Vec<u32> = Vec::new();
+static VISITS: AtomicU32 = AtomicU32::new(0);
+
+fn visit() -> u32 {
+    VISITS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+fn main() {
+    let mut a = START;
+    a.push(7);
+    let b = START;
+    println!("a = {a:?}, b = {b:?}");
+    visit();
+    let n = visit();
+    println!("visits: {n}");
+    let r: &'static AtomicU32 = &VISITS;
+    println!("through r: {}", r.load(Ordering::Relaxed));
+}`,
+      steps: [
+        S(11, [f("main", [v("a", "Vec<u32>", "own", "len 0 · cap 0 · no buffer")])], [csStat(0)],
+          { n: "`START` is a `const`, so the compiler pastes `Vec::new()` right here. `a` is a brand-new empty `Vec`. `Vec::new()` doesn't allocate, so the heap is still empty. `VISITS` already sits in static memory, set to 0 before `main` started." }),
+        S(12, [f("main", [v("a", "Vec<u32>", "own", null, "h1")])], [csBuf(), csStat(0)],
+          { n: "The first `push` allocates a buffer for 4 `u32`s. It belongs to `a` alone. `START` has no memory to change: it is just a recipe." }),
+        S(13, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer")])], [csBuf(), csStat(0)],
+          { n: "Another use of `START`, another fresh `Vec::new()`. `b` is empty and has nothing to do with `a`. `START` wasn't moved into `a`, because there was nothing to move." }),
+        S(14, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer")])], [csBuf(), csStat(0)],
+          { o: "a = [7], b = []" }),
+        S(7, [f("visit", []), f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer")])], [csBuf(), csStat(1)],
+          { n: "`visit` reaches the one and only `VISITS`. `fetch_add` changes it in place, from 0 to 1. No `mut` is needed: an atomic can be updated through a shared reference." }),
+        S(7, [f("visit", []), f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "uninit")])], [csBuf(), csStat(2)],
+          { n: "Second call, same location: 1 becomes 2. `fetch_add` returns the old value (1), and `visit` adds 1 to it." }),
+        S(16, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2")])], [csBuf(), csStat(2)]),
+        S(17, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2")])], [csBuf(), csStat(2)],
+          { o: "visits: 2", n: "The count survived between calls because it lives in static memory, not in `visit`'s frame." }),
+        S(18, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2"), v("r", "&'static AtomicU32", "ref", null, "s1")])], [csBuf(), csStat(2)],
+          { n: "A static has a real address that is valid for the whole program, so `&VISITS` is `&'static`. You can't take a `'static` reference to a `const` value like that: it has no single home." }),
+        S(19, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2"), v("r", "&'static AtomicU32", "ref", null, "s1")])], [csBuf(), csStat(2)],
+          { o: "through r: 2" }),
+        S(20, [f("main", [v("a", "Vec<u32>", "dropped"), v("b", "Vec<u32>", "dropped"), v("n", "u32", "end"), v("r", "&'static AtomicU32", "end")])], [csBuf("freed"), csStat(2)],
+          { n: "`a` frees its buffer. `b` had none. `VISITS` is never dropped: statics live until the process exits." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `static LIMIT: u32 = 3;
+
+fn main() {
+    println!("limit {LIMIT}");
+    LIMIT = 4;
+    println!("limit {LIMIT}");
+}`,
+      err: {
+        kind: "compile", lines: [5],
+        text: `error[E0594]: cannot assign to immutable static item \`LIMIT\`
+ --> src/main.rs:5:5
+  |
+1 | static LIMIT: u32 = 3;
+  | ----------------- this \`static\` cannot be written to
+...
+5 |     LIMIT = 4;
+  |     ^^^^^^^^^ cannot assign`,
+      },
+      steps: [
+        S(4, [f("main", []), f("static memory", [v("LIMIT", "u32", "val", "3 · read-only")])], [],
+          { n: "Reading a static is always fine. Every thread sees the same 4 bytes." }),
+        S(5, [f("main", []), f("static memory", [v("LIMIT", "u32", "bad", "3 · read-only")])], [],
+          { n: "A plain `static` is immutable, like a `let` without `mut`. If any code could write it, another thread could be reading it at the same moment: a data race. Use `const LIMIT` if the value never changes, or an `AtomicU32` / `Mutex<u32>` in the static if it must." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ string-concat */
+const scHello = (s = "live") => hp("h1", "heap bytes", '"Hello, "', "len 7 · cap 7 · s1's buffer", s);
+const scJoined = (s = "live") => hp("h1", "heap bytes", '"Hello, world"', "len 12 · cap 14 · s1's buffer, grown", s);
+const scWorld = (s = "live") => hp("h2", "heap bytes", '"world"', "len 5 · cap 5 · s2's buffer", s);
+const scS1Moved = () => v("s1", "String", "moved", "moved → s3");
+
+RF.lab({
+  id: "string-concat", cat: "basics", title: "Joining strings: +, push_str and format!",
+  q: "After `let s3 = s1 + &s2;`, which heap buffer does `s3` own?",
+  opts: ["A new buffer: `s1` and `s2` are both untouched", "`s1`'s buffer, grown to hold the extra bytes", "`s2`'s buffer, with `s1` copied in front"],
+  ans: 1,
+  why: "`+` on a `String` calls `add(self, &str)`. It takes `s1` by value, appends `s2`'s bytes with `push_str`, and returns the same `String`. So `s3` owns `s1`'s allocation, `s1` is moved, and `s2` is only borrowed.",
+  key: "`a + &b` moves `a` and reuses its buffer. `push_str` appends in place. `format!` borrows everything and builds a new `String`.",
+  explain: `<p>The <code>+</code> operator for strings is <code>fn add(mut self, other: &amp;str) -&gt; String</code>. It consumes the left side and borrows the right side. That's why you write <code>s1 + &amp;s2</code>: the <code>&amp;</code> turns <code>&amp;String</code> into the <code>&amp;str</code> it wants (deref coercion).</p>
+<ul><li><code>s1 + &amp;s2</code>: no new <code>String</code>. <code>s1</code>'s buffer grows if needed (a realloc) and becomes <code>s3</code>. <code>s1</code> can't be used afterwards.</li><li><code>log.push_str("bc")</code> and <code>log.push('d')</code>: append to a <code>String</code> you own and keep, in place. Needs <code>let mut</code>.</li><li><code>format!("{s2}-{log}-{s3}")</code>: only reads its arguments and allocates one new buffer for the result. Everything stays usable.</li></ul>
+<p>Watch the <b>Memory</b> tab: at line 4 the number of buffers stays at 2, and at line 9 a fourth one appears. The <b>Broken</b> variant uses <code>s1</code> after the <code>+</code>, which is E0382. If you need <code>s1</code> later, use <code>format!</code> or <code>s1.clone() + &amp;s2</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let s1 = String::from("Hello, ");
+    let s2 = String::from("world");
+    let s3 = s1 + &s2;
+    println!("{s3}");
+    let mut log = String::from("a");
+    log.push_str("bc");
+    log.push('d');
+    let line = format!("{s2}-{log}-{s3}");
+    println!("{line}");
+    println!("{s2} {log}");
+}`,
+      steps: [
+        S(2, [f("main", [v("s1", "String", "own", null, "h1")])], [scHello()],
+          { n: "`s1` owns a 7-byte buffer. It's exactly full: cap 7." }),
+        S(3, [f("main", [v("s1", "String", "own", null, "h1"), v("s2", "String", "own", null, "h2")])], [scHello(), scWorld()]),
+        S(4, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1")])], [scJoined(), scWorld()],
+          { n: "`+` takes `s1` by value and borrows `s2` as `&str`. It appends 5 bytes to `s1`'s buffer. 12 bytes don't fit in cap 7, so the buffer grows to cap 14, but it is still one buffer, now owned by `s3`. Still only two allocations. `s2` is untouched." }),
+        S(5, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1")])], [scJoined(), scWorld()],
+          { o: "Hello, world" }),
+        S(6, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"a"', "len 1 · cap 1")]),
+        S(7, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"abc"', "len 3 · cap 8")],
+          { n: "`push_str` appends to `log`'s own buffer. It needed more room, so it grew to cap 8. `log` keeps ownership: nothing was moved." }),
+        S(8, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"abcd"', "len 4 · cap 8")],
+          { n: "`push` adds one `char`. There was spare capacity, so no reallocation." }),
+        S(9, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3"), v("line", "String", "own", null, "h4")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"abcd"', "len 4 · cap 8"), hp("h4", "heap bytes", '"world-abcd-Hello, world"', "len 23 · new allocation")],
+          { n: "`format!` only borrows `s2`, `log` and `s3`, reads their bytes, and writes them into a fresh buffer. Four allocations now, and all three inputs are still usable." }),
+        S(10, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3"), v("line", "String", "own", null, "h4")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"abcd"', "len 4 · cap 8"), hp("h4", "heap bytes", '"world-abcd-Hello, world"', "len 23 · new allocation")],
+          { o: "world-abcd-Hello, world" }),
+        S(11, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1"), v("log", "String", "own", null, "h3"), v("line", "String", "own", null, "h4")])], [scJoined(), scWorld(), hp("h3", "heap bytes", '"abcd"', "len 4 · cap 8"), hp("h4", "heap bytes", '"world-abcd-Hello, world"', "len 23 · new allocation")],
+          { o: "world abcd", n: "`s2` and `log` were only borrowed by `+` and `format!`, so they still work." }),
+        S(12, [f("main", [scS1Moved(), v("s2", "String", "dropped"), v("s3", "String", "dropped"), v("log", "String", "dropped"), v("line", "String", "dropped")])], [scJoined("freed"), scWorld("freed"), hp("h3", "heap bytes", '"abcd"', "len 4 · cap 8", "freed"), hp("h4", "heap bytes", '"world-abcd-Hello, world"', "len 23 · new allocation", "freed")],
+          { n: "Four buffers, four owners, four frees. `s1` owns nothing any more, so it frees nothing." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let s1 = String::from("Hello, ");
+    let s2 = String::from("world");
+    let s3 = s1 + &s2;
+    println!("{s3}");
+    println!("{s1}");
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0382]: borrow of moved value: \`s1\`
+ --> src/main.rs:6:16
+  |
+2 |     let s1 = String::from("Hello, ");
+  |         -- move occurs because \`s1\` has type \`String\`, which does not implement the \`Copy\` trait
+3 |     let s2 = String::from("world");
+4 |     let s3 = s1 + &s2;
+  |              -- value moved here
+5 |     println!("{s3}");
+6 |     println!("{s1}");
+  |                ^^ value borrowed here after move`,
+      },
+      steps: [
+        S(3, [f("main", [v("s1", "String", "own", null, "h1"), v("s2", "String", "own", null, "h2")])], [scHello(), scWorld()]),
+        S(4, [f("main", [scS1Moved(), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1")])], [scJoined(), scWorld()],
+          { n: "`+` consumed `s1`. Its buffer now belongs to `s3`." }),
+        S(6, [f("main", [v("s1", "String", "bad", "moved → s3"), v("s2", "String", "own", null, "h2"), v("s3", "String", "own", null, "h1")])], [scJoined(), scWorld()],
+          { n: "`s1` has no buffer left to print. rustc rejects the read. Fix: use `format!(\"{s1}{s2}\")`, which only borrows, or write `s1.clone() + &s2` if you really need both." }),
+      ],
+    },
+  ],
+});
+}

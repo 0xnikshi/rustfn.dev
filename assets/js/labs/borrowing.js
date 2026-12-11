@@ -1348,3 +1348,151 @@ help: add a \`use<...>\` bound to explicitly capture \`'_\`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ self-referential */
+const srBuf = () => hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11");
+
+RF.lab({
+  id: "self-referential", cat: "borrowing", title: "Self-referential structs: why a struct can't borrow its own field",
+  q: "`parse` creates a `String` called `text`, slices its first word into `first`, and returns `Parsed { text, first }`. What happens?",
+  opts: ["It compiles: the bytes are on the heap, so the slice stays valid when the struct moves", "rustc rejects it: `text` is borrowed by `first`, so it can't be moved into the struct and returned", "It compiles, but `first` dangles at runtime"],
+  ans: 1,
+  why: "`first` is a borrow of the local variable `text`. Building the struct moves `text`, and returning it ends `parse`'s frame. The borrow checker forbids moving a value while it's borrowed (E0505) and returning a reference to a local (E0515). It never looks at whether the bytes live on the heap.",
+  key: "A struct can't hold both an owner and a reference into that owner. Keep the owner outside, or store an index or range instead of a reference.",
+  explain: `<p>A self-referential struct is one where one field points into another field of the same struct. In Rust you can write the type, <code>struct Parsed&lt;'a&gt; { text: String, first: &amp;'a str }</code>, but you can't build a useful value of it, because every move of the struct would also move the thing <code>first</code> points to.</p>
+<p>In the <b>Both in one</b> variant, watch <code>first</code> at line 9: it borrows <code>parse.text</code>, and that variable is about to move into the struct and then vanish with the frame. rustc reasons about variables, not about where the bytes happen to live. Even if it did, the struct could later call <code>text.push_str(..)</code>, reallocate, and leave <code>first</code> pointing at the freed buffer, the same bug as in the Borrowing into a Vec lab.</p>
+<ul><li><b>Owner outside</b>: the <code>String</code> lives in <code>main</code>, and the struct only borrows it. You can move the struct freely, because the owner never moves.</li><li><b>Store a range</b>: keep <code>0..5</code> instead of a reference, and slice on demand. Indexes stay correct after a move.</li></ul>
+<p>Some types really must point into themselves, like the state machine behind an <code>async fn</code>. Those use <code>Pin</code> to promise they will never move again: see the Pin lab.</p>`,
+  variants: [
+    {
+      id: "outside", name: "Owner outside",
+      code: `struct Parsed<'a> {
+    first: &'a str,
+}
+
+fn parse(text: &str) -> Parsed<'_> {
+    Parsed { first: text.split(' ').next().unwrap() }
+}
+
+fn main() {
+    let text = String::from("hello world");
+    let p = parse(&text);
+    let moved = p;
+    println!("first word: {}", moved.first);
+}`,
+      steps: [
+        S(10, [f("main", [v("text", "String", "own", null, "h1")])], [srBuf()],
+          { n: "`main` owns the `String`. It will stay in this frame for the whole program." }),
+        S(6, [f("parse", [v("text", "&str", "ref", "ptr +0 · len 11", "h1")]), f("main", [v("text", "String", "own", null, "h1")])], [srBuf()],
+          { n: "`parse` only gets a borrow. It returns a slice of the first 5 bytes, wrapped in `Parsed`." }),
+        S(11, [f("main", [v("text", "String", "own", null, "h1"), v("p.first", "&str", "ref", "ptr +0 · len 5", "h1")])], [srBuf()],
+          { n: "`p` is 16 bytes: a pointer and a length. Its lifetime `'a` is tied to `main`'s `text`, which hasn't moved." }),
+        S(12, [f("main", [v("text", "String", "own", null, "h1"), v("p.first", "&str", "moved", "moved → moved"), v("moved.first", "&str", "ref", "ptr +0 · len 5", "h1")])], [srBuf()],
+          { n: "Moving the struct copies its 16 bytes. The pointer inside still aims at the same bytes, because the owner `text` didn't move." }),
+        S(13, [f("main", [v("text", "String", "own", null, "h1"), v("p.first", "&str", "moved", "moved → moved"), v("moved.first", "&str", "ref", "ptr +0 · len 5", "h1")])], [srBuf()],
+          { o: "first word: hello" }),
+        S(14, [f("main", [v("text", "String", "dropped"), v("p.first", "&str", "moved", "moved → moved"), v("moved.first", "&str", "dropped")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11", "freed")],
+          { n: "`moved` drops first, then `text` frees the buffer. No reference outlives it." }),
+      ],
+    },
+    {
+      id: "broken", name: "Both in one",
+      code: `struct Parsed<'a> {
+    text: String,
+    first: &'a str,
+}
+
+fn parse<'a>(input: &str) -> Parsed<'a> {
+    let text = input.to_string();
+    let first = text.split(' ').next().unwrap();
+    Parsed { text, first }
+}
+
+fn main() {
+    let p = parse("hello world");
+    println!("{}", p.first);
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0515]: cannot return value referencing local variable \`text\`
+ --> src/main.rs:9:5
+  |
+8 |     let first = text.split(' ').next().unwrap();
+  |                 ---- \`text\` is borrowed here
+9 |     Parsed { text, first }
+  |     ^^^^^^^^^^^^^^^^^^^^^^ returns a value referencing data owned by the current function
+
+error[E0505]: cannot move out of \`text\` because it is borrowed
+ --> src/main.rs:9:14
+  |
+6 | fn parse<'a>(input: &str) -> Parsed<'a> {
+  |          -- lifetime \`'a\` defined here
+7 |     let text = input.to_string();
+  |         ---- binding \`text\` declared here
+8 |     let first = text.split(' ').next().unwrap();
+  |                 ---- borrow of \`text\` occurs here
+9 |     Parsed { text, first }
+  |     ---------^^^^---------
+  |     |        |
+  |     |        move out of \`text\` occurs here
+  |     returning this value requires that \`text\` is borrowed for \`'a\``,
+      },
+      steps: [
+        S(7, [f("parse", [v("input", "&str", "ref", '"hello world" (static)'), v("text", "String", "own", null, "h1")]), f("main", [v("p", "Parsed", "uninit")])], [srBuf()],
+          { n: "`text` is a local of `parse`. It owns a fresh heap copy of the input." }),
+        S(8, [f("parse", [v("input", "&str", "ref", '"hello world" (static)'), v("text", "String", "own", null, "h1"), v("first", "&str", "ref", "borrows text", "@parse.text")]), f("main", [v("p", "Parsed", "uninit")])], [srBuf()],
+          { n: "To the borrow checker, `first` is a borrow of the variable `text`. That borrow must stay valid for as long as `first` is used." }),
+        S(9, [f("parse", [v("input", "&str", "ref", '"hello world" (static)'), v("text", "String", "moved", "moved → struct"), v("first", "&str", "bad", "borrow of a moved value", "@parse.text")]), f("main", [v("p", "Parsed", "uninit")])], [srBuf()],
+          { n: "Hypothetically: `Parsed { text, first }` moves `text` into the struct. `first` still points at the old place, `parse.text`, which no longer owns anything. That's E0505." }),
+        S(13, [f("parse", [v("text", "String", "moved", "moved → struct"), v("first", "&str", "bad", "borrow of a moved value", "@parse.text")], { st: "done" }), f("main", [v("p.text", "String", "own", null, "h1"), v("p.first", "&str", "bad", "points into parse's dead frame", "@parse.text")])], [srBuf()],
+          { n: "Then `parse` returns and its frame is gone, but `p.first` would still be tied to it. That's E0515. The bytes happen to be on the heap, yet `p.text.push_str(..)` could reallocate them at any time, so rustc can't accept this either way." }),
+      ],
+    },
+    {
+      id: "range", name: "Store a range",
+      code: `struct Parsed {
+    text: String,
+    first: std::ops::Range<usize>,
+}
+
+impl Parsed {
+    fn new(input: &str) -> Parsed {
+        let text = input.to_string();
+        let end = text.find(' ').unwrap_or(text.len());
+        Parsed { text, first: 0..end }
+    }
+
+    fn first(&self) -> &str {
+        &self.text[self.first.clone()]
+    }
+}
+
+fn main() {
+    let p = Parsed::new("hello world");
+    let moved = p;
+    println!("first word: {}", moved.first());
+    println!("whole: {}", moved.text);
+}`,
+      steps: [
+        S(9, [f("Parsed::new", [v("input", "&str", "ref", '"hello world" (static)'), v("text", "String", "own", null, "h1"), v("end", "usize", "val", "5")]), f("main", [v("p", "Parsed", "uninit")])], [srBuf()],
+          { n: "Instead of a slice, find where the first word ends: byte 5. `end` is a plain number, not a borrow." }),
+        S(10, [f("Parsed::new", [v("input", "&str", "ref", '"hello world" (static)'), v("text", "String", "moved", "moved → struct"), v("end", "usize", "val", "5")]), f("main", [v("p", "Parsed", "uninit")])], [srBuf()],
+          { n: "Moving `text` into the struct is fine: nothing borrows it." }),
+        S(19, [f("main", [v("p.text", "String", "own", null, "h1"), v("p.first", "Range<usize>", "val", "0..5")])], [srBuf()],
+          { n: "`Parsed` has no lifetime parameter. It owns everything it needs, so it can be returned, stored or sent anywhere." }),
+        S(20, [f("main", [v("p.text", "String", "moved", "moved → moved"), v("p.first", "Range<usize>", "moved", "moved → moved"), v("moved.text", "String", "own", null, "h1"), v("moved.first", "Range<usize>", "val", "0..5")])], [srBuf()],
+          { n: "Move it: the 24-byte `String` header and the range are copied to a new place. `0..5` still means the same bytes, wherever the struct ends up." }),
+        S(14, [f("Parsed::first", [v("self", "&Parsed", "ref", null, "@main.moved.text"), v("(return)", "&str", "ref", "ptr +0 · len 5", "h1")]), f("main", [v("p.text", "String", "moved", "moved → moved"), v("p.first", "Range<usize>", "moved", "moved → moved"), v("moved.text", "String", "own", null, "h1"), v("moved.first", "Range<usize>", "val", "0..5")])], [srBuf()],
+          { n: "The slice is made on demand, from `&self`. Its lifetime is the borrow of `moved`, so it can't outlive the struct." }),
+        S(21, [f("main", [v("p.text", "String", "moved", "moved → moved"), v("p.first", "Range<usize>", "moved", "moved → moved"), v("moved.text", "String", "own", null, "h1"), v("moved.first", "Range<usize>", "val", "0..5")])], [srBuf()],
+          { o: "first word: hello" }),
+        S(22, [f("main", [v("p.text", "String", "moved", "moved → moved"), v("p.first", "Range<usize>", "moved", "moved → moved"), v("moved.text", "String", "own", null, "h1"), v("moved.first", "Range<usize>", "val", "0..5")])], [srBuf()],
+          { o: "whole: hello world" }),
+        S(23, [f("main", [v("p.text", "String", "moved", "moved → moved"), v("p.first", "Range<usize>", "moved", "moved → moved"), v("moved.text", "String", "dropped"), v("moved.first", "Range<usize>", "dropped")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11", "freed")],
+          { n: "`moved` drops and frees the buffer. `p` was moved out, so it drops nothing." }),
+      ],
+    },
+  ],
+});
+}

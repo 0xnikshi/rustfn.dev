@@ -2114,3 +2114,221 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ impl-trait-arg */
+RF.lab({
+  id: "impl-trait-arg", cat: "traits", title: "impl Trait in arguments vs generic parameters",
+  q: "`fn show(x: impl Display)` is called as `show::<u8>(200)`. What happens?",
+  opts: ["It works: `impl Display` is a generic, so the turbofish picks `u8`", "rustc rejects it: an `impl Trait` argument has no name, so you can't pass it a type with `::<>`", "It compiles, but `200` is still treated as `i32`"],
+  ans: 1,
+  why: "`impl Display` in argument position is an anonymous generic parameter. The compiler still makes one copy of `show` per type, but the parameter has no name, so the caller can't fill it in with a turbofish. rustc reports E0107: the function takes 0 generic arguments.",
+  key: "`x: impl Trait` is shorthand for `<T: Trait>(x: T)` with a hidden `T`. Use a named `T` when callers need to pick the type, or when two arguments must share it.",
+  explain: `<p>These two functions compile to the same machine code:</p>
+<p><code>fn show(x: impl Display)</code> and <code>fn show_gen&lt;T: Display&gt;(x: T)</code></p>
+<p>Both are generic. Each call with a new type creates a new copy, like <code>show::&lt;i32&gt;</code>. The frame names in the Memory view show which copy runs. Nothing is boxed and there is no vtable. The difference is only what the <b>caller</b> can write:</p>
+<ul><li><b>Naming the type.</b> <code>show_gen::&lt;u8&gt;(200)</code> works and makes the literal a <code>u8</code>. The same turbofish on <code>show</code> is error E0107, because its parameter has no name (<b>Turbofish</b> variant).</li><li><b>Tying arguments together.</b> Each <code>impl Display</code> is its own hidden parameter, so <code>either(3, "three")</code> accepts two different types. <code>pair&lt;T&gt;(a: T, b: T)</code> forces both to be the same <code>T</code>, so <code>pair(3, "three")</code> is E0308 (<b>Mismatch</b> variant).</li></ul>
+<p>Use <code>impl Trait</code> for short signatures where nobody needs to name the type. Use a named parameter when the type matters to the caller or links several arguments.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt::Display;
+
+fn show(x: impl Display) {
+    println!("show: {x}");
+}
+
+fn show_gen<T: Display>(x: T) {
+    println!("show_gen: {x}");
+}
+
+fn pair<T: Display>(a: T, b: T) {
+    println!("pair: {a} and {b}");
+}
+
+fn either(a: impl Display, b: impl Display) {
+    println!("either: {a} and {b}");
+}
+
+fn main() {
+    show(7);
+    show_gen::<u8>(200);
+    pair(1.5, 2.0);
+    either(3, "three");
+}`,
+      steps: [
+        S(4, [f("show::<i32>", [v("x", "i32", "val", "7")]), f("main", [])], [],
+          { o: "show: 7", n: "The call fills the hidden parameter from the argument: `7` defaults to `i32`, so the compiler makes a copy of `show` for `i32`." }),
+        S(8, [f("show_gen::<u8>", [v("x", "u8", "val", "200")]), f("main", [])], [],
+          { o: "show_gen: 200", n: "Here you name `T` yourself. The turbofish makes `200` a `u8`, one byte. Without it the literal would default to `i32`." }),
+        S(12, [f("pair::<f64>", [v("a", "f64", "val", "1.5"), v("b", "f64", "val", "2.0")]), f("main", [])], [],
+          { o: "pair: 1.5 and 2", n: "`a` and `b` share one `T`, so both are `f64`. `Display` prints `2.0` as `2`." }),
+        S(16, [f("either::<i32, &str>", [v("a", "i32", "val", "3"), v("b", "&str", "ref", '"three" (static)')]), f("main", [])], [],
+          { o: "either: 3 and three", n: "Two `impl Display` arguments are two separate hidden parameters, so an `i32` and a `&str` are both accepted." }),
+        S(24, [f("main", [])], [],
+          { n: "Four calls, four monomorphized copies. No heap and no dynamic dispatch anywhere." }),
+      ],
+    },
+    {
+      id: "turbofish", name: "Turbofish",
+      code: `use std::fmt::Display;
+
+fn show(x: impl Display) {
+    println!("show: {x}");
+}
+
+fn main() {
+    show::<u8>(200);
+}`,
+      err: {
+        kind: "compile", lines: [8],
+        text: `error[E0107]: function takes 0 generic arguments but 1 generic argument was supplied
+ --> src/main.rs:8:5
+  |
+8 |     show::<u8>(200);
+  |     ^^^^------ help: remove the unnecessary generics
+  |     |
+  |     expected 0 generic arguments
+  |
+  = note: \`impl Trait\` cannot be explicitly specified as a generic argument`,
+      },
+      steps: [],
+    },
+    {
+      id: "mismatch", name: "Mismatch",
+      code: `use std::fmt::Display;
+
+fn pair<T: Display>(a: T, b: T) {
+    println!("pair: {a} and {b}");
+}
+
+fn main() {
+    pair(3, "three");
+}`,
+      err: {
+        kind: "compile", lines: [8],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:8:13
+  |
+8 |     pair(3, "three");
+  |             ^^^^^^^ expected integer, found \`&str\``,
+      },
+      steps: [],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ into-iterator */
+const itSongs = (s1 = "live", s2 = "live", buf = "live") => [
+  hp("h1", "[String; 2]", "[Intro, Outro]", "len 2 · cap 2", buf, buf === "live" ? "h2 h3" : undefined),
+  hp("h2", "heap bytes", '"Intro"', "len 5 · cap 5", s1),
+  hp("h3", "heap bytes", '"Outro"', "len 5 · cap 5", s2),
+];
+
+RF.lab({
+  id: "into-iterator", cat: "traits", title: "IntoIterator: making your type work in a for loop",
+  q: "`Playlist` wraps a `Vec<String>` and implements no traits. Does `for s in &playlist { .. }` compile?",
+  opts: ["Yes: the loop sees the `Vec` inside", "No: `for` calls `IntoIterator::into_iter(&playlist)`, and `&Playlist` doesn't implement it", "Only if `Playlist` derives `Clone`"],
+  ans: 1,
+  why: "A `for` loop is sugar for `IntoIterator::into_iter(expr)` followed by `next()` calls. The compiler doesn't look inside your struct. Until you write `impl IntoIterator for &Playlist`, there's nothing to call, and rustc reports E0277: `&Playlist` is not an iterator.",
+  key: "`for x in e` works for any `e` whose type implements `IntoIterator`. Implement it for `&T` to loop by reference, and for `T` to loop by value.",
+  explain: `<p>The compiler rewrites <code>for s in &amp;list { body }</code> roughly as:</p>
+<p><code>let mut it = IntoIterator::into_iter(&amp;list); while let Some(s) = it.next() { body }</code></p>
+<ul><li><b>By reference.</b> <code>impl&lt;'a&gt; IntoIterator for &amp;'a Playlist</code> sets <code>Item = &amp;'a String</code> and returns the <code>Vec</code>'s own <code>std::slice::Iter</code>. You don't write <code>next</code>: you hand back an iterator that already exists. <code>'a</code> ties each <code>&amp;String</code> to the borrow of the playlist.</li><li><b>By value.</b> <code>impl IntoIterator for Playlist</code> returns <code>std::vec::IntoIter&lt;String&gt;</code>. The loop takes the playlist, each <code>s</code> is an owned <code>String</code>, and <code>list</code> can't be used afterwards. Watch the strings get freed one per pass in the Memory view.</li></ul>
+<p>This is why <code>for x in &amp;v</code>, <code>for x in &amp;mut v</code> and <code>for x in v</code> all work on a <code>Vec</code>: std has three impls. The error in the <b>Broken</b> variant mentions <code>Iterator</code> because the only impl rustc could try is the blanket one, "every <code>Iterator</code> is <code>IntoIterator</code>". Writing <code>next</code> yourself is the Implementing Iterator lab.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Playlist {
+    songs: Vec<String>,
+}
+
+impl<'a> IntoIterator for &'a Playlist {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.songs.iter()
+    }
+}
+
+impl IntoIterator for Playlist {
+    type Item = String;
+    type IntoIter = std::vec::IntoIter<String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.songs.into_iter()
+    }
+}
+
+fn main() {
+    let list = Playlist {
+        songs: vec![String::from("Intro"), String::from("Outro")],
+    };
+    for s in &list {
+        println!("play {s}");
+    }
+    for s in list {
+        println!("take {s}");
+    }
+}`,
+      steps: [
+        S(24, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1")])], itSongs(),
+          { n: "A `Playlist` is just its `Vec`: 24 bytes on the stack, pointing to a buffer of two `String`s, each with its own bytes." }),
+        S(10, [f("<&Playlist as IntoIterator>::into_iter", [v("self", "&Playlist", "ref", null, "@main.list.songs")]), f("main", [v("list.songs", "Vec<String>", "own", null, "h1")])], itSongs(),
+          { n: "`for s in &list` calls your `into_iter(&list)`. It just returns `self.songs.iter()`, the slice iterator `Vec` already has." }),
+        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 0 of 2", "h1"), v("s", "&String", "ref", null, "h2")])], itSongs(),
+          { o: "play Intro", n: "`next()` yields `Some(&list.songs[0])`. `s` is a `&String`, matching `Item = &'a String`." }),
+        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 1 of 2", "h1"), v("s", "&String", "ref", null, "h3")])], itSongs(),
+          { o: "play Outro" }),
+        S(30, [f("<Playlist as IntoIterator>::into_iter", [v("self", "Playlist", "own", null, "h1")]), f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter")])], itSongs(),
+          { n: "The first loop ended and its borrow with it. `for s in list` picks the by-value impl: `list` moves into `into_iter`, which turns the `Vec` into `vec::IntoIter`." }),
+        S(31, [f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter"), v("(iter)", "vec::IntoIter<String>", "own", "at 1 of 2", "h1"), v("s", "String", "own", null, "h2")])], itSongs(),
+          { o: "take Intro", n: "Now `s` owns the `String`. It was moved out of the buffer, not copied." }),
+        S(32, [f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter"), v("(iter)", "vec::IntoIter<String>", "own", "at 1 of 2", "h1"), v("s", "String", "dropped")])], itSongs("freed"),
+          { n: "End of the pass: `s` goes out of scope and frees `\"Intro\"`." }),
+        S(31, [f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter"), v("(iter)", "vec::IntoIter<String>", "own", "at 2 of 2", "h1"), v("s", "String", "own", null, "h3")])], itSongs("freed"),
+          { o: "take Outro" }),
+        S(32, [f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter"), v("(iter)", "vec::IntoIter<String>", "dropped"), v("s", "String", "dropped")])], itSongs("freed", "freed", "freed"),
+          { n: "`next()` returns `None`. The iterator drops and frees the empty buffer. `list` is gone: using it after this loop would be E0382." }),
+        S(33, [f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter")])], [],
+          { n: "Nothing left to free." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Playlist {
+    songs: Vec<String>,
+}
+
+fn main() {
+    let list = Playlist {
+        songs: vec![String::from("Intro"), String::from("Outro")],
+    };
+    for s in &list {
+        println!("play {s}");
+    }
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0277]: \`&Playlist\` is not an iterator
+ --> src/main.rs:9:14
+  |
+9 |     for s in &list {
+  |              ^^^^^ \`&Playlist\` is not an iterator
+  |
+  = help: the trait \`Iterator\` is not implemented for \`&Playlist\`
+  = note: required for \`&Playlist\` to implement \`IntoIterator\``,
+      },
+      steps: [
+        S(6, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1")])], itSongs(),
+          { n: "The data is all there: a `Vec` of two `String`s." }),
+        S(9, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "?", "bad", "IntoIterator::into_iter(&list)?")])], itSongs(),
+          { n: "The loop needs `IntoIterator::into_iter(&list)`. rustc searches for an impl for `&Playlist`, finds none, and doesn't look inside the struct for the `Vec`." }),
+      ],
+    },
+  ],
+});
+}

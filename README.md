@@ -17,7 +17,7 @@ Then fix broken programs yourself, graded by the real compiler, right in your br
 
 <br>
 
-![127 labs](https://img.shields.io/badge/labs-127-f46a2a?style=flat-square)
+![136 labs](https://img.shields.io/badge/labs-136-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against real rustc](https://img.shields.io/badge/checked%20against-rustc%201.95%20%2B%20stable-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
@@ -51,20 +51,20 @@ rustfn draws it. Every lab is a tiny program with one question. **Predict** the 
 
 ## Labs
 
-127 labs in 11 categories, from `let mut` to `select!` cancellation, what your types look like in memory and what `unsafe` really promises.
+136 labs in 11 categories, from `let mut` to `select!` cancellation, what your types look like in memory and what `unsafe` really promises.
 
 | | Category | Labs |
 | :-: | --- | --- |
-| 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API · `macro_rules!` · Integer overflow: checked, wrapping, saturating |
+| 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API · `macro_rules!` · Integer overflow: checked, wrapping, saturating · `const` vs `static` · Joining strings: `+`, `push_str` and `format!` |
 | 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` · A panic still runs `Drop` · Struct update syntax: `..base` moves fields · Moving a `String` out of a Vec by index |
-| 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow · Lifetime elision · `'static`: two meanings · Reborrowing `&mut` · Two-phase borrows · When the borrow checker is too strict · Borrowing two fields at once · Returning iterators that borrow: `+ '_` |
-| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` · Associated types vs generic parameters · `PhantomData` and typestate · Which traits can be `dyn`? · Operator overloading: `impl Add` · `derive`: `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` · `From`, `Into` and `TryFrom` · `AsRef` and `Borrow` · The orphan rule and newtypes · `dyn Any` · Default methods and supertraits · Blanket impls · `Display` vs `Debug` · Sorting floats: `PartialOrd` vs `Ord` |
+| 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow · Lifetime elision · `'static`: two meanings · Reborrowing `&mut` · Two-phase borrows · When the borrow checker is too strict · Borrowing two fields at once · Returning iterators that borrow: `+ '_` · Self-referential structs |
+| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` · Associated types vs generic parameters · `PhantomData` and typestate · Which traits can be `dyn`? · Operator overloading: `impl Add` · `derive`: `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` · `From`, `Into` and `TryFrom` · `AsRef` and `Borrow` · The orphan rule and newtypes · `dyn Any` · Default methods and supertraits · Blanket impls · `Display` vs `Debug` · Sorting floats: `PartialOrd` vs `Ord` · `impl Trait` in arguments vs generics · `IntoIterator` for your own type |
 | 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching · How `?` converts errors: `From` · Matching by reference · `let-else`, `@` bindings and guards · `Box<dyn Error>` · Slice patterns · `Option` and `Result` combinators · `while let` and `matches!` · Enums as state machines |
-| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` · Returning closures · `collect()` into `Result` · `sort_by_key` and borrowed keys · Iterator chains: `map`, `filter_map`, `fold` · Closures that take references: `for<'a>` |
+| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` · Returning closures · `collect()` into `Result` · `sort_by_key` and borrowed keys · Iterator chains: `map`, `filter_map`, `fold` · Closures that take references: `for<'a>` · `windows`, `chunks` and `zip` |
 | 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` · Clone-on-write with `Rc::make_mut` · A linked list with `Box` and `Option::take` · Your own smart pointer: `Deref` and `DerefMut` |
-| 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics · `Condvar` · Mutex poisoning · `OnceLock` and `LazyLock` · Bounded channels: `sync_channel` · `thread_local!` · `Barrier` · A tiny thread pool · Getting the value back: `Arc::try_unwrap` · When a spawned thread panics |
-| ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser · Build a tiny executor: poll and `Waker` · `async fn` in traits · `tokio::mpsc` channels · `JoinSet` · `tokio::sync::Mutex` · `tokio::time::timeout` · Recursive `async fn` and `Box::pin` |
-| 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` · How big is an enum? · `String`, `&str`, `Box<str>`, `Rc<str>` and `Arc<str>` · Zero-sized types · Drop flags |
+| 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics · `Condvar` · Mutex poisoning · `OnceLock` and `LazyLock` · Bounded channels: `sync_channel` · `thread_local!` · `Barrier` · A tiny thread pool · Getting the value back: `Arc::try_unwrap` · When a spawned thread panics · A lock guard that lives too long |
+| ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser · Build a tiny executor: poll and `Waker` · `async fn` in traits · `tokio::mpsc` channels · `JoinSet` · `tokio::sync::Mutex` · `tokio::time::timeout` · Recursive `async fn` and `Box::pin` · `oneshot`: one reply |
+| 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` · How big is an enum? · `String`, `&str`, `Box<str>`, `Rc<str>` and `Arc<str>` · Zero-sized types · Drop flags · `as` casts: truncate, sign-extend, saturate |
 | ⚠️ | **Unsafe Rust** | Raw pointers: `*const T` and `*mut T` · `split_at_mut`: two `&mut` from one slice · `UnsafeCell` · `Send` and `Sync`: `unsafe impl` · Calling C: `extern "C"` and `CString` · `MaybeUninit` |
 
 **Where to start:** the sidebar is ordered as a path. New to Rust? Begin with **Foundations** and **Ownership**, then **Borrowing & lifetimes**. Already comfortable? Jump straight to **Threads**, **Async**, **Under the hood** or **Unsafe Rust**: each lab stands on its own and links to the ones it builds on.
@@ -194,7 +194,7 @@ Most of what the labs show leaves no trace at runtime: ownership, borrows and li
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 127 labs, 280 variants, local runner
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 136 labs, 300 variants, local runner
 node tools/check-labs.js --playground --only <lab-id>        # one lab, on current stable
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground
