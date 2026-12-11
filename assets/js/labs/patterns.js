@@ -1258,3 +1258,74 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ main-result */
+const MR_CODE = (second) => `use std::num::ParseIntError;
+
+fn parse_port(s: &str) -> Result<u16, ParseIntError> {
+    let port: u16 = s.trim().parse()?;
+    Ok(port)
+}
+
+fn main() -> Result<(), ParseIntError> {
+    let port = parse_port(" 8080 ")?;
+    println!("port = {port}");
+    let next = parse_port("${second}")?;
+    println!("next = {next}");
+    Ok(())
+}`;
+const MR_ERR = "Err(ParseIntError { kind: InvalidDigit })";
+
+RF.lab({
+  id: "main-result", cat: "patterns", title: "main can return Result: ? all the way up",
+  q: "`main` is declared `fn main() -> Result<(), ParseIntError>`. If it returns `Err(e)`, what happens?",
+  opts: ["It panics: exit code 101 and the usual `thread 'main' panicked` message", "It prints `Error: ` plus `e`'s **Debug** form to stderr and exits with code 1", "It prints `e`'s **Display** message to stdout and exits with code 0"],
+  ans: 1,
+  why: "`main` may return any type that implements the `Termination` trait. For `Result<(), E: Debug>`, `Ok(())` means exit code 0, and `Err(e)` is reported as `Error: {e:?}` on stderr with exit code 1. It's a normal return, not a panic, so there is no panic message and no 101.",
+  key: "`fn main() -> Result<(), E>` lets `?` reach the top: an `Err` prints `Error: ` + Debug to stderr and exits with 1.",
+  explain: `<p>Normally <code>?</code> can't be used in <code>main</code>, because <code>main</code> returns <code>()</code> and <code>?</code> needs a function that returns a <code>Result</code>. Give <code>main</code> a return type of <code>Result&lt;(), E&gt;</code> and <code>?</code> works there too: the first error ends <code>main</code> by returning it.</p>
+<ul><li>The runtime code that calls <code>main</code> passes its return value to <code>Termination::report</code>.</li><li><code>Ok(())</code> becomes exit code 0. <code>Err(e)</code> prints <code>Error: </code> followed by <code>e</code>'s <b>Debug</b> output to stderr, then exits with code 1.</li><li>That is why <code>E</code> must implement <code>Debug</code>, not <code>Display</code>. <code>Box&lt;dyn Error&gt;</code> (see <b>Box&lt;dyn Error&gt;</b>) works too.</li></ul>
+<p>Debug output is meant for programmers: you get <code>ParseIntError { kind: InvalidDigit }</code>, not the friendlier Display text <code>invalid digit found in string</code>. For user-facing messages, handle the error yourself with <code>match</code> or <code>if let Err(e)</code>, print it with <code>{e}</code>, and call <code>std::process::exit</code> or return <code>std::process::ExitCode::FAILURE</code> (which also implements <code>Termination</code>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Both parse",
+      code: MR_CODE("8081"),
+      steps: [
+        S(9, [f("main", [v("port", "u16", "uninit")])], [],
+          { n: "`main` returns `Result<(), ParseIntError>`, so `?` is allowed inside it, just like in `parse_port`." }),
+        S(4, [f("parse_port", [v("s", "&str", "ref", '" 8080 "'), v("port", "u16", "uninit")]), f("main", [v("port", "u16", "uninit")])], [],
+          { n: "`trim` gives `\"8080\"`, `parse` gives `Ok(8080)`, and `?` unwraps it." }),
+        S(5, [f("parse_port", [v("s", "&str", "ref", '" 8080 "'), v("port", "u16", "val", "8080")]), f("main", [v("port", "u16", "uninit")])], []),
+        S(10, [f("main", [v("port", "u16", "val", "8080")])], [],
+          { o: "port = 8080", n: "Back in `main`, the `?` on line 9 unwrapped `Ok(8080)`." }),
+        S(12, [f("main", [v("port", "u16", "val", "8080"), v("next", "u16", "val", "8081")])], [],
+          { o: "next = 8081" }),
+        S(13, [f("main", [v("port", "u16", "val", "8080"), v("next", "u16", "val", "8081")]), f("std runtime", [v("result", "Result<(), ParseIntError>", "val", "Ok(())")])], [],
+          { n: "`main` returns `Ok(())` to the runtime code that called it. `Termination::report` turns `Ok(())` into exit code 0." }),
+      ],
+    },
+    {
+      id: "err", name: "Second parse fails",
+      code: MR_CODE("80x1"),
+      err: {
+        kind: "note", lines: [11],
+        text: `stderr: Error: ParseIntError { kind: InvalidDigit }
+exit status: 1
+note: no panic. main returned Err(..), and the runtime printed it with {:?}, not {}.`,
+      },
+      steps: [
+        S(9, [f("main", [v("port", "u16", "uninit")])], []),
+        S(10, [f("main", [v("port", "u16", "val", "8080")])], [],
+          { o: "port = 8080", n: "The first parse works exactly as before." }),
+        S(4, [f("parse_port", [v("s", "&str", "ref", '"80x1"'), v("port", "u16", "uninit")]), f("main", [v("port", "u16", "val", "8080")])], [],
+          { n: "`parse` stops at `x` and returns `" + MR_ERR + "`. The `?` returns that `Err` from `parse_port` right away: line 5 never runs." }),
+        S(11, [f("main", [v("port", "u16", "val", "8080"), v("next", "u16", "uninit")])], [],
+          { n: "The `?` in `main` sees the `Err` and returns it from `main` itself. `next` is never assigned, and line 12 never prints." }),
+        S(14, [f("main", [v("port", "u16", "dropped")], { st: "done" }), f("std runtime", [v("result", "Result<(), ParseIntError>", "val", MR_ERR)])], [],
+          { n: "`Termination::report` gets the `Err`. It writes `Error: ParseIntError { kind: InvalidDigit }` to **stderr** using Debug, then the process exits with code 1. Stdout only has the first line. Shell scripts and CI see the failure through the exit code." }),
+      ],
+    },
+  ],
+});
+}

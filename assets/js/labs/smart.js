@@ -737,3 +737,145 @@ error[E0594]: cannot assign to data in dereference of \`Logged<Vec<i32>>\`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ callbacks */
+const CB_BUS = `struct Bus {
+    handlers: Vec<Box<dyn FnMut(&str)>>,
+}
+
+impl Bus {
+    fn on(&mut self, h: Box<dyn FnMut(&str)>) {
+        self.handlers.push(h);
+    }
+    fn emit(&mut self, event: &str) {
+        for h in self.handlers.iter_mut() {
+            h(event);
+        }
+    }
+}`;
+const CB_VT1 = hp("vt1", "vtable", "closure#1 as FnMut", "static · call_mut, drop, size 4");
+const CB_VT2 = hp("vt2", "vtable", "closure#2 as FnMut", "static · call_mut, drop, size 8");
+const CB_C1 = (count, st = "live") => hp("c1", "closure#1 env", `{ count: ${count} }`, "4 bytes · a copy of count, moved in", st);
+const CB_C2 = (st = "live") => hp("c2", "closure#2 env", "{ sink: ● }", "8 bytes · an Rc moved in", st, "r1");
+const CB_HB = (n, st = "live") => hp("hb", `[Box<dyn FnMut(&str)>; ${n}]`, n === 1 ? "[(●, ●)]" : "[(●, ●), (●, ●)]", `len ${n} · 16 bytes per fat pointer`, st, n === 1 ? "c1 vt1" : "c1 vt1 c2 vt2");
+const CB_R1 = (strong, items, st = "live") => hp("r1", "RcBox<RefCell<Vec<String>>>", items ? `Vec { len ${items} }` : "Vec { len 0 } · no buffer yet", `strong ${strong} · weak 0`, st, items ? "l1" : undefined);
+const CB_L1 = (n, st = "live") => hp("l1", `[String; ${n}]`, n === 1 ? "[●]" : "[●, ●]", `len ${n} · Vec<String> buffer`, st, n === 1 ? "t1" : "t1 t2");
+const CB_T1 = (st = "live") => hp("t1", "heap bytes", '"start"', "len 5 · cap 5", st);
+const CB_T2 = (st = "live") => hp("t2", "heap bytes", '"stop"', "len 4 · cap 4", st);
+const CB_MAIN = (bus, count, sink, extra = []) => f("main", [
+  v("log", "Rc<RefCell<Vec<String>>>", "rc", null, "r1"),
+  v("bus", "Bus", "own", bus, bus.startsWith("handlers: len 0") ? undefined : "hb"),
+  v("count", "i32", "val", count),
+  ...(sink ? [v("sink", "Rc<RefCell<Vec<String>>>", sink, null, sink === "rc" ? "r1" : undefined)] : []),
+  ...extra,
+]);
+const CB_FULL = (count, strong, items) => [CB_HB(2), CB_C1(count), CB_VT1, CB_C2(), CB_VT2, CB_R1(strong, items), ...(items ? [CB_L1(items), CB_T1()] : []), ...(items > 1 ? [CB_T2()] : [])];
+
+RF.lab({
+  id: "callbacks", cat: "smart", title: "Storing callbacks: Vec<Box<dyn FnMut>>",
+  q: "Why does `bus.on(Box::new(|e| log.push(e.to_string())))` fail to compile when `log` is a local `Vec`?",
+  opts: ["`Box<dyn FnMut(&str)>` really means `+ 'static`, so the boxed closure may not borrow a local", "Only `Fn` closures can be boxed, not `FnMut` ones", "`log` would need to be declared `static mut`"],
+  ans: 0,
+  why: "A trait object in a `Box` with no lifetime written defaults to `'static`: `Box<dyn FnMut(&str) + 'static>`. The closure borrows `log` mutably, and that borrow can't last forever because `log` dies at the end of `main`. Moving an `Rc` into the closure instead gives it ownership, which satisfies `'static`.",
+  key: "Boxing closures as `Box<dyn FnMut>` puts different closures in one `Vec`. The box is `'static` by default, so the closures must own what they use: `move` plus `Rc<RefCell<..>>` for shared state.",
+  explain: `<p>Every closure has its own anonymous type, and its size is the size of what it captures. A closure that captured an <code>i32</code> and one that captured an <code>Rc</code> are two different types of two different sizes, so they can't sit in one <code>Vec</code> directly. <code>Box&lt;dyn FnMut(&amp;str)&gt;</code> fixes both: each captured environment moves to the heap, and every element is the same 16-byte fat pointer (environment + vtable).</p>
+<ul><li><code>FnMut</code>, not <code>Fn</code>, because a handler may change its own state (the counter). Calling one needs <code>&amp;mut</code>, so <code>emit</code> takes <code>&amp;mut self</code> and uses <code>iter_mut</code>.</li><li><code>dyn Trait</code> in a <code>Box</code> defaults to <code>+ 'static</code>. A stored callback can't borrow a local, because the bus could outlive it.</li><li>To share state with the outside, <code>move</code> a clone of an <code>Rc&lt;RefCell&lt;T&gt;&gt;</code> into the closure. Both sides own the same value, and <code>borrow_mut</code> checks the borrow at runtime.</li></ul>
+<p><b>Fn, FnMut and FnOnce</b> covers which trait a closure gets, and <b>Returning closures</b> covers <code>impl Fn</code> as a return type. Here the point is storage: many different closures in one collection, called later.</p>`,
+  variants: [
+    {
+      id: "works", name: "move + Rc<RefCell>",
+      code: `use std::cell::RefCell;
+use std::rc::Rc;
+
+${CB_BUS}
+
+fn main() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut bus = Bus { handlers: Vec::new() };
+    let mut count = 0;
+    bus.on(Box::new(move |e| {
+        count += 1;
+        println!("#{count}: {e}");
+    }));
+    let sink = Rc::clone(&log);
+    bus.on(Box::new(move |e| sink.borrow_mut().push(e.to_string())));
+    bus.emit("start");
+    bus.emit("stop");
+    println!("log = {:?}", log.borrow());
+}`,
+      steps: [
+        S(20, [f("main", [v("log", "Rc<RefCell<Vec<String>>>", "rc", null, "r1")])], [CB_R1(1, 0)],
+          { n: "One heap allocation for the `Rc`: counts plus the `RefCell<Vec>`. An empty `Vec` doesn't allocate a buffer yet." }),
+        S(22, [CB_MAIN("handlers: len 0", "0")], [CB_R1(1, 0)],
+          { n: "`bus.handlers` is empty too. `count` is a plain `i32` in `main`." }),
+        S(10, [f("Bus::on", [v("self", "&mut Bus", "mut", null, "@main.bus"), v("h", "Box<dyn FnMut(&str)>", "own", "(env ●, vtable ●)", "c1 vt1")]), CB_MAIN("handlers: len 0", "0")], [CB_C1(0), CB_VT1, CB_R1(1, 0)],
+          { n: "`move` copies `count` into the closure. `Box::new` puts that 4-byte environment on the heap, and the coercion to `dyn FnMut` pairs it with a vtable for this closure type." }),
+        S(26, [CB_MAIN("handlers: len 1", "0")], [CB_HB(1), CB_C1(0), CB_VT1, CB_R1(1, 0)],
+          { n: "The box now sits in the `Vec`. `main`'s own `count` is still 0: the closure has its own copy." }),
+        S(27, [CB_MAIN("handlers: len 1", "0", "rc")], [CB_HB(1), CB_C1(0), CB_VT1, CB_R1(2, 0)],
+          { n: "`sink` is a second handle to the same log: strong count 2." }),
+        S(28, [CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(0, 2, 0),
+          { n: "`sink` moves into the second closure, an 8-byte environment. The two closures have different types and sizes, but the `Vec` only sees two identical fat pointers." }),
+        S(25, [f("closure#1", [v("e", "&str", "ref", '"start"')]), f("Bus::emit", [v("self", "&mut Bus", "mut", null, "@main.bus"), v("h", "&mut Box<dyn FnMut>", "mut", "element 0", "hb")]), CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(1, 2, 0),
+          { o: "#1: start", n: "`h(event)` calls through `vt1`. The closure changes `count` inside its own environment: 1. That mutation is why it's `FnMut`." }),
+        S(28, [f("closure#2", [v("e", "&str", "ref", '"start"')]), f("Bus::emit", [v("self", "&mut Bus", "mut", null, "@main.bus"), v("h", "&mut Box<dyn FnMut>", "mut", "element 1", "hb")]), CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(1, 2, 1),
+          { n: "The second closure reaches the log through its own `Rc`. `borrow_mut` succeeds because nothing else is borrowing it right now." }),
+        S(25, [f("closure#1", [v("e", "&str", "ref", '"stop"')]), f("Bus::emit", [v("self", "&mut Bus", "mut", null, "@main.bus"), v("h", "&mut Box<dyn FnMut>", "mut", "element 0", "hb")]), CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(2, 2, 1),
+          { o: "#2: stop", n: "The counter kept its value between calls, because it lives in the boxed environment." }),
+        S(30, [CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(2, 2, 2)),
+        S(31, [CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(2, 2, 2),
+          { o: 'log = ["start", "stop"]', n: "`main` reads the same log the closure wrote to. `main`'s `count` was never touched: still 0." }),
+        S(32, [f("main", [v("log", "Rc<RefCell<Vec<String>>>", "dropped"), v("bus", "Bus", "dropped"), v("count", "i32", "dropped"), v("sink", "Rc<RefCell<Vec<String>>>", "moved")])],
+          [CB_HB(2, "freed"), CB_C1(2, "freed"), CB_VT1, CB_C2("freed"), CB_VT2, CB_R1(0, 2, "freed"), CB_L1(2, "freed"), CB_T1("freed"), CB_T2("freed")],
+          { n: "`bus` drops first: each box runs its vtable's drop, which frees the environment and drops `sink` (strong 2 to 1). Then `log` drops the last handle and the log is freed. The vtables are static." }),
+      ],
+    },
+    {
+      id: "broken", name: "Borrowing a local",
+      code: `${CB_BUS}
+
+fn main() {
+    let mut log: Vec<String> = Vec::new();
+    let mut bus = Bus { handlers: Vec::new() };
+    bus.on(Box::new(|e| log.push(e.to_string())));
+    bus.emit("start");
+    println!("log = {log:?}");
+}`,
+      err: {
+        kind: "compile", lines: [19, 21],
+        text: `error[E0597]: \`log\` does not live long enough
+  --> src/main.rs:19:25
+   |
+17 |     let mut log: Vec<String> = Vec::new();
+   |         ------- binding \`log\` declared here
+18 |     let mut bus = Bus { handlers: Vec::new() };
+19 |     bus.on(Box::new(|e| log.push(e.to_string())));
+   |            -------------^^^---------------------
+   |            |        |   |
+   |            |        |   borrowed value does not live long enough
+   |            |        value captured here
+   |            coercion requires that \`log\` is borrowed for \`'static\`
+...
+22 | }
+   | - \`log\` dropped here while still borrowed
+   |
+   = note: due to object lifetime defaults, \`Box<dyn for<'a> FnMut(&'a str)>\` actually means \`Box<(dyn for<'a> FnMut(&'a str) + 'static)>\`
+
+error[E0502]: cannot borrow \`log\` as immutable because it is also borrowed as mutable
+  --> src/main.rs:21:22`,
+      },
+      steps: [
+        S(18, [f("main", [v("log", "Vec<String>", "own", "len 0"), v("bus", "Bus", "own", "handlers: len 0")])], [],
+          { n: "This time `log` is a plain local `Vec`, owned by `main`." }),
+        S(19, [f("main", [v("log", "Vec<String>", "own", "len 0"), v("bus", "Bus", "own", "handlers: len 1", "hb")])],
+          [hp("hb", "[Box<dyn FnMut(&str)>; 1]", "[(●, ●)]", "len 1", "live", "c1 vt1"), hp("c1", "closure env", "{ log: &mut ● }", "8 bytes · a borrow of main's log", "live", "@main.log"), hp("vt1", "vtable", "closure as FnMut", "static")],
+          { n: "Without `move`, the closure captures `&mut log`. The box type is really `Box<dyn FnMut(&str) + 'static>`, so that borrow would have to last forever. `log` only lives until the end of `main`: E0597." }),
+        S(21, [f("main", [v("log", "Vec<String>", "bad", "still &mut-borrowed"), v("bus", "Bus", "own", "handlers: len 1", "hb")])],
+          [hp("hb", "[Box<dyn FnMut(&str)>; 1]", "[(●, ●)]", "len 1", "live", "c1 vt1"), hp("c1", "closure env", "{ log: &mut ● }", "8 bytes · a borrow of main's log", "live", "@main.log"), hp("vt1", "vtable", "closure as FnMut", "static")],
+          { n: "And because that `&mut` borrow is treated as `'static`, `main` can't even read `log` afterwards: E0502. The fix is the works variant: `move` an `Rc<RefCell<Vec<String>>>` clone into the closure." }),
+      ],
+    },
+  ],
+});
+}

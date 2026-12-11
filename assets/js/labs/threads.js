@@ -1872,3 +1872,104 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ parallel-chunks */
+const pcT = (i, st, l, vars = []) => f(`thread #${i}`, vars, { st, l });
+const pcM = (st, l, vars = []) => f("main", vars, { st, l });
+const pcData = (st = "own") => v("data", "Vec<i32>", st, null, "h1");
+const pcHeap = (val, meta = "len 6 · cap 6", s = "live") => hp("h1", "[i32; 6]", val, meta, s);
+const pcChunk = (half, st = "mut") => v("chunk", "&mut [i32]", st, half === 1 ? "data[0..3]" : "data[3..6]", "h1");
+RF.lab({
+  id: "parallel-chunks", cat: "threads", kind: "threads", title: "Splitting work: chunks_mut across scoped threads",
+  q: "Two scoped threads each get one half of a `Vec` from `data.chunks_mut(3)` and double it in place. What do they need to avoid a data race?",
+  opts: ["A `Mutex<Vec<i32>>`, because both threads write to the same `Vec`", "Nothing extra: each thread holds a `&mut [i32]` to its own half, and the halves don't overlap", "An `Arc<Vec<i32>>`, so each thread owns a share of the data"],
+  ans: 1,
+  why: "`chunks_mut` hands out `&mut` slices that are guaranteed not to overlap. Each thread has exclusive access to its own elements, so there is nothing to lock. `thread::scope` makes sure both threads finish before `data` is used again.",
+  key: "To let threads write to one buffer without locks, split it into disjoint `&mut` slices first (`chunks_mut`, `split_at_mut`) and give each thread one piece.",
+  explain: `<p><code>data.chunks_mut(3)</code> yields <code>&amp;mut [i32]</code> slices of up to 3 elements each. They all point into the same heap buffer, but no two cover the same element. The standard library guarantees that, so the borrow checker lets you hold all of them at once.</p>
+<p>Each slice is moved into its own scoped thread with <code>move</code>. A thread can only touch its own three numbers, so there is no shared write and no need for a <code>Mutex</code> or atomics. The scope joins both threads before it returns, so the borrows of <code>data</code> end there and <code>main</code> can print the whole <code>Vec</code>. Printing only after the scope keeps the output the same on every run. Borrowing from a scope is covered in <b>Scoped threads borrow locals</b>.</p>
+<p>The <b>Index ranges</b> variant writes <code>data[..3]</code> in one closure and <code>data[3..]</code> in the other. The ranges don't overlap either, but the borrow checker doesn't look at index values: both closures need <code>&amp;mut data</code>, the whole <code>Vec</code>, at the same time. That's error E0499. Splitting with <code>chunks_mut</code> or <code>split_at_mut</code> is how you tell the compiler the pieces are disjoint.</p>`,
+  variants: [
+    {
+      id: "works", name: "chunks_mut",
+      code: `use std::thread;
+
+fn main() {
+    let mut data = vec![1, 2, 3, 4, 5, 6];
+    thread::scope(|s| {
+        for chunk in data.chunks_mut(3) {
+            s.spawn(move || {
+                for x in chunk.iter_mut() {
+                    *x *= 2;
+                }
+            });
+        }
+    });
+    println!("{data:?}");
+}`,
+      steps: [
+        S(4, [pcM("run", 4, [pcData()])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
+          { n: "One `Vec` with 6 numbers. Its buffer of 6 `i32`s is on the heap." }),
+        S(6, [pcM("run", 6, [pcData("mut"), v("chunk", "&mut [i32]", "mut", "data[0..3]", "h1")])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
+          { n: "`chunks_mut(3)` borrows `data` mutably for the whole loop. Its first item is a `&mut [i32]` covering elements 0, 1 and 2: a pointer into the buffer plus a length of 3." }),
+        S(7, [pcM("run", 6, [pcData("mut")]), pcT(1, "ready", null, [pcChunk(1)])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
+          { n: "`move` moves the slice reference itself into thread `#1`. Only `#1` can reach elements 0 to 2 now." }),
+        S(7, [pcM("run", 7, [pcData("mut")]), pcT(1, "run", 9, [pcChunk(1)]), pcT(2, "ready", null, [pcChunk(2)])], [pcHeap("[2, 2, 3, 4, 5, 6]")],
+          { n: "The second chunk covers elements 3 to 5 and goes to thread `#2`. Two `&mut` into one buffer at once is allowed here, because `chunks_mut` promises the ranges don't overlap." }),
+        S(9, [pcM("block", 13, [pcData("mut")]), pcT(1, "run", 9, [pcChunk(1)]), pcT(2, "run", 9, [pcChunk(2)])], [pcHeap("[2, 4, 3, 8, 5, 6]")],
+          { n: "Both threads write at the same time with no lock. They can't race: `#1` only touches the left half and `#2` only the right. `main` waits at the end of the scope." }),
+        S(13, [pcM("run", 13, [pcData()]), pcT(1, "done", null), pcT(2, "done", null)], [pcHeap("[2, 4, 6, 8, 10, 12]")],
+          { n: "`scope` returns only after both threads are joined. The chunk borrows are over, so `data` is fully `main`'s again." }),
+        S(14, [pcM("run", 14, [pcData()]), pcT(1, "done", null), pcT(2, "done", null)], [pcHeap("[2, 4, 6, 8, 10, 12]")],
+          { o: "[2, 4, 6, 8, 10, 12]", n: "Printing after the scope means the output never depends on which thread ran first." }),
+        S(15, [pcM("done", null, [v("data", "Vec<i32>", "dropped")]), pcT(1, "done", null), pcT(2, "done", null)], [pcHeap("[2, 4, 6, 8, 10, 12]", "len 6 · cap 6", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Index ranges",
+      code: `use std::thread;
+
+fn main() {
+    let mut data = vec![1, 2, 3, 4, 5, 6];
+    thread::scope(|s| {
+        s.spawn(|| {
+            for x in &mut data[..3] { *x *= 2; }
+        });
+        s.spawn(|| {
+            for x in &mut data[3..] { *x *= 2; }
+        });
+    });
+    println!("{data:?}");
+}`,
+      err: {
+        kind: "compile", lines: [6, 9],
+        text: `error[E0499]: cannot borrow \`data\` as mutable more than once at a time
+  --> src/main.rs:9:17
+   |
+5  |       thread::scope(|s| {
+   |                      - has type \`&'1 Scope<'1, '_>\`
+6  |           s.spawn(|| {
+   |           -       -- first mutable borrow occurs here
+   |  _________|
+   | |
+7  | |             for x in &mut data[..3] { *x *= 2; }
+   | |                           ---- first borrow occurs due to use of \`data\` in closure
+8  | |         });
+   | |__________- argument requires that \`data\` is borrowed for \`'1\`
+9  |           s.spawn(|| {
+   |                   ^^ second mutable borrow occurs here
+10 |               for x in &mut data[3..] { *x *= 2; }
+   |                             ---- second borrow occurs due to use of \`data\` in closure`,
+      },
+      steps: [
+        S(4, [pcM("run", 4, [pcData()])], [pcHeap("[1, 2, 3, 4, 5, 6]")]),
+        S(6, [pcM("run", 6, [pcData("mut")]), pcT(1, "ready", null, [v("data", "&mut Vec<i32>", "mut", null, "@main.data")])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
+          { n: "Indexing `data[..3]` inside the closure means it captures `&mut data`: the whole `Vec`, not just three elements. The scope keeps that borrow alive until the thread is joined." }),
+        S(9, [pcM("run", 9, [pcData("mut")]), pcT(1, "ready", null, [v("data", "&mut Vec<i32>", "mut", null, "@main.data")]), pcT(2, "ready", null, [v("data", "&mut Vec<i32>", "bad", "second &mut", "@main.data")])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
+          { n: "The second closure also needs `&mut data`. The borrow checker doesn't compare `..3` with `3..`: it only sees two `&mut` to the same `Vec` at once, so it rejects the program (E0499)." }),
+      ],
+    },
+  ],
+});
+}

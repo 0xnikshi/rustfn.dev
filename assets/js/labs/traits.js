@@ -2332,3 +2332,95 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ sized */
+const SZ_CODE = (bound) => `use std::fmt::Debug;
+use std::mem::size_of;
+
+fn describe<T: ${bound}>(x: &T) {
+    println!("{x:?} (the &T is {} bytes)", size_of::<&T>());
+}
+
+fn main() {
+    let owned = String::from("hi");
+    let s: &str = "hi";
+    let nums = [1, 2, 3];
+    describe(&owned);
+    describe(s);
+    describe(&nums[..]);
+}`;
+const SZ_HEAP = (st = "live") => [
+  hp("h1", "heap bytes", '"hi"', "len 2 · cap 2 · owned's buffer", st),
+  hp("s1", "static str", '"hi"', "static memory · string literal · 2 bytes"),
+];
+const SZ_MAIN = (st = "own") => f("main", [
+  v("owned", "String", st, st === "own" ? "{ ptr, len 2, cap 2 } · 24 bytes" : null, st === "own" ? "h1" : undefined),
+  v("s", "&str", st === "own" ? "ref" : st, st === "own" ? "{ ptr, len 2 } · 16 bytes" : null, st === "own" ? "s1" : undefined),
+  v("nums", "[i32; 3]", st === "own" ? "val" : st, st === "own" ? "[1, 2, 3] · 12 bytes" : null),
+]);
+
+RF.lab({
+  id: "sized", cat: "traits", title: "Sized and ?Sized: why fn f<T>(x: &T) rejects str",
+  q: "`fn describe<T: Debug>(x: &T)` takes a reference. Why does `describe(s)` with `s: &str` fail to compile?",
+  opts: ["`str` doesn't implement `Debug`", "Every type parameter has a hidden `T: Sized` bound, and here `T = str`, whose size isn't known at compile time", "A generic function can't take a `&'static str`, only a `&String`"],
+  ans: 1,
+  why: "Matching `&str` against `&T` makes `T = str`. Every type parameter gets an implicit `T: Sized` bound, and `str` is not `Sized`: a `str` can be any number of bytes. Writing `T: Debug + ?Sized` removes the implicit bound, which is fine here because `x` is only used behind a reference.",
+  key: "Type parameters are `Sized` by default. Add `?Sized` when `T` only appears behind a pointer and you want to accept `str`, `[T]` or `dyn Trait`.",
+  explain: `<p>A type is <b>Sized</b> when its size is known at compile time: <code>u16</code>, <code>String</code> (always 24 bytes), <code>[i32; 3]</code>. A few types are not: <code>str</code> and <code>[i32]</code> are &quot;some number of bytes/elements&quot;, and <code>dyn Trait</code> is &quot;some type&quot;. You can't put one in a local variable, because the compiler has to know how much stack space to reserve.</p>
+<p>You can still use them behind a pointer. <code>&amp;str</code> and <code>&amp;[i32]</code> are <b>fat pointers</b>: an address plus a length, 16 bytes. <code>&amp;String</code> is a plain 8-byte address, because the length lives inside the <code>String</code>. (See <b>Fat pointers</b>.)</p>
+<ul><li>Every generic parameter <code>T</code> secretly means <code>T: Sized</code>, because most generic code stores or returns a <code>T</code> by value.</li><li><code>T: ?Sized</code> says &quot;<code>T</code> may or may not be sized&quot;. In return, the function may only use <code>T</code> behind a pointer: <code>&amp;T</code>, <code>Box&lt;T&gt;</code>, <code>Rc&lt;T&gt;</code>.</li><li>The standard library does this a lot: <code>Box&lt;T: ?Sized&gt;</code> is why <code>Box&lt;str&gt;</code> and <code>Box&lt;dyn Trait&gt;</code> exist.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "With ?Sized",
+      code: SZ_CODE("Debug + ?Sized"),
+      steps: [
+        S(9, [f("main", [v("owned", "String", "own", "{ ptr, len 2, cap 2 } · 24 bytes", "h1")])], [SZ_HEAP()[0]],
+          { n: "A `String` is a fixed 24 bytes on the stack: pointer, length, capacity. The text itself is on the heap." }),
+        S(10, [f("main", [v("owned", "String", "own", "{ ptr, len 2, cap 2 } · 24 bytes", "h1"), v("s", "&str", "ref", "{ ptr, len 2 } · 16 bytes", "s1")])], SZ_HEAP(),
+          { n: "`s` points at a `str` in static memory. The `str` is just bytes, with no length stored next to them, so the length travels in the reference: 16 bytes." }),
+        S(11, [SZ_MAIN()], SZ_HEAP()),
+        S(5, [f("describe::<String>", [v("x", "&String", "ref", "ptr · 8 bytes", "@main.owned")]), SZ_MAIN()], SZ_HEAP(),
+          { o: '"hi" (the &T is 8 bytes)', n: "`T = String`. A `String` has a known size, so `&String` is a thin pointer: 8 bytes." }),
+        S(5, [f("describe::<str>", [v("x", "&str", "ref", "{ ptr, len 2 } · 16 bytes", "s1")]), SZ_MAIN()], SZ_HEAP(),
+          { o: '"hi" (the &T is 16 bytes)', n: "`T = str`. Allowed only because of `?Sized`. `&T` becomes a fat pointer, twice the size of `&String`." }),
+        S(5, [f("describe::<[i32]>", [v("x", "&[i32]", "ref", "{ ptr, len 3 } · 16 bytes", "@main.nums")]), SZ_MAIN()], SZ_HEAP(),
+          { o: "[1, 2, 3] (the &T is 16 bytes)", n: "`T = [i32]`, a slice of unknown length. Again a fat pointer, this time into `nums` on the stack." }),
+        S(15, [SZ_MAIN("dropped")], SZ_HEAP("freed"),
+          { n: "`owned` frees its buffer. The literal stays in static memory, and `nums` was only ever on the stack." }),
+      ],
+    },
+    {
+      id: "broken", name: "Without ?Sized",
+      code: SZ_CODE("Debug"),
+      err: {
+        kind: "compile", lines: [13, 14],
+        text: `error[E0277]: the size for values of type \`str\` cannot be known at compilation time
+  --> src/main.rs:13:14
+   |
+13 |     describe(s);
+   |     -------- ^ doesn't have a size known at compile-time
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = help: the trait \`Sized\` is not implemented for \`str\`
+help: consider relaxing the implicit \`Sized\` restriction
+   |
+ 4 | fn describe<T: Debug + ?Sized>(x: &T) {
+   |                      ++++++++
+
+error[E0277]: the size for values of type \`[{integer}]\` cannot be known at compilation time
+  --> src/main.rs:14:14`,
+      },
+      steps: [
+        S(12, [f("describe::<String>", [v("x", "&String", "ref", "ptr · 8 bytes", "@main.owned")]), SZ_MAIN()], SZ_HEAP(),
+          { n: "`T = String` satisfies the hidden `T: Sized` bound. This call is fine." }),
+        S(13, [f("main", [v("owned", "String", "own", "{ ptr, len 2, cap 2 } · 24 bytes", "h1"), v("s", "&str", "bad", "&T with T = str?", "s1"), v("nums", "[i32; 3]", "val", "[1, 2, 3] · 12 bytes")])], SZ_HEAP(),
+          { n: "`&str` matches `&T` only with `T = str`, and `str` is not `Sized`. The parameter is a reference, but the bound is on `T` itself, so rustc rejects the call." }),
+        S(14, [f("main", [v("owned", "String", "own", "{ ptr, len 2, cap 2 } · 24 bytes", "h1"), v("s", "&str", "ref", "{ ptr, len 2 } · 16 bytes", "s1"), v("nums", "[i32; 3]", "bad", "&T with T = [i32]?")])], SZ_HEAP(),
+          { n: "Same error for `[i32]`. Adding `+ ?Sized` to `T` fixes both calls, as rustc's help suggests." }),
+      ],
+    },
+  ],
+});
+}

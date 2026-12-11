@@ -1452,3 +1452,124 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ broadcast */
+const bcT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const bcChan = (q, meta, s = "live") => hp("h1", "broadcast<String> (cap 16)", q, meta, s);
+const bcTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "own", null, "h1") : v("tx", "Sender<String>", s);
+const bcListener = (name, st, l, got) => bcT(`listen ${name}`, st, l, st === "done" ? [] : [v("rx", "Receiver<String>", "own", null, "h1"), v("got", "Vec<String>", "own", got)]);
+const bcLagChan = (q, meta, s = "live") => hp("h1", "broadcast<i32> (cap 2)", q, meta, s);
+RF.lab({
+  id: "broadcast", cat: "async", kind: "async", title: "tokio::sync::broadcast: every receiver gets every message",
+  q: "One `broadcast::Sender` sends `\"red\"`, `\"green\"` and `\"blue\"`. Two receivers are subscribed. How many messages does each receiver get?",
+  opts: ["3 between them: each message goes to whichever receiver asks first, like `mpsc`", "3 each: every receiver sees every message, as its own clone", "Only the first receiver gets them; the second needs its own `Sender`"],
+  ans: 1,
+  why: "A broadcast channel keeps each message in a shared ring buffer until every receiver has read it. Each `recv()` returns a clone of the value, so both receivers get all 3 messages in order.",
+  key: "`broadcast` is one-to-many: every `Receiver` sees every message (as a clone). `mpsc` is many-to-one: each message goes to exactly one receiver.",
+  explain: `<p><code>broadcast::channel(16)</code> returns a <code>Sender</code> and a first <code>Receiver</code>. <code>tx.subscribe()</code> makes more receivers. Each receiver keeps its own position in a shared ring buffer of 16 slots, so a message stays in its slot until every receiver has moved past it. That's why the message type must be <code>Clone</code>: <code>recv()</code> hands each receiver its own copy.</p>
+<ul><li><code>send</code> is not <code>async</code>. It never waits: it writes the next slot and returns <code>Ok(n)</code>, the number of receivers that will see the message.</li>
+<li>A receiver only sees messages sent after it subscribed. Create receivers before you start sending.</li>
+<li>When every <code>Sender</code> is gone and a receiver has read everything, <code>recv()</code> returns <code>Err(RecvError::Closed)</code>, which ends the <code>while let Ok</code> loop.</li></ul>
+<p>Compare <b>tokio::mpsc: tasks talking over a channel</b>, where each message goes to exactly one receiver, and <b>oneshot</b>, which carries a single value.</p>
+<p>The <b>Lagged</b> variant shows the other side of "never waits". With capacity 2, sending 5 messages before anyone reads overwrites the oldest 3. The slow receiver doesn't block the sender. Instead its next <code>recv()</code> returns <code>Err(RecvError::Lagged(3))</code> and it skips ahead to the oldest message still in the buffer.</p>`,
+  variants: [
+    {
+      id: "works", name: "Two receivers",
+      code: `use tokio::sync::broadcast;
+
+async fn listen(name: &str, mut rx: broadcast::Receiver<String>) -> String {
+    let mut got = Vec::new();
+    while let Ok(msg) = rx.recv().await {
+        got.push(msg);
+    }
+    format!("{name} got {got:?}")
+}
+
+#[tokio::main]
+async fn main() {
+    let (tx, rx1) = broadcast::channel(16);
+    let rx2 = tx.subscribe();
+    let a = tokio::spawn(listen("a", rx1));
+    let b = tokio::spawn(listen("b", rx2));
+    for word in ["red", "green", "blue"] {
+        let n = tx.send(word.to_string()).unwrap();
+        println!("sent {word} to {n} receivers");
+    }
+    drop(tx);
+    println!("{}", a.await.unwrap());
+    println!("{}", b.await.unwrap());
+}`,
+      steps: [
+        S(13, [bcT("main task", "run", 13, [bcTx(), v("rx1", "Receiver<String>", "own", null, "h1")])], [bcChan("[]", "senders 1 · receivers 1")],
+          { n: "A ring buffer with 16 slots on the heap. `tx` and `rx1` both point at it." }),
+        S(14, [bcT("main task", "run", 14, [bcTx(), v("rx1", "Receiver<String>", "own", null, "h1"), v("rx2", "Receiver<String>", "own", null, "h1")])], [bcChan("[]", "senders 1 · receivers 2")],
+          { n: "`subscribe()` adds a second receiver. It starts at the current end of the buffer, so it will see everything sent from now on." }),
+        S(16, [bcT("main task", "run", 16, [bcTx(), v("rx1", "Receiver<String>", "moved", "moved → a"), v("rx2", "Receiver<String>", "moved", "moved → b")]), bcListener("a", "ready", null, "[]"), bcListener("b", "ready", null, "[]")], [bcChan("[]", "senders 1 · receivers 2")],
+          { n: "Each `listen` future owns one receiver. Spawning only queues the tasks." }),
+        S(19, [bcT("main task", "run", 19, [bcTx(), v("n", "usize", "val", "2")]), bcListener("a", "wait", 5, "[]"), bcListener("b", "wait", 5, "[]")], [bcChan('["red"]', "senders 1 · receivers 2 · unread by a, b")],
+          { o: "sent red to 2 receivers", n: "`send` doesn't wait for anyone. It stores `\"red\"` in the next slot and returns 2: two receivers will see it. The slot stays until both have read it." }),
+        S(5, [bcT("main task", "run", 18, [bcTx()]), bcListener("a", "run", 6, '["red"]'), bcListener("b", "run", 6, '["red"]')], [bcChan('["red", "green"]', "senders 1 · receivers 2 · \"red\" read by a, b")],
+          { o: "sent green to 2 receivers", n: "Each `recv()` returns a clone of the stored `String`, so `a` and `b` each push their own `\"red\"`. Once both have read a slot, it can be reused." }),
+        S(19, [bcT("main task", "run", 19, [bcTx()]), bcListener("a", "run", 6, '["red", "green"]'), bcListener("b", "wait", 5, '["red"]')], [bcChan('["green", "blue"]', "senders 1 · receivers 2")],
+          { o: "sent blue to 2 receivers", n: "The tasks may run at different speeds. A slower receiver doesn't lose anything as long as the buffer has room: its messages wait in their slots." }),
+        S(21, [bcT("main task", "run", 21, [bcTx("dropped")]), bcListener("a", "run", 5, '["red", "green", "blue"]'), bcListener("b", "run", 5, '["red", "green", "blue"]')], [bcChan("[] (closed)", "senders 0 · receivers 2")],
+          { n: "`drop(tx)` closes the channel. Each receiver still gets what's left in the buffer, then `recv()` returns `Err(Closed)` and the `while let Ok` loop ends." }),
+        S(22, [bcT("main task", "run", 22), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
+          { o: 'a got ["red", "green", "blue"]', n: "Both tasks returned and dropped their receivers, so the buffer is freed. `main` awaits the results in a fixed order, so the output is the same on every run." }),
+        S(23, [bcT("main task", "run", 23), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
+          { o: 'b got ["red", "green", "blue"]', n: "Same 3 messages for `b`. With `mpsc` they would have been split between the two." }),
+        S(24, [bcT("main task", "done", null), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")]),
+      ],
+    },
+    {
+      id: "lagged", name: "Lagged",
+      code: `use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
+
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = broadcast::channel(2);
+    for n in 1..=5 {
+        tx.send(n).unwrap();
+    }
+    drop(tx);
+    loop {
+        match rx.recv().await {
+            Ok(n) => println!("got {n}"),
+            Err(RecvError::Lagged(k)) => println!("lagged by {k}"),
+            Err(RecvError::Closed) => break,
+        }
+    }
+    println!("closed");
+}`,
+      err: {
+        kind: "note", lines: [6, 14],
+        text: `note: prints "lagged by 3", then only "got 4" and "got 5".
+      The channel holds 2 messages. Sending 5 before rx reads anything
+      overwrites 1, 2 and 3: send never waits for slow receivers.
+      rx's first recv returns Err(RecvError::Lagged(3)) and jumps to 4.`,
+      },
+      steps: [
+        S(6, [bcT("main task", "run", 6, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[_, _]", "next for rx: #1")],
+          { n: "Capacity 2: the ring buffer has only two slots. `rx` is waiting for message #1." }),
+        S(8, [bcT("main task", "run", 8, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[1, 2]", "next for rx: #1")],
+          { n: "The first two sends fill both slots. `rx` hasn't read either of them." }),
+        S(10, [bcT("main task", "run", 10, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "next for rx: #1 (gone) · closed")],
+          { n: "Sends 3, 4 and 5 don't wait for `rx`. Each overwrites the oldest slot, so 1, 2 and 3 are lost. Only 4 and 5 are left. Then `drop(tx)` closes the channel." }),
+        S(14, [bcT("main task", "run", 14, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("k", "u64", "val", "3")])], [bcLagChan("[5, 4]", "next for rx: #4 · closed")],
+          { o: "lagged by 3", n: "`rx` wanted #1, but the oldest message still stored is #4. `recv` returns `Err(Lagged(3))`: 3 messages were missed. It also moves `rx` forward to #4." }),
+        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("n", "i32", "val", "4")])], [bcLagChan("[5, 4]", "next for rx: #5 · closed")],
+          { o: "got 4" }),
+        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("n", "i32", "val", "5")])], [bcLagChan("[5, 4]", "next for rx: #6 · closed")],
+          { o: "got 5" }),
+        S(15, [bcT("main task", "run", 15, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "nothing left · closed")],
+          { n: "Nothing left to read and no `Sender` alive, so `recv` returns `Err(Closed)` and the loop breaks." }),
+        S(18, [bcT("main task", "run", 18, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "closed")],
+          { o: "closed", n: "Lagging is not fatal. The receiver just learns how much it missed. Pick a capacity large enough for your slowest receiver." }),
+        S(19, [bcT("main task", "done", null, [v("rx", "Receiver<i32>", "dropped")])], [bcLagChan("[]", "closed", "freed")]),
+      ],
+    },
+  ],
+});
+}

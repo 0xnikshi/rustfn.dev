@@ -1461,3 +1461,123 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ closure-size */
+const csMain = (l, vars) => f("main", vars, { l });
+const csBase = (log = '""') => [
+  v("n", "i32", "val", "5"),
+  v("buf", "[u8; 32]", "val", "[0; 32]"),
+  v("log", "String", "own", null, "h1"),
+  v("name", "String", "own", null, "h2"),
+];
+const csLogHeap = (val = '""', s = "live") => hp("h1", "heap bytes", val, val === '""' ? "no allocation yet" : `len ${val.length - 2}`, s);
+const csNameHeap = (s = "live") => hp("h2", "heap bytes", '"ferris"', "len 6", s);
+RF.lab({
+  id: "closure-size", cat: "hood", title: "A closure is a struct: what it captures decides its size",
+  q: "`let c = move || name.len();` where `name` is a `String`. What does `size_of_val(&c)` print?",
+  opts: ["8: a closure is a function pointer", "24: the closure holds the `String` itself (pointer, capacity, length)", "0: closures have no data, only code"],
+  ans: 1,
+  why: "The compiler turns each closure into an anonymous struct with one field per captured variable. A `move` closure that uses `name` stores the whole `String` value in that field, and a `String` is 24 bytes on 64-bit. The code is not stored in the struct at all: it's a normal function the compiler knows statically.",
+  key: "A closure's size is the size of what it captures: 0 for nothing, 8 per reference, the full value for anything it moves in.",
+  explain: `<p>For every closure, rustc creates a hidden struct type with one field per captured variable, and implements <code>Fn</code>, <code>FnMut</code> or <code>FnOnce</code> for it. The body becomes a method on that struct. Creating the closure just fills in the fields, so its size is the size of its captures, plus any padding.</p>
+<ul><li>Captures nothing: an empty struct, 0 bytes.</li>
+<li>Captures by reference (<code>&amp;n</code> or <code>&amp;mut log</code>): one pointer, 8 bytes, no matter how big the target is.</li>
+<li>Captures by value (<code>move</code>): the whole value. A <code>[u8; 32]</code> is 32 bytes, a <code>String</code> is its 24-byte header (pointer, capacity, length). The heap bytes stay where they are.</li></ul>
+<p>Which way a variable is captured is covered in <b>What closures capture</b>, and which <code>Fn</code> trait the struct gets in <b>Fn, FnMut and FnOnce</b>. Because no code pointer is stored, calling a closure through a generic is a direct call, like <b>Generics are copied, dyn is looked up</b> describes.</p>
+<p>The <b>Same code, two types</b> variant puts two identical closures into one <code>vec!</code>. Each closure expression gets its own struct type, so they can't share a <code>Vec&lt;T&gt;</code>. To mix them, box them as <code>Box&lt;dyn Fn(i32) -&gt; i32&gt;</code>. Both closures capture <code>k</code> on purpose: a closure that captures nothing can coerce to a plain <code>fn(i32) -&gt; i32</code> pointer, and then the <code>vec!</code> would compile.</p>`,
+  variants: [
+    {
+      id: "works", name: "Sizes",
+      code: `use std::mem::size_of_val;
+
+fn main() {
+    let n: i32 = 5;
+    let buf = [0u8; 32];
+    let mut log = String::new();
+    let name = String::from("ferris");
+
+    let c0 = || 1;
+    let c1 = || n + 1;
+    let c2 = move || buf.len();
+    let mut c3 = || log.push('x');
+    let c4 = move || name.len();
+
+    println!("nothing:     {}", size_of_val(&c0));
+    println!("&i32:        {}", size_of_val(&c1));
+    println!("[u8; 32]:    {}", size_of_val(&c2));
+    println!("&mut String: {}", size_of_val(&c3));
+    println!("String:      {}", size_of_val(&c4));
+
+    c3();
+    println!("calls: {} {} {} {}", c0(), c1(), c2(), c4());
+    println!("log = {log}");
+}`,
+      steps: [
+        S(7, [csMain(7, csBase())], [csLogHeap(), csNameHeap()],
+          { n: "Four ordinary locals. `log` is empty, so it has no heap buffer yet. `name` owns 6 bytes on the heap." }),
+        S(9, [csMain(9, [...csBase(), v("c0", "{closure}", "val", "{ }  · 0 bytes")])], [csLogHeap(), csNameHeap()],
+          { n: "`c0` uses no outside variables. Its hidden struct has no fields at all." }),
+        S(10, [csMain(10, [...csBase(), v("c0", "{closure}", "val", "{ }  · 0 bytes"), v("c1", "{closure}", "ref", "{ n: &i32 }  · 8 bytes", "@main.n")])], [csLogHeap(), csNameHeap()],
+          { n: "`c1` reads `n`, so it captures `&n`. Its struct holds one field: a pointer to `main`'s `n`." }),
+        S(11, [csMain(11, [...csBase(), v("c1", "{closure}", "ref", "{ n: &i32 }  · 8 bytes", "@main.n"), v("c2", "{closure}", "val", "{ buf: [0; 32] }  · 32 bytes")])], [csLogHeap(), csNameHeap()],
+          { n: "`move` copies the whole array into the closure. `[u8; 32]` is `Copy`, so `main` keeps its own `buf` too." }),
+        S(12, [csMain(12, [v("n", "i32", "val", "5"), v("buf", "[u8; 32]", "val", "[0; 32]"), v("log", "String", "mut", null, "h1"), v("name", "String", "own", null, "h2"), v("c3", "{closure}", "mut", "{ log: &mut String }  · 8 bytes", "@main.log")])], [csLogHeap(), csNameHeap()],
+          { n: "`push` needs `&mut log`, so `c3` stores a `&mut String`: still one pointer, 8 bytes. `log` is mutably borrowed while `c3` is in use." }),
+        S(13, [csMain(13, [v("n", "i32", "val", "5"), v("log", "String", "mut", null, "h1"), v("name", "String", "moved", "moved → c4"), v("c3", "{closure}", "mut", "{ log: &mut String }  · 8 bytes", "@main.log"), v("c4", "{closure}", "own", "{ name: String }  · 24 bytes", "h2")])], [csLogHeap(), csNameHeap()],
+          { n: "`c4` takes `name` by value. The 24-byte `String` header (pointer, capacity, length) moves into the closure. The 6 heap bytes don't move: the closure now owns them." }),
+        S(15, [csMain(15, [v("c0", "{closure}", "val", "{ }  · 0 bytes")])], [csLogHeap(), csNameHeap()], { o: "nothing:     0" }),
+        S(16, [csMain(16, [v("n", "i32", "val", "5"), v("c1", "{closure}", "ref", "{ n: &i32 }  · 8 bytes", "@main.n")])], [csLogHeap(), csNameHeap()],
+          { o: "&i32:        8", n: "A reference is 8 bytes on 64-bit, however big the thing it points to." }),
+        S(17, [csMain(17, [v("c2", "{closure}", "val", "{ buf: [0; 32] }  · 32 bytes")])], [csLogHeap(), csNameHeap()],
+          { o: "[u8; 32]:    32", n: "By value, the closure is as big as the array it holds." }),
+        S(18, [csMain(18, [v("log", "String", "mut", null, "h1"), v("c3", "{closure}", "mut", "{ log: &mut String }  · 8 bytes", "@main.log")])], [csLogHeap(), csNameHeap()],
+          { o: "&mut String: 8" }),
+        S(19, [csMain(19, [v("c4", "{closure}", "own", "{ name: String }  · 24 bytes", "h2")])], [csLogHeap(), csNameHeap()],
+          { o: "String:      24", n: "The size counts only the struct itself. The heap bytes of `\"ferris\"` aren't part of `size_of_val`." }),
+        S(21, [csMain(21, [v("log", "String", "mut", null, "h1"), v("c3", "{closure}", "mut", "{ log: &mut String }  · 8 bytes", "@main.log")])], [csLogHeap('"x"'), csNameHeap()],
+          { n: "Calling `c3` runs its body with `self.log` as the `&mut String`. The push lands in `main`'s `log`, which now allocates." }),
+        S(22, [csMain(22, [v("n", "i32", "val", "5"), v("c0", "{closure}", "val", "{ }  · 0 bytes"), v("c1", "{closure}", "ref", "{ n: &i32 }  · 8 bytes", "@main.n"), v("c2", "{closure}", "val", "{ buf: [0; 32] }  · 32 bytes"), v("c4", "{closure}", "own", "{ name: String }  · 24 bytes", "h2")])], [csLogHeap('"x"'), csNameHeap()],
+          { o: "calls: 1 6 32 6", n: "Each call reads its captured fields: `n + 1` is 6, `buf.len()` is 32, `name.len()` is 6." }),
+        S(23, [csMain(23, [v("log", "String", "own", null, "h1"), v("c3", "{closure}", "end")])], [csLogHeap('"x"'), csNameHeap()],
+          { o: "log = x", n: "`c3` was last used on line 21, so its `&mut log` borrow has ended and `main` can read `log` again." }),
+        S(24, [csMain(24, [v("log", "String", "dropped"), v("c4", "{closure}", "dropped")])], [csLogHeap('"x"', "freed"), csNameHeap("freed")],
+          { n: "Dropping `c4` drops its `String` field, which frees `\"ferris\"`. `log` frees its own buffer." }),
+      ],
+    },
+    {
+      id: "same-type", name: "Same code, two types",
+      code: `fn main() {
+    let k = 1;
+    let c1 = |x: i32| x + k;
+    let c2 = |x: i32| x + k;
+    let v = vec![c1, c2];
+    println!("{}", v[0](1));
+}`,
+      err: {
+        kind: "compile", lines: [5],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:5:22
+  |
+3 |     let c1 = |x: i32| x + k;
+  |              -------- the expected closure
+4 |     let c2 = |x: i32| x + k;
+  |              -------- the found closure
+5 |     let v = vec![c1, c2];
+  |                      ^^ expected closure, found a different closure
+  |
+  = note: no two closures, even if identical, have the same type
+  = help: consider boxing your closure and/or using it as a trait object`,
+      },
+      steps: [
+        S(3, [f("main", [v("k", "i32", "val", "1"), v("c1", "{closure#0}", "ref", "{ k: &i32 }  · 8 bytes", "@main.k")])], [],
+          { n: "`c1` captures `&k` and gets a fresh anonymous struct type, call it `{closure#0}`." }),
+        S(4, [f("main", [v("k", "i32", "val", "1"), v("c1", "{closure#0}", "ref", "{ k: &i32 }  · 8 bytes", "@main.k"), v("c2", "{closure#1}", "ref", "{ k: &i32 }  · 8 bytes", "@main.k")])], [],
+          { n: "`c2` has the same text and the same field, but it's a different closure expression, so it gets a different struct type, `{closure#1}`. Each has its own `call` method." }),
+        S(5, [f("main", [v("k", "i32", "val", "1"), v("c1", "{closure#0}", "ref", "{ k: &i32 }  · 8 bytes", "@main.k"), v("c2", "{closure#1}", "bad", "not {closure#0}", "@main.k")])], [],
+          { n: "`vec![c1, c2]` needs one element type. The first element fixes it as `{closure#0}`, and `c2` is a different type (E0308). Use `Vec<Box<dyn Fn(i32) -> i32>>` to mix them." }),
+      ],
+    },
+  ],
+});
+}

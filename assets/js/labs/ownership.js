@@ -910,3 +910,115 @@ help: consider cloning the value if the performance cost is acceptable
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ move-in-loop */
+const MIL_S = (s = "live") => hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", s);
+RF.lab({
+  id: "move-in-loop", cat: "ownership", title: "Moved in a previous iteration of the loop",
+  q: "`s` is a `String` created before `for i in 0..3`. Does `consume(s)` inside the loop body compile?",
+  opts: ["Yes, each iteration gets the same `s` again", "No: the first iteration moves `s`, so the second has nothing left to move", "Yes, the loop body is a new scope with its own copy of `s`"],
+  ans: 1,
+  why: "The loop body runs three times, but `s` exists once, outside it. The first `consume(s)` moves the `String` into the function, which frees it on return. On the second iteration `s` is already moved, so rustc reports E0382 and says the value was moved in a previous iteration.",
+  key: "A value declared outside a loop can be moved at most once. Inside the loop, borrow it (`&s`), clone it, or create a fresh value each iteration.",
+  explain: `<p>The borrow checker treats a loop as a path that can come back to its start. A move on line 8 flows around the back edge to line 8 again, where <code>s</code> is already gone. That's why the error says <i>in previous iteration of loop</i> even though there's only one call in the source.</p>
+<p>Ways out, depending on what the function needs:</p>
+<ul><li><b>Borrow</b>: if it only reads, take <code>&amp;str</code> and pass <code>&amp;s</code>. One heap buffer, used three times.</li><li><b>Clone</b>: if it must own a <code>String</code>, pass <code>s.clone()</code>. Each iteration allocates a copy that the function frees, and the original stays.</li><li><b>Fresh value</b>: create the <code>String</code> inside the loop (<code>let s = format!("item {i}");</code>), so each iteration has its own to give away.</li></ul>
+<p>If you really want to give the value away once, on some iteration, keep it in an <code>Option&lt;String&gt;</code> and call <code>opt.take()</code>: the first call gets <code>Some</code>, later ones get <code>None</code>. See <b>mem::take and mem::replace</b>.</p>`,
+  variants: [
+    {
+      id: "borrow", name: "Borrow",
+      code: `fn count(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    let s = String::from("hi");
+    for i in 0..3 {
+        let n = count(&s);
+        println!("{i}: {n}");
+    }
+    println!("still have {s}");
+}`,
+      steps: [
+        S(6, [f("main", [v("s", "String", "own", null, "h1")])], [MIL_S()],
+          { n: "One `String`, one heap buffer." }),
+        S(2, [f("count", [v("s", "&str", "ref", null, "h1")]), f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "0")])], [MIL_S()],
+          { n: "Iteration 0: `count` gets a borrow of the bytes. `main` still owns them." }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "0"), v("n", "usize", "val", "2")])], [MIL_S()],
+          { o: "0: 2", n: "The borrow ended when `count` returned. `s` is intact for the next iteration." }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "1"), v("n", "usize", "val", "2")])], [MIL_S()],
+          { o: "1: 2", n: "Iteration 1 borrows the same buffer again." }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "2"), v("n", "usize", "val", "2")])], [MIL_S()],
+          { o: "2: 2", n: "Three calls, one allocation." }),
+        S(11, [f("main", [v("s", "String", "own", null, "h1")])], [MIL_S()], { o: "still have hi" }),
+        S(12, [f("main", [v("s", "String", "dropped")])], [MIL_S("freed")]),
+      ],
+    },
+    {
+      id: "clone", name: "Clone",
+      code: `fn consume(s: String) -> usize {
+    s.len()
+}
+
+fn main() {
+    let s = String::from("hi");
+    for i in 0..3 {
+        let n = consume(s.clone());
+        println!("{i}: {n}");
+    }
+    println!("still have {s}");
+}`,
+      steps: [
+        S(6, [f("main", [v("s", "String", "own", null, "h1")])], [MIL_S()]),
+        S(2, [f("consume", [v("s", "String", "own", null, "h2")]), f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "0")])], [MIL_S(), hp("h2", "heap bytes", '"hi"', "clone #1")],
+          { n: "Iteration 0: `s.clone()` allocates a second buffer, and that copy is what moves into `consume`." }),
+        S(3, [f("consume", [v("s", "String", "dropped")]), f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "0")])], [MIL_S(), hp("h2", "heap bytes", '"hi"', "clone #1", "freed")],
+          { n: "`consume` owns the clone and frees it when it returns. The original is untouched." }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "0"), v("n", "usize", "val", "2")])], [MIL_S()], { o: "0: 2" }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "1"), v("n", "usize", "val", "2")])], [MIL_S()],
+          { o: "1: 2", n: "Iteration 1 allocates and frees clone #2." }),
+        S(9, [f("main", [v("s", "String", "own", null, "h1"), v("i", "i32", "val", "2"), v("n", "usize", "val", "2")])], [MIL_S()],
+          { o: "2: 2", n: "And clone #3. Three extra allocations, compared with none in the Borrow variant." }),
+        S(11, [f("main", [v("s", "String", "own", null, "h1")])], [MIL_S()], { o: "still have hi" }),
+        S(12, [f("main", [v("s", "String", "dropped")])], [MIL_S("freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn consume(s: String) -> usize {
+    s.len()
+}
+
+fn main() {
+    let s = String::from("hi");
+    for i in 0..3 {
+        let n = consume(s);
+        println!("{i}: {n}");
+    }
+}`,
+      err: {
+        kind: "compile", lines: [8],
+        text: `error[E0382]: use of moved value: \`s\`
+ --> src/main.rs:8:25
+  |
+6 |     let s = String::from("hi");
+  |         - move occurs because \`s\` has type \`String\`, which does not implement the \`Copy\` trait
+7 |     for i in 0..3 {
+  |     ------------- inside of this loop
+8 |         let n = consume(s);
+  |                         ^ value moved here, in previous iteration of loop`,
+      },
+      steps: [
+        S(6, [f("main", [v("s", "String", "own", null, "h1")])], [MIL_S()]),
+        S(2, [f("consume", [v("s", "String", "own", null, "h1")]), f("main", [v("s", "String", "moved", "moved → consume"), v("i", "i32", "val", "0")])], [MIL_S()],
+          { n: "Iteration 0 on its own is fine: `s` moves into `consume`." }),
+        S(3, [f("consume", [v("s", "String", "dropped")]), f("main", [v("s", "String", "moved", "moved → consume"), v("i", "i32", "val", "0")])], [MIL_S("freed")],
+          { n: "`consume` returns and frees the buffer. `main`'s `s` is an empty, moved-from slot." }),
+        S(8, [f("main", [v("s", "String", "bad", "moved in iteration 0"), v("i", "i32", "val", "1")])], [MIL_S("freed")],
+          { n: "Iteration 1 reaches line 8 again and would move `s` a second time, handing `consume` a freed buffer. rustc follows the loop's back edge and rejects this at compile time." }),
+      ],
+    },
+  ],
+});
+}

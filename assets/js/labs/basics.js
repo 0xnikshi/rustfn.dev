@@ -646,3 +646,163 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ expressions */
+RF.lab({
+  id: "expressions", cat: "basics", title: "Blocks are expressions: where the semicolon goes",
+  q: "A function declared `-> i32` ends with `n * 2;` (with a semicolon). What happens?",
+  opts: ["It returns `n * 2` as usual", "Compile error: the body ends in a statement, so it evaluates to `()`, not `i32`", "It compiles and returns `0`"],
+  ans: 1,
+  why: "A block's value is its last expression, the one *without* a semicolon. Adding `;` turns `n * 2` into a statement: the 6 is computed and thrown away, and the block's value becomes `()`. The signature promises `i32`, so rustc reports E0308 and suggests removing the semicolon.",
+  key: "In Rust, `{ ... }` blocks, `if` and function bodies are expressions. The last line without a `;` is the value.",
+  explain: `<p>Almost everything in Rust is an expression that produces a value. A block <code>{ let x = 3; x * 2 }</code> runs its statements, then evaluates to its last expression, <code>x * 2</code>. That's why you can write <code>let y = { ... };</code> and why a function needs no <code>return</code> on its last line.</p>
+<p><code>if</code> is an expression too: <code>let label = if y &gt; 5 { "big" } else { "small" };</code>. Both arms must have the same type, which replaces the <code>?:</code> operator from C.</p>
+<p>The semicolon is what turns an expression into a statement. A statement's value is <code>()</code>, the unit type. In the <b>Broken</b> variant, one extra <code>;</code> changes the function's result from <code>i32</code> to <code>()</code>, and the compiler points straight at it.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn double(n: i32) -> i32 {
+    n * 2
+}
+
+fn main() {
+    let y = {
+        let x = 3;
+        x * 2
+    };
+    let label = if y > 5 { "big" } else { "small" };
+    let z = double(y);
+    println!("y = {y}, {label}");
+    println!("z = {z}");
+}`,
+      steps: [
+        S(7, [f("main", [v("y", "i32", "uninit"), v("x", "i32", "val", "3")])], [],
+          { n: "The block on lines 6 to 9 opens its own scope. `x` lives only inside it." }),
+        S(8, [f("main", [v("y", "i32", "uninit"), v("x", "i32", "val", "3")])], [],
+          { n: "`x * 2` has no semicolon, so it is the block's value: 6." }),
+        S(9, [f("main", [v("y", "i32", "val", "6"), v("x", "i32", "end", "out of scope")])], [],
+          { n: "The block ends: `x` goes out of scope and its value, 6, is stored in `y`." }),
+        S(10, [f("main", [v("y", "i32", "val", "6"), v("label", "&str", "val", '"big"')])], [],
+          { n: "`if` is an expression too. `6 > 5`, so the first arm's value `\"big\"` becomes `label`. Both arms are `&str`, as they must be." }),
+        S(2, [f("double", [v("n", "i32", "val", "6")]), f("main", [v("y", "i32", "val", "6"), v("label", "&str", "val", '"big"'), v("z", "i32", "uninit")])], [],
+          { n: "The body's last expression `n * 2` has no semicolon, so it is the return value. No `return` keyword needed." }),
+        S(11, [f("main", [v("y", "i32", "val", "6"), v("label", "&str", "val", '"big"'), v("z", "i32", "val", "12")])], [],
+          { n: "`double` returns 12 and its frame is popped." }),
+        S(12, [f("main", [v("y", "i32", "val", "6"), v("label", "&str", "val", '"big"'), v("z", "i32", "val", "12")])], [], { o: "y = 6, big" }),
+        S(13, [f("main", [v("y", "i32", "val", "6"), v("label", "&str", "val", '"big"'), v("z", "i32", "val", "12")])], [], { o: "z = 12" }),
+      ],
+    },
+    {
+      id: "broken", name: "Trailing ;",
+      code: `fn double(n: i32) -> i32 {
+    n * 2;
+}
+
+fn main() {
+    let z = double(3);
+    println!("z = {z}");
+}`,
+      err: {
+        kind: "compile", lines: [1, 2],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:1:22
+  |
+1 | fn double(n: i32) -> i32 {
+  |    ------            ^^^ expected \`i32\`, found \`()\`
+  |    |
+  |    implicitly returns \`()\` as its body has no tail or \`return\` expression
+2 |     n * 2;
+  |          - help: remove this semicolon to return this value`,
+      },
+      steps: [
+        S(2, [f("double", [v("n", "i32", "val", "3")]), f("main", [v("z", "i32", "uninit")])], [],
+          { n: "`n * 2;` is a statement. It computes 6 and throws the result away." }),
+        S(3, [f("double", [v("n", "i32", "bad", "3")]), f("main", [v("z", "i32", "bad", "() is not i32")])], [],
+          { n: "The body has no tail expression, so it evaluates to `()`. The signature promised an `i32`, so rustc rejects the function and points at the `;`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ arrays */
+const ARR_V = (s = "live") => hp("h1", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4", s);
+RF.lab({
+  id: "arrays", cat: "basics", title: "Arrays vs Vec: fixed size on the stack",
+  q: "`a` is `[10, 20, 30, 40]` of type `[i32; 4]`. After `let mut b = a; b[0] = 99;`, what does `a` print?",
+  opts: ["`[10, 20, 30, 40]`", "`[99, 20, 30, 40]`", "Nothing: compile error, `a` was moved into `b`"],
+  ans: 0,
+  why: "An array `[i32; 4]` is 16 bytes stored inline in the stack frame, and since `i32` is `Copy`, the array is `Copy` too. `let mut b = a;` copies all four elements into a separate 16 bytes. Changing `b[0]` doesn't touch `a`.",
+  key: "`[T; N]` has its length in the type and lives inline (on the stack for a local). `Vec<T>` is a 24-byte header pointing to a heap buffer, and it moves.",
+  explain: `<p>An array's length is part of its type: <code>[i32; 4]</code> and <code>[i32; 5]</code> are different types. Because the size is known at compile time, a local array lives directly in the stack frame, with no heap allocation. If the element type is <code>Copy</code>, the whole array is <code>Copy</code>, so assignment duplicates every element.</p>
+<p>A <code>Vec&lt;i32&gt;</code> is different: the variable holds only a pointer, a length and a capacity (24 bytes on 64-bit), and the elements sit in a heap buffer that can grow. Copying the header would give two owners of one buffer, so <code>let w = v;</code> is a move, not a copy. See <b>Move semantics</b>.</p>
+<p>Indexing with <code>a[i]</code> checks the bound at runtime and panics if <code>i &gt;= len</code>. If you're not sure the index is valid, use <code>a.get(i)</code>, which returns an <code>Option</code>: <code>Some(&amp;x)</code> or <code>None</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let a = [10, 20, 30, 40];
+    let mut b = a;
+    b[0] = 99;
+    println!("a = {a:?}");
+    println!("b = {b:?}");
+    let v = vec![10, 20, 30, 40];
+    let w = v;
+    println!("w = {w:?}");
+    println!("array bytes: {}", std::mem::size_of_val(&a));
+    println!("Vec header bytes: {}", std::mem::size_of_val(&w));
+}`,
+      steps: [
+        S(2, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40")])], [],
+          { n: "All four `i32`s, 16 bytes, sit right inside `main`'s frame. Nothing goes on the heap." }),
+        S(3, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "10 | 20 | 30 | 40")])], [],
+          { n: "Arrays of `Copy` elements are `Copy`. `b` gets its own 16 bytes, a copy of every element. `a` stays usable." }),
+        S(4, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40")])], [],
+          { n: "Writing `b[0]` changes only `b`'s bytes." }),
+        S(5, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40")])], [], { o: "a = [10, 20, 30, 40]" }),
+        S(6, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40")])], [], { o: "b = [99, 20, 30, 40]" }),
+        S(7, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40"), v("v", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1")])], [ARR_V()],
+          { n: "Same numbers, different shape: `v` on the stack is only a pointer, a length and a capacity. The elements are in a heap buffer." }),
+        S(8, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40"), v("v", "Vec<i32>", "moved", "moved → w"), v("w", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1")])], [ARR_V()],
+          { n: "`Vec` is not `Copy`. Only the 24-byte header is copied into `w`, and `v` is marked moved, so the buffer still has exactly one owner." }),
+        S(9, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40"), v("v", "Vec<i32>", "moved", "moved → w"), v("w", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1")])], [ARR_V()], { o: "w = [10, 20, 30, 40]" }),
+        S(10, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40"), v("v", "Vec<i32>", "moved", "moved → w"), v("w", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1")])], [ARR_V()],
+          { o: "array bytes: 16", n: "4 elements × 4 bytes: the array *is* its elements." }),
+        S(11, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("b", "[i32; 4]", "val", "99 | 20 | 30 | 40"), v("v", "Vec<i32>", "moved", "moved → w"), v("w", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1")])], [ARR_V()],
+          { o: "Vec header bytes: 24", n: "Three 8-byte words: pointer, length, capacity. The 16 bytes of elements are counted separately, on the heap." }),
+        S(12, [f("main", [v("a", "[i32; 4]", "dropped"), v("b", "[i32; 4]", "dropped"), v("v", "Vec<i32>", "moved", "moved → w"), v("w", "Vec<i32>", "dropped")])], [ARR_V("freed")],
+          { n: "Dropping `w` frees the heap buffer. The arrays need no cleanup: their bytes vanish with the frame." }),
+      ],
+    },
+    {
+      id: "oob", name: "Out of bounds",
+      code: `fn main() {
+    let a = [10, 20, 30, 40];
+    let v = vec![1, 2, 3, 4];
+    let i = v.len();
+    println!("get({i}): {:?}", a.get(i));
+    println!("a[{i}] = {}", a[i]);
+}`,
+      err: {
+        kind: "panic", lines: [6],
+        text: `thread 'main' panicked at src/main.rs:6:29:
+index out of bounds: the len is 4 but the index is 4
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40")])], []),
+        S(4, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("v", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1"), v("i", "usize", "val", "4")])], [hp("h1", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4")],
+          { n: "`i` comes from `v.len()`, a value computed at runtime. The valid indexes of `a` are 0 to 3." }),
+        S(5, [f("main", [v("a", "[i32; 4]", "val", "10 | 20 | 30 | 40"), v("v", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1"), v("i", "usize", "val", "4")])], [hp("h1", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4")],
+          { o: "get(4): None", n: "`get` checks the bound and returns an `Option`. Index 4 is past the end, so it gives `None` instead of crashing." }),
+        S(6, [f("main", [v("a", "[i32; 4]", "bad", "10 | 20 | 30 | 40"), v("v", "Vec<i32>", "own", "ptr · len 4 · cap 4", "h1"), v("i", "usize", "bad", "4")])], [hp("h1", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4")],
+          { n: "`a[i]` checks the bound too, but it has no `None` to return. `4 >= 4`, so it panics rather than read past the array." }),
+        S(6, [f("main", [v("a", "[i32; 4]", "dropped"), v("v", "Vec<i32>", "dropped"), v("i", "usize", "dropped")], { st: "killed" })], [hp("h1", "[i32; 4]", "[1, 2, 3, 4]", "len 4 · cap 4", "freed")],
+          { n: "The panic unwinds `main`: `v`'s buffer is freed and the process exits with code 101. With a constant index like `a[4]`, rustc would reject the program at compile time instead." }),
+      ],
+    },
+  ],
+});
+}
