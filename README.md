@@ -2,8 +2,6 @@
 
 **Rust ownership. Made visible.**
 
-rustfn is a visual laboratory for learning Rust's ownership model, borrowing, smart pointers, threads and async. It's inspired by [gofunc](https://gofunc.xyz), which does the same for Go's runtime.
-
 Each lab asks one question, has you predict the answer, then steps through a small program line by line:
 
 - **Memory view:** stack frames, heap allocations and pointer arrows. Owners are orange, `&` borrows blue, `&mut` purple, `Rc`/`Arc` green, and dangling or rejected pointers red.
