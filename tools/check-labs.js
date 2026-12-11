@@ -96,7 +96,7 @@ const post = viaPlayground ? postPlayground : (body) => new Promise((res, rej) =
     else if (kind === "panic" && r.exit_code !== 101) verdict = "NO-PANIC";
     else if (kind === "hang" && !r.timed_out) verdict = "NO-HANG";
     else if (kind === "warn" && !r.diagnostics.some((d) => d.level === "warning")) verdict = "NO-WARNING";
-    else if ((kind === "ok" || kind === "warn" || kind === "note") && gotOut !== expOut) verdict = "OUTPUT-DIFF";
+    else if (gotOut !== expOut) verdict = "OUTPUT-DIFF"; // panics and hangs too: what printed before must match
     if (verdict !== "OK") fails++;
     console.log(`${verdict.padEnd(19)} ${(l.id + "/" + v.id).padEnd(32)} kind=${kind.padEnd(7)} codes=${gotCodes.join(",") || "-"} exit=${r.exit_code} timeout=${r.timed_out}`);
     if (verdict !== "OK" || verbose) {

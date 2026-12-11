@@ -781,3 +781,324 @@ fn main() {
     },
   ],
 });
+
+{
+/* ------------------------------------------------------------------ condvar */
+const cvBox = (flag, strong, lock, s = "live") => hp("h1", "ArcInner<(Mutex<bool>, Condvar)>", `ready = ${flag}`, `strong ${strong} · ${lock}`, s);
+const cvPair = () => v("pair", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1");
+const cvMoved = () => v("pair2", "Arc<(Mutex<bool>, Condvar)>", "moved", "moved → #1");
+const cvHandle = () => v("worker", "JoinHandle<()>", "own", "thread #1");
+const cvWorker = (guard) => [
+  v("pair2", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1"),
+  v("lock", "&Mutex<bool>", "ref", null, "h1"),
+  v("cv", "&Condvar", "ref", null, "h1"),
+  guard === "held" ? v("ready", "MutexGuard<bool>", "mut", null, "h1") : v("ready", "MutexGuard<bool>", "moved", "inside wait(): lock released"),
+];
+const cvMain = (st, l, extra = []) => M(st, l, [cvPair(), cvMoved(), cvHandle(), ...extra]);
+const cvRefs = (guard) => [
+  v("lock", "&Mutex<bool>", "ref", null, "h1"),
+  v("cv", "&Condvar", "ref", null, "h1"),
+  ...(guard ? [guard === "held" ? v("ready", "MutexGuard<bool>", "mut", null, "h1") : v("ready", "MutexGuard<bool>", "dropped")] : []),
+];
+RF.lab({
+  id: "condvar", cat: "threads", kind: "threads", title: "Condvar: sleep until something changes",
+  q: "A worker calls `cv.wait(ready)` while holding the lock on `ready`. How can `main` ever take that lock to set the flag?",
+  opts: ["It can't: this always deadlocks", "`wait` unlocks the mutex while the thread sleeps, and locks it again before returning", "`main` skips the lock because it calls `notify_one` first"],
+  ans: 1,
+  why: "`Condvar::wait` takes the `MutexGuard` by value, releases the lock and parks the thread in one atomic step. When it's woken, it re-acquires the lock before handing the guard back. So the lock is free exactly while the waiter sleeps.",
+  key: "Pair a `Condvar` with a `Mutex` around the condition, and always wait in a `while` loop that rechecks it.",
+  explain: `<p>A <code>Condvar</code> lets a thread sleep until another thread says \"something changed\". It doesn't hold data itself: the condition (here a <code>bool</code>) lives inside a <code>Mutex</code>, and the two travel together in <code>Arc&lt;(Mutex&lt;bool&gt;, Condvar)&gt;</code>.</p>
+<p><code>cv.wait(guard)</code> gives up the lock and puts the thread to sleep. In the Timeline the worker's lane shows <b>wait</b>: it uses no CPU, unlike a loop that keeps locking and checking the flag. <code>notify_one</code> wakes it, and <code>wait</code> then has to get the lock back before it returns, so the worker briefly <b>blocks</b> while <code>main</code> still holds it.</p>
+<p>Always use <code>while !*ready { ready = cv.wait(ready).unwrap(); }</code>, never <code>if</code>. A thread can wake up without anyone calling notify (a <b>spurious wakeup</b>), or another thread can change the condition back before it gets the lock. The loop rechecks the flag every time it wakes.</p>
+<p>The <b>Hangs</b> variant sets the flag but never calls <code>notify_one</code>. A sleeping waiter doesn't poll, so it never sees the change and <code>join</code> waits forever.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let pair2 = Arc::clone(&pair);
+    let worker = thread::spawn(move || {
+        let (lock, cv) = &*pair2;
+        let mut ready = lock.lock().unwrap();
+        println!("worker: waiting");
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+        println!("worker: woke up, ready = {}", *ready);
+    });
+    thread::sleep(Duration::from_millis(50));
+    let (lock, cv) = &*pair;
+    let mut ready = lock.lock().unwrap();
+    *ready = true;
+    println!("main: ready = true");
+    cv.notify_one();
+    drop(ready);
+    worker.join().unwrap();
+    println!("main: done");
+}`,
+      steps: [
+        S(6, [M("run", 6, [cvPair()])], [cvBox(false, 1, "unlocked")],
+          { n: "The flag and the condvar sit side by side in one `Arc`, so both threads share the same pair." }),
+        S(8, [cvMain("run", 8), T(1, "ready", null, [v("pair2", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1")])], [cvBox(false, 2, "unlocked")],
+          { n: "The clone moves into the worker. The strong count is 2." }),
+        S(10, [cvMain("sleep", 17), T(1, "run", 10, cvWorker("held"))], [cvBox(false, 2, "locked by #1")],
+          { time: "t = 0 ms", n: "`main` sleeps for 50 ms. The worker locks the mutex so it can read the flag." }),
+        S(11, [cvMain("sleep", 17), T(1, "run", 11, cvWorker("held"))], [cvBox(false, 2, "locked by #1")], { time: "t = 0 ms", o: "worker: waiting" }),
+        S(13, [cvMain("sleep", 17), T(1, "wait", 13, cvWorker("released"))], [cvBox(false, 2, "unlocked · #1 waiting")],
+          { time: "t = 0 ms", n: "The flag is `false`, so the worker calls `wait`. It hands over its guard, which unlocks the mutex, and goes to sleep in the same atomic step. The worker isn't spinning: it uses no CPU until someone notifies it." }),
+        S(19, [cvMain("run", 19, cvRefs("held")), T(1, "wait", 13, cvWorker("released"))], [cvBox(false, 2, "locked by main · #1 waiting")],
+          { time: "t = 50 ms", n: "`main` wakes up and locks the mutex. It can, because the waiting worker gave the lock up." }),
+        S(20, [cvMain("run", 20, cvRefs("held")), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "locked by main · #1 waiting")],
+          { time: "t = 50 ms", n: "Writing the flag needs the guard. That's why the condition lives inside the `Mutex`: the worker can't check it while `main` is halfway through changing it." }),
+        S(21, [cvMain("run", 21, cvRefs("held")), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "locked by main · #1 waiting")], { time: "t = 50 ms", o: "main: ready = true" }),
+        S(22, [cvMain("run", 22, cvRefs("held")), T(1, "block", 13, cvWorker("released"))], [cvBox(true, 2, "locked by main · #1 wants it")],
+          { time: "t = 50 ms", n: "`notify_one` wakes the worker. Before `wait` can return, it must lock the mutex again, and `main` still holds it. So the worker moves from waiting on the condvar to blocking on the lock." }),
+        S(13, [cvMain("run", 23, cvRefs("dropped")), T(1, "run", 13, cvWorker("held"))], [cvBox(true, 2, "locked by #1")],
+          { time: "t = 50 ms", n: "`main` drops its guard. The worker gets the lock, and `wait` returns the guard, which goes back into `ready`." }),
+        S(12, [cvMain("block", 24, cvRefs("dropped")), T(1, "run", 12, cvWorker("held"))], [cvBox(true, 2, "locked by #1")],
+          { n: "The `while` checks the flag again. It's `true`, so the loop ends. After a spurious wakeup the flag would still be `false`, and the loop would simply wait again." }),
+        S(15, [cvMain("block", 24, cvRefs("dropped")), T(1, "run", 15, cvWorker("held"))], [cvBox(true, 2, "locked by #1")], { o: "worker: woke up, ready = true" }),
+        S(24, [cvMain("run", 24, cvRefs("dropped")), T(1, "done", null)], [cvBox(true, 1, "unlocked")],
+          { n: "The worker's closure ends: its guard unlocks the mutex and its `Arc` is dropped. `join` returns." }),
+        S(25, [cvMain("run", 25, cvRefs("dropped")), T(1, "done", null)], [cvBox(true, 1, "unlocked")], { o: "main: done" }),
+        S(26, [M("done", null, [v("pair", "Arc<(Mutex<bool>, Condvar)>", "dropped")]), T(1, "done", null)], [cvBox(true, 0, "unlocked", "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: `use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let pair2 = Arc::clone(&pair);
+    let worker = thread::spawn(move || {
+        let (lock, cv) = &*pair2;
+        let mut ready = lock.lock().unwrap();
+        println!("worker: waiting");
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+        println!("worker: woke up, ready = {}", *ready);
+    });
+    thread::sleep(Duration::from_millis(50));
+    let lock = &pair.0;
+    let mut ready = lock.lock().unwrap();
+    *ready = true;
+    println!("main: ready = true");
+    drop(ready);
+    worker.join().unwrap();
+    println!("main: done");
+}`,
+      err: {
+        kind: "hang", lines: [13, 23],
+        text: `⏳ the program never exits.
+   the flag is true, but nobody called notify_one.
+   thread #1 is parked in cv.wait (line 13) and never rechecks the flag.
+   main waits in join (line 23) for a thread that never wakes.
+   fix: call cv.notify_one() after setting the flag.`,
+      },
+      steps: [
+        S(6, [M("run", 6, [cvPair()])], [cvBox(false, 1, "unlocked")]),
+        S(8, [cvMain("run", 8), T(1, "ready", null, [v("pair2", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1")])], [cvBox(false, 2, "unlocked")]),
+        S(11, [cvMain("sleep", 17), T(1, "run", 11, cvWorker("held"))], [cvBox(false, 2, "locked by #1")], { time: "t = 0 ms", o: "worker: waiting" }),
+        S(13, [cvMain("sleep", 17), T(1, "wait", 13, cvWorker("released"))], [cvBox(false, 2, "unlocked · #1 waiting")],
+          { time: "t = 0 ms", n: "Same as before: the worker releases the lock and sleeps in `wait`." }),
+        S(20, [cvMain("run", 20, [v("lock", "&Mutex<bool>", "ref", null, "h1"), v("ready", "MutexGuard<bool>", "mut", null, "h1")]), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "locked by main · #1 waiting")],
+          { time: "t = 50 ms", n: "`main` locks the mutex and sets the flag to `true`." }),
+        S(21, [cvMain("run", 21, [v("lock", "&Mutex<bool>", "ref", null, "h1"), v("ready", "MutexGuard<bool>", "mut", null, "h1")]), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "locked by main · #1 waiting")], { time: "t = 50 ms", o: "main: ready = true" }),
+        S(22, [cvMain("run", 22, [v("lock", "&Mutex<bool>", "ref", null, "h1"), v("ready", "MutexGuard<bool>", "dropped")]), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "unlocked · #1 waiting")],
+          { time: "t = 50 ms", n: "The lock is free and the flag is `true`, but the worker is asleep. A waiting thread doesn't poll the flag: it only rechecks it after a notify (or a rare spurious wakeup)." }),
+        S(23, [cvMain("block", 23, [v("lock", "&Mutex<bool>", "ref", null, "h1"), v("ready", "MutexGuard<bool>", "dropped")]), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "unlocked · #1 waiting")],
+          { n: "`main` blocks in `join`, waiting for a thread that is waiting for a notify that never comes." }),
+        S(23, [cvMain("block", 23, [v("lock", "&Mutex<bool>", "ref", null, "h1"), v("ready", "MutexGuard<bool>", "dropped")]), T(1, "wait", 13, cvWorker("released"))], [cvBox(true, 2, "unlocked · #1 waiting")],
+          { n: "…forever. It compiles without a warning: forgetting to notify is a logic bug, not a memory-safety bug." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ mutex poisoning */
+const pBox = (poisoned, strong, lock, s = "live") => hp("h1", "ArcInner<Mutex<Vec<i32>>>", `poisoned: ${poisoned}`, `strong ${strong} · ${lock}`, s, "h2");
+const pBuf = (val, s = "live") => hp("h2", "heap buffer", val, `len ${val.split(",").length}`, s);
+const pData = () => v("data", "Arc<Mutex<Vec<i32>>>", "rc", null, "h1");
+const pD2 = () => v("d2", "Arc<Mutex<Vec<i32>>>", "moved", "moved → #1");
+const pMain = (st, l, result, extra = []) => M(st, l, [pData(), pD2(), result ? v("result", "thread::Result<()>", "own", "Err(panic payload)") : v("result", "thread::Result<()>", "uninit"), ...extra]);
+const pThr = (st, l) => T(1, st, l, [v("d2", "Arc<Mutex<Vec<i32>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]);
+const pDead = () => T(1, "killed", null, [v("d2", "Arc<Mutex<Vec<i32>>>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "dropped")]);
+const pCode = (lockLine) => `use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let data = Arc::new(Mutex::new(vec![1, 2]));
+    let d2 = Arc::clone(&data);
+    let result = thread::spawn(move || {
+        let mut v = d2.lock().unwrap();
+        v.push(3);
+        panic!("worker failed mid-update");
+    })
+    .join();
+    println!("worker panicked: {}", result.is_err());
+    println!("poisoned: {}", data.is_poisoned());
+    ${lockLine}
+    println!("recovered {:?}", *v);
+}`;
+const pCommon = () => [
+  S(5, [M("run", 5, [pData()])], [pBox(false, 1, "unlocked"), pBuf("[1, 2]")]),
+  S(7, [pMain("run", 7), T(1, "ready", null, [v("d2", "Arc<Mutex<Vec<i32>>>", "rc", null, "h1")])], [pBox(false, 2, "unlocked"), pBuf("[1, 2]")],
+    { n: "The worker gets its own `Arc` to the same mutex. `main` goes straight to `join()` and waits." }),
+  S(8, [pMain("block", 12), pThr("run", 8)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2]")],
+    { n: "The worker locks the mutex. `v` is a guard that gives it `&mut Vec<i32>`." }),
+  S(9, [pMain("block", 12), pThr("run", 9)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2, 3]")],
+    { n: "It changes the data. In real code this might be step one of an update that has several steps." }),
+  S(10, [pMain("block", 12), pThr("run", 10)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2, 3]")],
+    { n: "The thread panics while `v` still holds the lock. Its message goes to stderr, and the thread starts unwinding." }),
+  S(12, [pMain("run", 12, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")],
+    { n: "Unwinding drops `v`. The guard sees that its thread is panicking, so it marks the mutex **poisoned** before it unlocks. `join` returns `Err` because the thread panicked." }),
+  S(13, [pMain("run", 13, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")], { o: "worker panicked: true" }),
+  S(14, [pMain("run", 14, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")], { o: "poisoned: true",
+    n: "The poison flag stays set. From now on every `lock()` returns `Err(PoisonError)`, to warn you that the data may be half-updated." }),
+];
+RF.lab({
+  id: "mutex-poison", cat: "threads", kind: "threads", title: "Mutex poisoning: when a thread panics holding a lock",
+  q: "A thread panics while it holds a `MutexGuard`. What does the next `data.lock()` return?",
+  opts: ["`Ok(guard)`, because the panic released the lock", "`Err(PoisonError)`, which still contains the guard", "It blocks forever, because the lock was never released"],
+  ans: 1,
+  why: "Unwinding drops the guard, so the lock is released. But the guard sees the thread is panicking and marks the mutex poisoned first. Every later `lock()` returns `Err(PoisonError)`, and you can still get the guard out with `into_inner()`.",
+  key: "A poisoned mutex means \"someone panicked mid-update\". `lock().unwrap()` turns that into a panic in your thread. `unwrap_or_else(|e| e.into_inner())` takes the data anyway.",
+  explain: `<p>A panic in a thread doesn't crash the whole program: it unwinds that thread, and <code>join</code> returns <code>Err</code>. Every value on the way out is dropped, including a <code>MutexGuard</code>, so the lock is released and nobody deadlocks.</p>
+<p>The data might be half-updated, though. So when a guard is dropped during a panic, the mutex is marked <b>poisoned</b>. Later calls to <code>lock()</code> return <code>Err(PoisonError)</code>. The error holds the guard, and <code>e.into_inner()</code> hands it over.</p>
+<ul><li><b>Recover</b>: <code>lock().unwrap_or_else(|e| e.into_inner())</code> reads the data anyway. Do this when you can check or repair it.</li><li><b>Unwrap</b>: <code>lock().unwrap()</code> on a poisoned mutex panics in <code>main</code> too. That's the common choice when a panic elsewhere means the program can't be trusted anymore.</li></ul>
+<p>In <code>std</code>, both <code>Mutex</code> and <code>RwLock</code> poison. Atomics have no guard, so they have no poison flag either.</p>`,
+  variants: [
+    {
+      id: "works", name: "Recover",
+      code: pCode("let v = data.lock().unwrap_or_else(|e| e.into_inner());"),
+      steps: [
+        ...pCommon(),
+        S(15, [pMain("run", 15, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]")],
+          { n: "`lock()` returns `Err(PoisonError)`. `unwrap_or_else` takes the error, and `into_inner()` gives back the guard inside it. `main` now holds the lock as usual." }),
+        S(16, [pMain("run", 16, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]")],
+          { o: "recovered [1, 2, 3]", n: "The `push` finished before the panic, so the data is fine here. In real code, this is where you'd check or repair it." }),
+        S(17, [M("done", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "dropped")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed")]),
+      ],
+    },
+    {
+      id: "panic", name: "Unwrap",
+      code: pCode("let v = data.lock().unwrap();"),
+      err: {
+        kind: "panic", lines: [15],
+        text: `thread 'main' panicked at src/main.rs:15:25:
+called \`Result::unwrap()\` on an \`Err\` value: PoisonError { .. }
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        ...pCommon(),
+        S(15, [M("killed", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), pD2(), v("result", "thread::Result<()>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "bad", "Err(PoisonError)")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed")],
+          { n: "`lock()` returns `Err(PoisonError)` and `unwrap()` panics, so now `main` panics too. The worker's panic has spread, and the process exits with code 101. Line 16 never runs." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ OnceLock / LazyLock */
+const oConfig = (set, s = "live") => set
+  ? hp("s1", "static CONFIG: OnceLock<String>", "set", "static memory · never freed", s, "h1")
+  : hp("s1", "static CONFIG: OnceLock<String>", "empty", "static memory · never freed", s);
+const oRuns = (n) => hp("s2", "static INIT_RUNS: AtomicUsize", `${n}`, "static memory · never freed");
+const oWords = (set) => set
+  ? hp("s3", "static WORDS: LazyLock<Vec<String>>", "initialized", "static memory · never freed", "live", "h2")
+  : hp("s3", "static WORDS: LazyLock<Vec<String>>", "not yet run", "static memory · holds the closure");
+const oStr = () => hp("h1", "heap bytes", '"mode=fast"', "len 9");
+const oVec = () => hp("h2", "Vec<String> buffer", '["red", "green", "blue"]', "len 3 · each String has its own buffer");
+const oHandles = (st, val) => v("handles", "Vec<JoinHandle<&str>>", st, val);
+const oDone = () => [T(1, "done", null), T(2, "done", null), T(3, "done", null)];
+RF.lab({
+  id: "oncelock", cat: "threads", kind: "threads", title: "OnceLock and LazyLock: initialize once, share everywhere",
+  q: "Three threads call `CONFIG.get_or_init(...)` at the same time on an empty `OnceLock`. How many times does the init closure run?",
+  opts: ["Three times, and the last result wins", "Exactly once: the other callers wait, then get a reference to the same value", "It depends on scheduling: once or twice"],
+  ans: 1,
+  why: "`OnceLock` lets exactly one caller run the closure. Anyone who arrives during initialization blocks until it's done, and everyone afterwards just reads the stored value. The counter in the program proves it: `init ran 1 time(s)`.",
+  key: "Use `OnceLock` (set at runtime, maybe with arguments) or `LazyLock` (closure written next to the static) for globals that need code to build them.",
+  explain: `<p>A <code>static</code> must be built at compile time, so its initializer can only call <code>const fn</code>s. <code>String::from</code>, <code>Vec::push</code> or reading a file aren't <code>const</code>. The <b>Broken</b> variant shows the error, and rustc itself suggests <code>LazyLock</code>.</p>
+<p><code>OnceLock&lt;T&gt;</code> starts empty (that's <code>const</code>) and is filled at runtime. <code>get_or_init(f)</code> runs <code>f</code> once, even when several threads race, and returns <code>&amp;'static T</code> to everyone. <code>LazyLock&lt;T&gt;</code> (stable since Rust 1.80) stores the closure in the static itself: the first deref runs it.</p>
+<p>The statics are shown in the right-hand column but they aren't heap allocations: they live in the program's static memory for the whole run. The <code>String</code> and <code>Vec</code> they own are on the heap, and since statics are never dropped, those buffers stay until the process exits.</p>
+<p>These replace older patterns like <code>lazy_static!</code>, <code>once_cell</code> and <code>static mut</code> with <code>unsafe</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
+use std::thread;
+
+static INIT_RUNS: AtomicUsize = AtomicUsize::new(0);
+static CONFIG: OnceLock<String> = OnceLock::new();
+static WORDS: LazyLock<Vec<String>> =
+    LazyLock::new(|| "red green blue".split(' ').map(String::from).collect());
+
+fn config() -> &'static str {
+    CONFIG.get_or_init(|| {
+        INIT_RUNS.fetch_add(1, Ordering::Relaxed);
+        String::from("mode=fast")
+    })
+}
+
+fn main() {
+    let handles: Vec<_> = (0..3).map(|_| thread::spawn(config)).collect();
+    for (i, h) in handles.into_iter().enumerate() {
+        println!("thread #{} got {}", i + 1, h.join().unwrap());
+    }
+    println!("init ran {} time(s)", INIT_RUNS.load(Ordering::Relaxed));
+    println!("{} words, first {}", WORDS.len(), WORDS[0]);
+}`,
+      steps: [
+        S(17, [M("run", 17)], [oConfig(false), oRuns(0), oWords(false)],
+          { n: "The three statics exist before `main` starts. Each initializer is `const`: an empty `OnceLock`, a zero, and a `LazyLock` that only stores its closure." }),
+        S(11, [M("block", 20, [oHandles("val", "[#1, #2, #3]")]), T(1, "run", 11), T(2, "block", 11), T(3, "block", 11)], [oConfig(false), oRuns(0), oWords(false)],
+          { n: "Each thread runs `config()`. `#1` gets there first and starts initializing. `#2` and `#3` find an init in progress, so `get_or_init` makes them block instead of running the closure a second time." }),
+        S(12, [M("block", 20, [oHandles("val", "[#1, #2, #3]")]), T(1, "run", 12), T(2, "block", 11), T(3, "block", 11)], [oConfig(false), oRuns(1), oWords(false)],
+          { n: "Inside the closure, the counter goes from 0 to 1." }),
+        S(13, [M("block", 20, [oHandles("val", "[#1, #2, #3]")]), T(1, "run", 13), T(2, "block", 11), T(3, "block", 11)], [oConfig(true), oRuns(1), oWords(false), oStr()],
+          { n: "The closure returns a heap `String`. `OnceLock` stores it, and `CONFIG` is set for good: there is no way to change or clear it through a shared reference." }),
+        S(11, [M("block", 20, [oHandles("val", "[#1, #2, #3]")]), T(1, "done", null), T(2, "run", 11), T(3, "run", 11)], [oConfig(true), oRuns(1), oWords(false), oStr()],
+          { n: "`#2` and `#3` wake up, see the value is set, and return a `&'static str` to the same `String` without running the closure." }),
+        S(20, [M("run", 20, [oHandles("moved", "joined")]), ...oDone()], [oConfig(true), oRuns(1), oWords(false), oStr()],
+          { o: "thread #1 got mode=fast\nthread #2 got mode=fast\nthread #3 got mode=fast", n: "All three got a reference to one `String`. It really is `'static`: the static that owns it is never dropped." }),
+        S(22, [M("run", 22), ...oDone()], [oConfig(true), oRuns(1), oWords(false), oStr()], { o: "init ran 1 time(s)" }),
+        S(23, [M("run", 23), ...oDone()], [oConfig(true), oRuns(1), oWords(true), oStr(), oVec()],
+          { o: "3 words, first red", n: "This is the first time anything touches `WORDS`, so its closure runs now, on this line. `LazyLock` works like `OnceLock` with the closure built in: every access goes through `Deref`, which initializes on first use." }),
+        S(24, [M("done", null), ...oDone()], [oConfig(true), oRuns(1), oWords(true), oStr(), oVec()],
+          { n: "`main` returns, but statics are never dropped. The heap buffers they own stay until the process exits, which is what a global is for." }),
+      ],
+    },
+    {
+      id: "broken", name: "Plain static",
+      code: `static CONFIG: String = String::from("mode=fast");
+
+fn main() {
+    println!("{}", CONFIG);
+}`,
+      err: {
+        kind: "compile", lines: [1],
+        text: `error[E0015]: cannot call non-const associated function \`<String as From<&str>>::from\` in statics
+ --> src/main.rs:1:25
+  |
+1 | static CONFIG: String = String::from("mode=fast");
+  |                         ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: calls in statics are limited to constant functions, tuple structs and tuple variants
+  = note: consider wrapping this expression in \`std::sync::LazyLock::new(|| ...)\``,
+      },
+      steps: [
+        S(1, [M("pending", null)], [hp("s1", "static CONFIG: String", "?", "must be built at compile time")],
+          { n: "A static's value is computed by the compiler and written into the binary. `String::from` allocates on the heap at runtime, and there's no heap at compile time, so it isn't a `const fn` and can't be called here. `String::new()` would compile, because it's `const` and doesn't allocate, but then you couldn't change it. That gap is what `OnceLock` and `LazyLock` fill." }),
+      ],
+    },
+  ],
+});
+}

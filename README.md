@@ -10,14 +10,14 @@ Step through Rust programs line by line and watch values move, borrows end, memo
 and threads wait on locks: ownership, lifetimes, traits, threads, async and memory layout.<br>
 Then fix broken programs yourself, graded by the real compiler, right in your browser. Nothing to install.
 
-[**Open the lab →**](https://0xnikshi.github.io/rustfn.dev/) &nbsp;·&nbsp;
-[Challenges](https://0xnikshi.github.io/rustfn.dev/#/challenges) &nbsp;·&nbsp;
+[**Open the lab →**](https://rustfn.dev/) &nbsp;·&nbsp;
+[Challenges](https://rustfn.dev/#/challenges) &nbsp;·&nbsp;
 [Run it locally](#run-it-locally) &nbsp;·&nbsp;
 [Real runs](#real-runs)
 
 <br>
 
-![64 labs](https://img.shields.io/badge/labs-64-f46a2a?style=flat-square)
+![73 labs](https://img.shields.io/badge/labs-73-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
@@ -51,22 +51,22 @@ Every lab is a tiny program with one question. **Predict** the answer, **step** 
 
 ## Labs
 
-64 labs in 10 categories, from `let mut` to `select!` cancellation and what your types look like in memory.
+73 labs in 10 categories, from `let mut` to `select!` cancellation and what your types look like in memory.
 
 | | Category | Labs |
 | :-: | --- | --- |
 | 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API |
-| 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` |
+| 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` · A panic still runs `Drop` |
 | 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow · Lifetime elision · `'static`: two meanings · Reborrowing `&mut` |
 | 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` |
-| 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching · How `?` converts errors: `From` |
-| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` |
+| 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching · How `?` converts errors: `From` · Matching by reference · `let-else`, `@` bindings and guards · `Box<dyn Error>` |
+| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` · Returning closures |
 | 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` |
-| 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics |
-| ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser |
+| 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics · `Condvar` · Mutex poisoning · `OnceLock` and `LazyLock` |
+| ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser · Build a tiny executor: poll and `Waker` |
 | 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` |
 
-Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://0xnikshi.github.io/rustfn.dev/#/lab/deadlock/broken/5).
+Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://rustfn.dev/#/lab/deadlock/broken/5).
 
 ## Challenges
 
@@ -142,7 +142,7 @@ rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T
 | Flag | Default | |
 | --- | --- | --- |
 | `--port` | `7171` | Always binds `127.0.0.1` |
-| `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173` | Repeat to allow other origins, e.g. `--allow-origin https://0xnikshi.github.io` |
+| `--allow-origin` | `http://localhost:4173`, `http://127.0.0.1:4173`, `https://rustfn.dev` | Repeat to allow other origins, such as your own deployment: `--allow-origin https://you.github.io` |
 | `--work-dir` | `~/.cache/rustfn/work` | Cargo project and build cache reused between runs |
 | `--token` | new random token on every start | Fixed token instead (16+ characters). Also read from `RUSTFN_TOKEN` |
 
@@ -190,7 +190,7 @@ Moves and borrows are checked at compile time and erased, so there's nothing to 
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 64 labs, 135 variants
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 73 labs, 154 variants
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground
 ```

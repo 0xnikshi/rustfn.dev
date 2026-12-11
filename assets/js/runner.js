@@ -6,7 +6,7 @@
 
   /* ---------------------------------------------------------- client */
   const LOCAL_URL = "http://127.0.0.1:7171";
-  const DEFAULT_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1):4173$/;
+  const DEFAULT_ORIGIN = /^(http:\/\/(localhost|127\.0\.0\.1):4173|https:\/\/rustfn\.dev)$/;
   const Runner = {
     // playground: no install, no trace · local: rustfn-runner on this computer · remote: someone's hosted runner
     mode: ["local", "remote"].includes(localStorage.getItem("rustfn:runner-mode")) ? localStorage.getItem("rustfn:runner-mode") : "playground",

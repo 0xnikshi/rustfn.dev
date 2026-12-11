@@ -447,3 +447,365 @@ note: \`AppError\` needs to implement \`From<ParseIntError>\`
 
 /* ------------------------------------------------------------------ deref coercion */
 }
+
+{
+/* ------------------------------------------------------------------ binding modes */
+const bmCrab = (s = "live") => hp("h1", "heap bytes", '"crab"', "len 4 · cap 4", s);
+const bmCrabs = (s = "live") => hp("h1", "heap bytes", '"crabs"', "len 5 · cap 8", s);
+const bmOpt = (extra = []) => f("main", [v("opt", "Option<String>", "own", "Some(●)", "h1"), ...extra]);
+RF.lab({
+  id: "binding-modes", cat: "patterns", title: "Matching by reference: ref, ref mut and binding modes",
+  q: "`opt` is an `Option<String>`. In `match opt { Some(ref s) => … }`, what type is `s`, and can you still use `opt` after the `match`?",
+  opts: ["`s` is a `String`, and `opt` is moved", "`s` is a `&String` that points into `opt`, so `opt` is still usable", "`s` is a `&str` copy of the text, and `opt` is moved"],
+  ans: 1,
+  why: "`ref` in a pattern means \"borrow this part, don't move it\". `s` becomes a `&String` that points at the `String` stored inside `opt`. Nothing leaves `opt`, so it still owns its buffer after the `match`.",
+  key: "A plain binding in a pattern moves; `ref`/`ref mut` borrow. Matching on `&x` or `&mut x` makes every binding borrow for you.",
+  explain: `<p>Every binding in a pattern has a <b>binding mode</b>: by value (move or copy), by shared reference, or by mutable reference. <code>Some(s)</code> matched against an <code>Option&lt;String&gt;</code> is by value, so <code>s</code> takes the <code>String</code> out (see <b>Matching moves the value</b>).</p>
+<ul><li><code>Some(ref s)</code> borrows: <code>s: &amp;String</code>.</li><li><code>Some(ref mut s)</code> borrows mutably: <code>s: &amp;mut String</code>, so you can change the value inside the <code>Option</code> in place.</li></ul>
+<p>Since Rust 2018 you rarely write <code>ref</code>. When you match a <b>reference</b> (<code>match &amp;opt</code> or <code>match &amp;mut opt</code>) against a non-reference pattern like <code>Some(s)</code>, the compiler switches the default binding mode to <code>ref</code> or <code>ref mut</code>. That's why <code>s</code> is a <code>&amp;String</code> on line 4. These "match ergonomics" are the usual style; <code>ref</code> is what they do under the hood, and it shows up in compiler hints like the one in the <b>Broken</b> variant.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works (borrowing)",
+      code: `fn main() {
+    let mut opt: Option<String> = Some(String::from("crab"));
+    match &opt {
+        Some(s) => println!("borrowed: {s}"),
+        None => println!("empty"),
+    }
+    match opt {
+        Some(ref mut s) => s.push_str("s"),
+        None => {}
+    }
+    match opt {
+        Some(ref s) => println!("ref: {s}"),
+        None => println!("empty"),
+    }
+    println!("opt: {opt:?}");
+}`,
+      steps: [
+        S(2, [bmOpt()], [bmCrab()],
+          { n: "`opt` is `Some`, and the `String` inside it owns 4 bytes on the heap." }),
+        S(4, [bmOpt([v("s", "&String", "ref", null, "@opt")])], [bmCrab()],
+          { o: "borrowed: crab", n: "Matching on `&opt` with the pattern `Some(s)` switches the default binding mode to `ref`. `s` is a `&String` pointing at the payload inside `opt`, not at a copy." }),
+        S(6, [bmOpt([v("s", "&String", "end")])], [bmCrab()],
+          { n: "The arm ends and so does the borrow. `opt` was never touched." }),
+        S(8, [bmOpt([v("s", "&mut String", "mut", null, "@opt")])], [bmCrabs()],
+          { n: "`match opt` is by value, but `ref mut s` asks for a mutable borrow instead of a move. `push_str` writes through `s` into the `String` inside `opt`. The buffer was full (cap 4), so it grows to cap 8." }),
+        S(10, [bmOpt([v("s", "&mut String", "end")])], [bmCrabs()],
+          { n: "The mutable borrow ends with the arm. `opt` now holds `\"crabs\"`, changed in place." }),
+        S(12, [bmOpt([v("s", "&String", "ref", null, "@opt")])], [bmCrabs()],
+          { o: "ref: crabs", n: "`ref s` is the explicit spelling of what line 4 did for you: a shared borrow of the payload. Still no move." }),
+        S(15, [bmOpt()], [bmCrabs()],
+          { o: 'opt: Some("crabs")', n: "All three matches only borrowed, so `opt` still owns the buffer and can be printed." }),
+        S(16, [f("main", [v("opt", "Option<String>", "dropped")])], [bmCrabs("freed")],
+          { n: "`opt` is dropped at the end of `main` and frees the buffer." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken (moves)",
+      code: `fn main() {
+    let mut opt: Option<String> = Some(String::from("crab"));
+    match &opt {
+        Some(s) => println!("borrowed: {s}"),
+        None => println!("empty"),
+    }
+    match opt {
+        Some(ref mut s) => s.push_str("s"),
+        None => {}
+    }
+    match opt {
+        Some(s) => println!("moved: {s}"),
+        None => println!("empty"),
+    }
+    println!("opt: {opt:?}");
+}`,
+      err: {
+        kind: "compile", lines: [12, 15],
+        text: `error[E0382]: borrow of partially moved value: \`opt\`
+  --> src/main.rs:15:21
+   |
+12 |         Some(s) => println!("moved: {s}"),
+   |              - value partially moved here
+...
+15 |     println!("opt: {opt:?}");
+   |                     ^^^ value borrowed here after partial move
+   |
+   = note: partial move occurs because value has type \`String\`, which does not implement the \`Copy\` trait
+help: borrow this binding in the pattern to avoid moving the value
+   |
+12 |         Some(ref s) => println!("moved: {s}"),
+   |              +++`,
+      },
+      steps: [
+        S(4, [bmOpt([v("s", "&String", "ref", null, "@opt")])], [bmCrab()],
+          { n: "Lines 3 to 10 are the same as before: a borrow through `&opt`, then an in-place change through `ref mut`." }),
+        S(10, [bmOpt()], [bmCrabs()],
+          { n: "`opt` holds `\"crabs\"` and still owns the buffer." }),
+        S(12, [f("main", [v("opt", "Option<String>", "moved", "Some(moved → s)"), v("s", "String", "own", null, "h1")])], [bmCrabs()],
+          { n: "This time the pattern is a plain `Some(s)` on `opt` itself, with no `&` and no `ref`. The binding mode is by value: the `String` header moves out of `opt` and `s` owns the heap buffer now." }),
+        S(14, [f("main", [v("opt", "Option<String>", "moved", "Some(moved → s)"), v("s", "String", "dropped")])], [bmCrabs("freed")],
+          { n: "`s` is dropped at the end of its arm and frees the buffer." }),
+        S(15, [f("main", [v("opt", "Option<String>", "bad", "partially moved")])], [bmCrabs("freed")],
+          { n: "Printing `opt` would read a `String` that was moved out and freed. rustc rejects it with E0382 and suggests `Some(ref s)`, which is exactly what `match &opt` would have done." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ let-else, @ and guards */
+const leIn = '["w=7", "oops", "h=12", "n=x", "z=15"]';
+const leMain = (line, extra = []) => f("main", [v("inputs", "[&str; 5]", "val", leIn), v("line", "&str", "ref", line), ...extra]);
+const leParse = (line, vars, o) => f("parse", [v("line", "&str", "ref", line), ...vars], o);
+RF.lab({
+  id: "let-else", cat: "patterns", title: "let-else, @ bindings and guards",
+  q: "In `let Some((key, n)) = parse(line) else { … };`, what must the `else` block do?",
+  opts: ["Provide a default value for `key` and `n`", "Leave the current scope: `return`, `continue`, `break` or panic", "Nothing special: it runs and then the code after it continues"],
+  ans: 1,
+  why: "After a `let-else`, `key` and `n` are in scope and must have values. If the pattern doesn't match, there's nothing to put in them, so the `else` block must never reach the next line. Its type has to be `!` (never): a `return`, `continue`, `break` or a panic.",
+  key: "`let-else` binds on success and bails out on failure, so the happy path stays flat. `@` names a value while testing it, and `if` guards add a condition to an arm.",
+  explain: `<p><code>let PATTERN = expr else { … };</code> (stable since Rust 1.65) is a <code>let</code> whose pattern may fail. If it matches, the bindings live on in the surrounding scope. If not, the <code>else</code> block runs and must <b>diverge</b>. It replaces the nested <code>match</code> or <code>if let</code> you would otherwise need for each step that can fail.</p>
+<ul><li><code>parse</code> uses it twice with <code>return None</code>: once for a missing <code>=</code>, once for a bad number.</li><li><code>main</code> uses it with <code>continue</code> to skip a bad line and move on.</li></ul>
+<p>Two more pattern tools in the <code>match</code>:</p>
+<ul><li><code>d @ 1..=9</code> tests the value against the range and also binds it to <code>d</code>.</li><li><code>x if x % 2 == 0</code> is a <b>guard</b>: the arm only matches if the condition is true. Guards aren't counted for exhaustiveness, so the last arm <code>x =&gt;</code> catches everything left.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn parse(line: &str) -> Option<(&str, u32)> {
+    let Some((key, val)) = line.split_once('=') else {
+        return None;
+    };
+    let Ok(n) = val.parse::<u32>() else {
+        return None;
+    };
+    Some((key, n))
+}
+
+fn main() {
+    let inputs = ["w=7", "oops", "h=12", "n=x", "z=15"];
+    for line in inputs {
+        let Some((key, n)) = parse(line) else {
+            println!("skip {line:?}");
+            continue;
+        };
+        match n {
+            d @ 1..=9 => println!("{key}: one digit, {d}"),
+            x if x % 2 == 0 => println!("{key}: even, {x}"),
+            x => println!("{key}: odd, {x}"),
+        }
+    }
+}`,
+      steps: [
+        S(12, [f("main", [v("inputs", "[&str; 5]", "val", leIn)])], [],
+          { n: "Five string literals. They live in the program's static data, so nothing here touches the heap." }),
+        S(8, [leParse('"w=7"', [v("key", "&str", "ref", '"w"'), v("val", "&str", "ref", '"7"'), v("n", "u32", "val", "7")]), leMain('"w=7"')], [],
+          { n: "Both `let-else` patterns match: `split_once` gives `Some((\"w\", \"7\"))` and `parse` gives `Ok(7)`. The bindings stay in scope after each `let`, and `parse` returns `Some((\"w\", 7))`." }),
+        S(19, [leMain('"w=7"', [v("key", "&str", "ref", '"w"'), v("n", "u32", "val", "7"), v("d", "u32", "val", "7")])], [],
+          { o: "w: one digit, 7", n: "`7` is in `1..=9`, so the first arm matches. `d @` binds the matched value to `d` at the same time." }),
+        S(3, [leParse('"oops"', [v("key", "&str", "uninit"), v("val", "&str", "uninit")], { st: "done" }), leMain('"oops"')], [],
+          { n: "`\"oops\"` has no `=`, so `split_once` returns `None`. The pattern fails, `key` and `val` never get values, and the `else` block returns `None` from `parse`." }),
+        S(16, [leMain('"oops"', [v("key", "&str", "uninit"), v("n", "u32", "uninit")])], [],
+          { o: 'skip "oops"', n: "Back in `main`, the second `let-else` fails too. Its `else` prints and `continue`s: lines 18 to 22 are skipped, so `key` and `n` are never read without a value." }),
+        S(20, [leMain('"h=12"', [v("key", "&str", "ref", '"h"'), v("n", "u32", "val", "12"), v("x", "u32", "val", "12")])], [],
+          { o: "h: even, 12", n: "`12` is outside `1..=9`. The next arm binds `x = 12` and checks its guard: `12 % 2 == 0` is true, so this arm runs." }),
+        S(6, [leParse('"n=x"', [v("key", "&str", "ref", '"n"'), v("val", "&str", "ref", '"x"'), v("n", "u32", "uninit")], { st: "done" }), leMain('"n=x"')], [],
+          { n: "This line has an `=`, so the first `let-else` matches. But `\"x\".parse::<u32>()` is `Err`, so the second one fails and returns `None`." }),
+        S(16, [leMain('"n=x"', [v("key", "&str", "uninit"), v("n", "u32", "uninit")])], [],
+          { o: 'skip "n=x"', n: "`main` skips it the same way." }),
+        S(21, [leMain('"z=15"', [v("key", "&str", "ref", '"z"'), v("n", "u32", "val", "15"), v("x", "u32", "val", "15")])], [],
+          { o: "z: odd, 15", n: "`15` fails the range, then fails the guard (`15 % 2` is 1). The last arm has no condition, so it catches it." }),
+        S(24, [f("main", [v("inputs", "[&str; 5]", "dropped")])], [],
+          { n: "Every input was handled in order, with no nesting: each failure exits early and the happy path reads top to bottom." }),
+      ],
+    },
+    {
+      id: "broken", name: "else falls through",
+      code: `fn parse(line: &str) -> Option<(&str, u32)> {
+    let Some((key, val)) = line.split_once('=') else {
+        return None;
+    };
+    let Ok(n) = val.parse::<u32>() else {
+        return None;
+    };
+    Some((key, n))
+}
+
+fn main() {
+    let inputs = ["w=7", "oops", "h=12", "n=x", "z=15"];
+    for line in inputs {
+        let Some((key, n)) = parse(line) else {
+            println!("skip {line:?}");
+        };
+        match n {
+            d @ 1..=9 => println!("{key}: one digit, {d}"),
+            x if x % 2 == 0 => println!("{key}: even, {x}"),
+            x => println!("{key}: odd, {x}"),
+        }
+    }
+}`,
+      err: {
+        kind: "compile", lines: [14, 15, 16],
+        text: `error[E0308]: \`else\` clause of \`let...else\` does not diverge
+  --> src/main.rs:14:47
+   |
+14 |           let Some((key, n)) = parse(line) else {
+   |  _______________________________________________^
+15 | |             println!("skip {line:?}");
+16 | |         };
+   | |_________^ expected \`!\`, found \`()\`
+   |
+   = note:   expected type \`!\`
+           found unit type \`()\`
+   = help: try adding a diverging expression, such as \`return\` or \`panic!(..)\`
+   = help: ...or use \`match\` instead of \`let...else\``,
+      },
+      steps: [
+        S(15, [leMain('"oops"', [v("key", "&str", "bad", "no value"), v("n", "u32", "bad", "no value")])], [],
+          { n: "Picture the `\"oops\"` input: `parse` returns `None`, the pattern fails and the `else` block prints. The `continue` is gone, so the block just ends." }),
+        S(17, [leMain('"oops"', [v("key", "&str", "bad", "no value"), v("n", "u32", "bad", "no value")])], [],
+          { n: "Execution would fall through to line 17 and read `n` and `key`, which were never given values. rustc prevents this: the `else` block has type `()` where `!` (never returns) is required. Add `continue`, `return` or `break`, or use `match` if you want a fallback value." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ Box<dyn Error> */
+const bdMain = (s, extra = []) => f("main", [v("s", "&str", "ref", s), ...extra]);
+RF.lab({
+  id: "box-dyn-error", cat: "patterns", title: "Box<dyn Error>: one error type for many",
+  q: "`run` returns `Result<u32, Box<dyn Error>>` and uses `?` on both a `ParseIntError` and your own `TooBig`. What does `?` do with each error?",
+  opts: ["It converts both to strings", "It puts each error in a new heap allocation and returns it as a `Box<dyn Error>`", "It only works for the standard library's `ParseIntError`"],
+  ans: 1,
+  why: "The standard library has `impl<E: Error> From<E> for Box<dyn Error>`. `?` calls `From::from`, which boxes the error: it moves the value onto the heap and returns a fat pointer (data plus vtable). Any type that implements `Error` qualifies, yours included.",
+  key: "`Box<dyn Error>` accepts any error type that implements `std::error::Error`. `?` boxes it for you, at the cost of one heap allocation per error.",
+  explain: `<p>When a function can fail in several unrelated ways, writing an error enum with a <code>From</code> impl per source (see <b>How ? converts errors: From</b>) is precise but takes code. <code>Box&lt;dyn Error&gt;</code> is the quick alternative: one type that can hold <b>any</b> error.</p>
+<ul><li>For your own type to qualify it needs <code>Debug</code>, <code>Display</code> and an <code>impl Error</code>. The <code>Error</code> impl can be empty: all its methods have defaults.</li><li>On <code>Err(e)</code>, <code>?</code> runs <code>Box::new(e)</code>, so each error is moved to the heap. The box is a fat pointer, and the vtable pointer is how <code>{}</code> later finds the right <code>Display</code>.</li></ul>
+<p>The caller only sees <code>dyn Error</code>, so it can print the error or pass it on, but it can't <code>match</code> on which kind it was without downcasting. That's the trade-off: easy in applications and in <code>main</code>, less useful in libraries whose callers need to react to specific errors.</p>
+<p><code>main</code> can return <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code> too. If it returns an <code>Err</code>, Rust prints it with <code>Debug</code> and exits with code 1.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct TooBig(u32);
+
+impl fmt::Display for TooBig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} is over the limit of 100", self.0)
+    }
+}
+
+impl Error for TooBig {}
+
+fn limit(n: u32) -> Result<u32, TooBig> {
+    if n > 100 { Err(TooBig(n)) } else { Ok(n) }
+}
+
+fn run(s: &str) -> Result<u32, Box<dyn Error>> {
+    let n: u32 = s.parse()?;
+    let n = limit(n)?;
+    Ok(n * 2)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    for s in ["21", "abc", "500"] {
+        match run(s) {
+            Ok(n) => println!("ok: {n}"),
+            Err(e) => println!("error: {e}"),
+        }
+    }
+    let n = run("50")?;
+    println!("main got {n}");
+    Ok(())
+}`,
+      steps: [
+        S(22, [f("run", [v("s", "&str", "ref", '"21"'), v("n", "u32", "val", "21")]), bdMain('"21"')], [],
+          { n: "`\"21\"` parses, and `limit(21)` is `Ok`. Both `?`s pass the value through. No error, no allocation." }),
+        S(28, [bdMain('"21"', [v("n", "u32", "val", "42")])], [], { o: "ok: 42" }),
+        S(20, [f("run", [v("s", "&str", "ref", '"abc"'), v("n", "u32", "uninit"), v("e", "Box<dyn Error>", "own", "data ● · vtable ParseIntError", "h1")], { st: "done" }), bdMain('"abc"')], [hp("h1", "ParseIntError", "{ kind: InvalidDigit }", "1 byte · boxed by ?")],
+          { n: "`\"abc\".parse()` fails with a `ParseIntError`. `run` must return a `Box<dyn Error>`, so `?` calls `From::from(e)`: the error is moved into a new heap allocation, and `run` returns a fat pointer to it." }),
+        S(29, [bdMain('"abc"', [v("e", "Box<dyn Error>", "own", "data ● · vtable ParseIntError", "h1")])], [hp("h1", "ParseIntError", "{ kind: InvalidDigit }", "1 byte · boxed by ?")],
+          { o: "error: invalid digit found in string", n: "`main` doesn't know the concrete type. `{e}` calls `Display` through the vtable, which finds `ParseIntError`'s message." }),
+        S(30, [bdMain('"abc"', [v("e", "Box<dyn Error>", "dropped")])], [hp("h1", "ParseIntError", "{ kind: InvalidDigit }", "1 byte · boxed by ?", "freed")],
+          { n: "The arm ends and `e` is dropped, which frees the box." }),
+        S(16, [f("limit", [v("n", "u32", "val", "500")]), f("run", [v("s", "&str", "ref", '"500"'), v("n", "u32", "val", "500")], { st: "wait" }), bdMain('"500"')], [],
+          { n: "`\"500\"` parses fine, but `limit` returns `Err(TooBig(500))`. That's a plain 4-byte value on the stack, not boxed yet." }),
+        S(21, [f("run", [v("s", "&str", "ref", '"500"'), v("n", "u32", "val", "500"), v("e", "Box<dyn Error>", "own", "data ● · vtable TooBig", "h2")], { st: "done" }), bdMain('"500"')], [hp("h2", "TooBig", "TooBig(500)", "4 bytes · boxed by ?")],
+          { n: "The same `?` conversion works for your type, because `TooBig` implements `Error`. It is moved into a box, and this box's vtable points at `TooBig`'s methods." }),
+        S(29, [bdMain('"500"', [v("e", "Box<dyn Error>", "own", "data ● · vtable TooBig", "h2")])], [hp("h2", "TooBig", "TooBig(500)", "4 bytes · boxed by ?")],
+          { o: "error: 500 is over the limit of 100", n: "Same line, same `{e}`, different vtable: this time it runs your `Display` impl." }),
+        S(30, [bdMain('"500"', [v("e", "Box<dyn Error>", "dropped")])], [hp("h2", "TooBig", "TooBig(500)", "4 bytes · boxed by ?", "freed")],
+          { n: "Dropping `e` frees the second box." }),
+        S(33, [f("main", [v("n", "u32", "val", "100")])], [],
+          { o: "main got 100", n: "`main` returns `Result<(), Box<dyn Error>>`, so it can use `?` itself. `run(\"50\")` is `Ok(100)`. Had it failed, `main` would return the error and the program would exit with code 1." }),
+        S(35, [f("main", [v("n", "u32", "dropped")])], [],
+          { n: "`main` returns `Ok(())`, and the process exits with code 0." }),
+      ],
+    },
+    {
+      id: "broken", name: "No Error impl",
+      code: `use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct TooBig(u32);
+
+impl fmt::Display for TooBig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} is over the limit of 100", self.0)
+    }
+}
+
+fn limit(n: u32) -> Result<u32, TooBig> {
+    if n > 100 { Err(TooBig(n)) } else { Ok(n) }
+}
+
+fn run(s: &str) -> Result<u32, Box<dyn Error>> {
+    let n: u32 = s.parse()?;
+    let n = limit(n)?;
+    Ok(n * 2)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    for s in ["21", "abc", "500"] {
+        match run(s) {
+            Ok(n) => println!("ok: {n}"),
+            Err(e) => println!("error: {e}"),
+        }
+    }
+    let n = run("50")?;
+    println!("main got {n}");
+    Ok(())
+}`,
+      err: {
+        kind: "compile", lines: [19],
+        text: `error[E0277]: \`?\` couldn't convert the error: \`TooBig: std::error::Error\` is not satisfied
+  --> src/main.rs:19:21
+   |
+17 | fn run(s: &str) -> Result<u32, Box<dyn Error>> {
+   |                    --------------------------- required \`TooBig: std::error::Error\` because of this
+18 |     let n: u32 = s.parse()?;
+19 |     let n = limit(n)?;
+   |             --------^ the trait \`std::error::Error\` is not implemented for \`TooBig\`
+   |             |
+   |             this has type \`Result<_, TooBig>\`
+   |
+note: \`TooBig\` needs to implement \`std::error::Error\`
+  --> src/main.rs:5:1
+   |
+ 5 | struct TooBig(u32);
+   | ^^^^^^^^^^^^^
+   = note: the question mark operation (\`?\`) implicitly performs a conversion on the error value using the \`From\` trait
+   = note: required for \`Box<dyn std::error::Error>\` to implement \`From<TooBig>\``,
+      },
+      steps: [
+        S(18, [f("run", [v("s", "&str", "ref", '"500"'), v("n", "u32", "val", "500")]), bdMain('"500"')], [],
+          { n: "Line 18 is fine: `ParseIntError` implements `Error`, so `?` can box it." }),
+        S(19, [f("run", [v("s", "&str", "ref", '"500"'), v("n", "u32", "val", "500"), v("e", "TooBig", "bad", "From::from(e) → Box<dyn Error>?")]), bdMain('"500"')], [],
+          { n: "`TooBig` has `Debug` and `Display`, but no `impl Error`. The conversion `?` relies on is `impl<E: Error> From<E> for Box<dyn Error>`, so it doesn't apply and rustc rejects the line. Add `impl Error for TooBig {}`." }),
+      ],
+    },
+  ],
+});
+}

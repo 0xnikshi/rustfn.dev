@@ -77,6 +77,7 @@ fn parse_args() -> Args {
     let mut origins = vec![
         "http://localhost:4173".to_string(),
         "http://127.0.0.1:4173".to_string(),
+        "https://rustfn.dev".to_string(),
     ];
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let mut work = home.join(".cache").join("rustfn").join("work");
@@ -92,7 +93,7 @@ fn parse_args() -> Args {
                 println!(
                     "rustfn-runner — compile and trace Rust code for the rustfn lab\n\n\
                      USAGE: rustfn-runner [--port 7171] [--allow-origin URL]... [--work-dir PATH] [--token T]\n\n\
-                     Allowed origins by default: http://localhost:4173, http://127.0.0.1:4173\n\
+                     Allowed origins by default: http://localhost:4173, http://127.0.0.1:4173, https://rustfn.dev\n\
                      A new session token is generated on every start unless --token or RUSTFN_TOKEN is set.\n\
                      Paste it into the site's runner dialog. Stopping the runner revokes it."
                 );

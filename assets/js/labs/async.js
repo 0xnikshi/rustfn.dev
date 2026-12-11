@@ -447,3 +447,155 @@ async fn main() {
     },
   ],
 });
+
+
+{
+/* ------------------------------------------------------------------ tiny executor */
+const EXEC_CODE = `use std::future::Future;
+use std::pin::{pin, Pin};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+struct Countdown(u32);
+
+impl Future for Countdown {
+    type Output = &'static str;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<&'static str> {
+        if self.0 == 0 {
+            println!("countdown: Ready");
+            return Poll::Ready("liftoff");
+        }
+        println!("countdown {}: Pending", self.0);
+        self.0 -= 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = pin!(fut);
+    loop {
+        println!("executor: poll");
+        if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+            return out;
+        }
+        thread::park();
+    }
+}
+
+async fn launch() -> &'static str {
+    println!("launch: start");
+    let msg = Countdown(2).await;
+    println!("launch: got {msg}");
+    msg
+}
+
+fn main() {
+    let out = block_on(launch());
+    println!("main: {out}");
+}`;
+const EXEC_HANG = EXEC_CODE
+  .replace("cx: &mut Context<'_>", "_cx: &mut Context<'_>")
+  .replace("        cx.waker().wake_by_ref();", "        // no wake_by_ref(): nobody will ask for another poll");
+
+const exArc = (meta = "strong 1", s = "live") => hp("h1", "Arc<Unpark>", "Unpark(main thread)", meta, s);
+const exMain = (st, l, vars = []) => f("main", vars, { st, l });
+const exBo = (st, l, fut, vars = []) => f("block_on", [v("waker", "Waker", "own", null, "h1"), v("cx", "Context", "own", "&waker"), v("fut", "Pin<&mut impl Future>", "mut", fut, "@state"), ...vars], { st, l });
+const exLaunch = (st, l, state, vars = []) => f("launch() future", [v("state", "tag", "val", state), ...vars], { st, l });
+const exCd = (st, l, count) => f("Countdown future", [v("self.0", "u32", "val", count)], { st, l });
+
+RF.lab({
+  id: "tiny-executor", cat: "async", kind: "async", title: "Build a tiny executor: poll and Waker",
+  q: "`Countdown(2)` returns `Pending` twice, then `Ready`. When the executor polls `launch()` a second time, where does `launch` continue?",
+  opts: ["From the top: `launch: start` prints again", "At its `.await`: it polls `Countdown` again and skips the lines before it", "Nowhere: once a future returns `Pending`, the executor drops it"],
+  ans: 1,
+  why: "`.await` is a loop: poll the inner future, and if it's `Pending`, return `Pending` from the outer future too, remembering where it stopped. The next poll of `launch` jumps straight back to that `.await` and polls `Countdown` again. The code before it has already run.",
+  key: "An executor is a loop that calls `poll`. A future that returns `Pending` must arrange a wake-up through `cx.waker()`, or nobody polls it again.",
+  explain: `<p>No runtime here: about 20 lines of std give a working executor. <code>block_on</code> pins the future, then loops: call <code>poll</code>; on <code>Ready</code> return the value; on <code>Pending</code> sleep with <code>thread::park()</code> until someone wakes the thread.</p>
+<ul><li><b>Waker</b>: the <code>Context</code> passed to <code>poll</code> carries a <code>Waker</code>. Here it's built from <code>Arc&lt;Unpark&gt;</code> through the <code>Wake</code> trait, so calling <code>wake</code> unparks the executor's thread.</li><li><b>The contract</b>: a future that returns <code>Pending</code> must make sure <code>wake</code> gets called when it can make progress. A timer or socket would hand the waker to the OS. <code>Countdown</code> is always ready to try again, so it wakes itself right away.</li><li><b><code>.await</code></b> in <code>launch</code> compiles to roughly <code>loop { match inner.poll(cx) { Ready(v) =&gt; break v, Pending =&gt; return Pending } }</code>, with the state saved so the next poll resumes inside that loop. The same <code>cx</code> is passed down, so the inner future wakes the outer task.</li></ul>
+<p>The <b>Never woken</b> variant forgets the wake-up. The executor parks and nothing ever unparks it, so the program hangs, even though one more poll would have made progress. tokio works the same way, with a queue of tasks instead of one parked thread.</p>`,
+  variants: [
+    {
+      id: "works", name: "Wakes itself",
+      code: EXEC_CODE,
+      steps: [
+        S(52, [exMain("run", 52), exLaunch("pending", null, "0: not started")], [],
+          { n: "`launch()` only builds the future, as in **Futures are lazy**. Nothing has printed yet. The future is passed to `block_on`." }),
+        S(32, [f("block_on", [v("waker", "Waker", "own", null, "h1")], { st: "run", l: 32 }), exMain("wait", 52), exLaunch("pending", null, "0: not started")], [exArc()],
+          { n: "The waker is an `Arc<Unpark>` holding a handle to the current thread. `Waker::from` works for any `Arc<T>` where `T: Wake`. Calling `wake` will run `Unpark::wake`." }),
+        S(34, [exBo("run", 34, "state 0: not started"), exMain("wait", 52), exLaunch("pending", null, "0: not started")], [exArc()],
+          { n: "`cx` wraps a reference to the waker. `pin!` pins the future in `block_on`'s frame, because `poll` takes `Pin<&mut Self>` (see the **Pin** lab)." }),
+        S(36, [exBo("run", 36, "state 0: not started"), exMain("wait", 52), exLaunch("pending", null, "0: not started")], [exArc()],
+          { o: "executor: poll" }),
+        S(45, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("run", 45, "running")], [exArc()],
+          { o: "launch: start", n: "Poll #1. `launch`'s body starts from the top." }),
+        S(46, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "at .await", [v("inner", "Countdown", "own", "Countdown(2)")]), exCd("pending", null, "2")], [exArc()],
+          { n: "`Countdown(2)` is created and stored inside `launch`'s future. `.await` polls it right away, passing down the same `cx`." }),
+        S(16, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "at .await", [v("inner", "Countdown", "own", "Countdown(2)")]), exCd("run", 16, "2")], [exArc()],
+          { o: "countdown 2: Pending" }),
+        S(18, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "at .await", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("run", 18, "1")], [exArc("strong 2 → 1 · unpark token set")],
+          { n: "`wake_by_ref` means \"poll me again\". It clones the `Arc` (strong count 2) and calls `Unpark::wake`, which unparks the main thread and drops the clone. The thread isn't parked yet, so `unpark` leaves a token: the next `park` returns at once." }),
+        S(19, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("wait", 19, "1")], [exArc("strong 1 · unpark token set")],
+          { n: "`Countdown` returns `Pending`. `.await` can't continue, so `launch` records that it stopped at await #1 and returns `Pending` to the executor." }),
+        S(40, [exBo("run", 40, "suspended at await #1"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("wait", null, "1")], [exArc()],
+          { n: "`poll` returned `Pending`, so the executor parks. The token is there, so `park` consumes it and returns immediately." }),
+        S(36, [exBo("run", 36, "suspended at await #1"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("wait", null, "1")], [exArc()],
+          { o: "executor: poll" }),
+        S(16, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "resumed at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("run", 16, "1")], [exArc()],
+          { o: "countdown 1: Pending", n: "Poll #2. `launch` jumps straight back into its `.await` and polls `Countdown` again. `launch: start` does not print a second time." }),
+        S(19, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(0)")]), exCd("wait", 19, "0")], [exArc("strong 1 · unpark token set")],
+          { n: "Same again: count down to 0, wake, return `Pending`. `launch` passes the `Pending` up." }),
+        S(36, [exBo("run", 36, "suspended at await #1"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(0)")]), exCd("wait", null, "0")], [exArc()],
+          { o: "executor: poll", n: "`park` returned at once again, and the loop polls a third time." }),
+        S(13, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "resumed at await #1", [v("inner", "Countdown", "own", "Countdown(0)")]), exCd("run", 13, "0")], [exArc()],
+          { o: "countdown: Ready", n: "The count is 0, so `Countdown` returns `Ready(\"liftoff\")`. No wake-up is needed: it's finished." }),
+        S(47, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("run", 47, "running", [v("msg", "&str", "ref", '"liftoff"')]), exCd("ready", null, "0")], [exArc()],
+          { o: "launch: got liftoff", n: "`.await` got `Ready`, so it evaluates to the value and `launch` carries on past it, all within the same poll." }),
+        S(38, [exBo("run", 38, "returned", [v("out", "&str", "ref", '"liftoff"')]), exMain("wait", 52), exLaunch("ready", null, "returned"), exCd("ready", null, "0")], [exArc()],
+          { n: "`launch` returns `Ready(\"liftoff\")` to the executor, which returns the value. Three polls in total: Pending, Pending, Ready." }),
+        S(53, [exMain("run", 53, [v("out", "&str", "ref", '"liftoff"')]), exLaunch("ready", null, "returned"), exCd("ready", null, "0")], [exArc("strong 0", "freed")],
+          { o: "main: liftoff", n: "`block_on` returned, so its waker was dropped. That was the last `Arc`, so the `Unpark` allocation is freed." }),
+        S(54, [exMain("done", null, [v("out", "&str", "end")]), exLaunch("ready", null, "returned"), exCd("ready", null, "0")], [exArc("strong 0", "freed")]),
+      ],
+    },
+    {
+      id: "hang", name: "Never woken",
+      code: EXEC_HANG,
+      err: {
+        kind: "hang", lines: [18, 40],
+        text: `⏳ the program never exits.
+   Countdown returned Pending but never called the waker,
+   so the executor parks on line 40 and nothing unparks it.
+   It compiles fine: the compiler can't check the wake-up contract.`,
+      },
+      steps: [
+        S(52, [exMain("run", 52), exLaunch("pending", null, "0: not started")], [],
+          { n: "Same program, but `Countdown` no longer calls `cx.waker().wake_by_ref()` (line 18)." }),
+        S(36, [exBo("run", 36, "state 0: not started"), exMain("wait", 52), exLaunch("pending", null, "0: not started")], [exArc()],
+          { o: "executor: poll" }),
+        S(45, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("run", 45, "running")], [exArc()],
+          { o: "launch: start" }),
+        S(16, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "at .await", [v("inner", "Countdown", "own", "Countdown(2)")]), exCd("run", 16, "2")], [exArc()],
+          { o: "countdown 2: Pending" }),
+        S(18, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "at .await", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("run", 18, "1")], [exArc("strong 1 · no token")],
+          { n: "Nothing touches the waker. The `Arc` stays at strong count 1 and no unpark token is left." }),
+        S(19, [exBo("wait", 37, "polling"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("wait", 19, "1")], [exArc("strong 1 · no token")],
+          { n: "`Countdown` returns `Pending`, and `launch` passes it up. This `Pending` comes with no promise of a wake-up." }),
+        S(40, [exBo("block", 40, "suspended at await #1"), exMain("wait", 52), exLaunch("wait", 46, "suspended at await #1", [v("inner", "Countdown", "own", "Countdown(1)")]), exCd("wait", null, "1")], [exArc("strong 1 · no token")],
+          { n: "The executor parks and waits for `wake`. No token, and nobody else holds the waker, so the thread sleeps forever. One more poll would have printed `countdown 1: Pending`. The executor trusts the waker instead of polling in a busy loop, so it never tries." }),
+      ],
+    },
+  ],
+});
+}

@@ -557,3 +557,108 @@ help: consider cloning the value if the performance cost is acceptable
     },
   ],
 });
+
+
+{
+/* ------------------------------------------------------------------ panic runs Drop */
+const PD_HEAD = `struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn work(v: &[i32]) -> i32 {
+    let _a = Noisy("a");
+    let _b = Noisy("b");
+    println!("reading v[5]");
+    v[5]
+}
+`;
+const pdVec = (s) => hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3", s);
+const pdM = (extra = []) => [v("_m", "Noisy", "val", 'Noisy("main")'), v("v", "Vec<i32>", "own", null, "h1"), ...extra];
+const pdWork = (a, b, l, st) => f("work", [v("v", "&[i32]", "ref", "len 3", "h1"), a ? v("_a", "Noisy", "val", 'Noisy("a")') : v("_a", "Noisy", "dropped"), b ? v("_b", "Noisy", "val", 'Noisy("b")') : v("_b", "Noisy", "dropped")], { l, st });
+const pdDrop = (to) => f("drop", [v("self", "&mut Noisy", "mut", null, to)], { l: 5 });
+
+RF.lab({
+  id: "panic-drop", cat: "ownership", title: "A panic still runs Drop",
+  q: "`work` panics on `v[5]` while `_a` and `_b` are alive, and `main` holds `_m`. What does stdout show after `reading v[5]`?",
+  opts: ["Nothing more: a panic stops the program on the spot", "drop b, drop a, drop main", "drop a, drop b, drop main"],
+  ans: 1,
+  why: "A panic unwinds the stack: it leaves each function as if it had returned, running the destructors of everything still alive. Within a frame that's reverse declaration order, so `_b` before `_a`, then `main`'s locals on the way out. Only then does the process exit with code 101.",
+  key: "Panics unwind and run `Drop` for every live value, so locks are released and buffers freed. `catch_unwind` can stop the unwinding; `panic = \"abort\"` skips it.",
+  explain: `<p>Indexing past the end of a slice panics. The panic message goes to <b>stderr</b>, then Rust <b>unwinds</b>: it walks back up the call stack frame by frame, dropping each live local in reverse order, exactly as a normal <code>}</code> would (see <b>Drop order</b>). <code>v</code>'s buffer is freed the same way, silently.</p>
+<ul><li>This is why RAII is reliable: a <code>MutexGuard</code>, a file or a temp directory guard is cleaned up even when the code panics.</li><li><code>std::panic::catch_unwind</code> stops the unwinding at a boundary and returns <code>Err</code> with the panic payload. Everything above it was dropped, and the program carries on. See the <b>catch_unwind</b> variant. It's meant for boundaries like thread pools and FFI, not normal error handling: use <code>Result</code> for that.</li></ul>
+<p>With <code>panic = "abort"</code> in <code>[profile.release]</code> of <code>Cargo.toml</code>, a panic kills the process right after the message. No unwinding, so none of the <code>drop</code> lines would print, and <code>catch_unwind</code> can't catch anything.</p>`,
+  variants: [
+    {
+      id: "panic", name: "Panics",
+      code: PD_HEAD + `
+fn main() {
+    let _m = Noisy("main");
+    let v = vec![1, 2, 3];
+    let n = work(&v);
+    println!("got {n}");
+}`,
+      err: {
+        kind: "panic", lines: [13],
+        text: `thread 'main' panicked at src/main.rs:13:5:
+index out of bounds: the len is 3 but the index is 5
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(17, [f("main", [v("_m", "Noisy", "val", 'Noisy("main")')])], [],
+          { n: "`Noisy` prints when it's dropped, so stdout shows exactly when each destructor runs." }),
+        S(18, [f("main", pdM())], [pdVec()]),
+        S(10, [f("work", [v("v", "&[i32]", "ref", "len 3", "h1"), v("_a", "Noisy", "val", 'Noisy("a")')], { l: 10 }), f("main", pdM([v("n", "i32", "uninit")]))], [pdVec()],
+          { n: "`work` borrows the Vec's elements as a slice of length 3." }),
+        S(12, [pdWork(true, true, 12), f("main", pdM([v("n", "i32", "uninit")]))], [pdVec()],
+          { o: "reading v[5]", n: "Three `Noisy` values are alive: `_a` and `_b` in `work`, `_m` in `main`." }),
+        S(13, [pdWork(true, true, 13, "killed"), f("main", pdM([v("n", "i32", "uninit")]))], [pdVec()],
+          { n: "Index 5 is past the end of a length-3 slice, so the bounds check panics. The message goes to stderr. Then unwinding starts, from the innermost frame." }),
+        S(5, [pdDrop("@work._b"), pdWork(true, true, 13, "killed"), f("main", pdM([v("n", "i32", "uninit")]))], [pdVec()],
+          { o: "drop b", n: "Leaving `work`: the newest local, `_b`, is dropped first, just like at a normal `}`." }),
+        S(5, [pdDrop("@work._a"), pdWork(true, false, 13, "killed"), f("main", pdM([v("n", "i32", "uninit")]))], [pdVec()],
+          { o: "drop a" }),
+        S(19, [f("main", [v("_m", "Noisy", "val", 'Noisy("main")'), v("v", "Vec<i32>", "dropped"), v("n", "i32", "uninit", "never assigned")], { st: "killed", l: 19 })], [pdVec("freed")],
+          { n: "`work`'s frame is gone and the panic keeps unwinding through `main`. `n` was never assigned. `v` is dropped next and frees its buffer, without printing." }),
+        S(5, [pdDrop("@main._m"), f("main", [v("_m", "Noisy", "val", 'Noisy("main")'), v("v", "Vec<i32>", "dropped"), v("n", "i32", "uninit", "never assigned")], { st: "killed", l: 19 })], [pdVec("freed")],
+          { o: "drop main", n: "The last live value, `_m`, is dropped." }),
+        S(19, [f("main", [v("_m", "Noisy", "dropped"), v("v", "Vec<i32>", "dropped"), v("n", "i32", "uninit", "never assigned")], { st: "killed" })], [pdVec("freed")],
+          { n: "Line 20 never runs. Every destructor ran, the stack is empty, and the process exits with code 101." }),
+      ],
+    },
+    {
+      id: "catch", name: "catch_unwind",
+      code: PD_HEAD + `
+fn main() {
+    let _m = Noisy("main");
+    let v = vec![1, 2, 3];
+    let r = std::panic::catch_unwind(|| work(&v));
+    println!("recovered: {}", r.is_err());
+    println!("v still has {} items", v.len());
+}`,
+      steps: [
+        S(18, [f("main", pdM())], [pdVec()]),
+        S(12, [pdWork(true, true, 12), f("catch_unwind", [], { l: 19 }), f("main", pdM([v("r", "Result<i32, _>", "uninit")]))], [pdVec()],
+          { o: "reading v[5]", n: "`catch_unwind` runs the closure, which calls `work`. It also marks a point where unwinding will stop." }),
+        S(13, [pdWork(true, true, 13, "killed"), f("catch_unwind", [], { l: 19 }), f("main", pdM([v("r", "Result<i32, _>", "uninit")]))], [pdVec()],
+          { n: "Same panic. The message is still printed to stderr by the panic hook, even though it will be caught." }),
+        S(5, [pdDrop("@work._b"), pdWork(true, true, 13, "killed"), f("catch_unwind", [], { l: 19 }), f("main", pdM([v("r", "Result<i32, _>", "uninit")]))], [pdVec()],
+          { o: "drop b" }),
+        S(5, [pdDrop("@work._a"), pdWork(true, false, 13, "killed"), f("catch_unwind", [], { l: 19 }), f("main", pdM([v("r", "Result<i32, _>", "uninit")]))], [pdVec()],
+          { o: "drop a", n: "`work`'s locals are dropped as before." }),
+        S(19, [f("main", pdM([v("r", "Result<i32, _>", "own", "Err(payload)", "h2")]))], [pdVec(), hp("h2", "Box<dyn Any + Send>", "panic payload", "the panic message")],
+          { n: "Unwinding stops at `catch_unwind`, which returns `Err` holding the panic payload in a `Box`. `main` was never unwound, so `_m` and `v` are untouched." }),
+        S(20, [f("main", pdM([v("r", "Result<i32, _>", "own", "Err(payload)", "h2")]))], [pdVec(), hp("h2", "Box<dyn Any + Send>", "panic payload", "the panic message")],
+          { o: "recovered: true" }),
+        S(21, [f("main", pdM([v("r", "Result<i32, _>", "own", "Err(payload)", "h2")]))], [pdVec(), hp("h2", "Box<dyn Any + Send>", "panic payload", "the panic message")],
+          { o: "v still has 3 items", n: "`v` still owns its buffer: only the frames above `catch_unwind` were unwound." }),
+        S(22, [f("main", [v("_m", "Noisy", "dropped"), v("v", "Vec<i32>", "dropped"), v("r", "Result<i32, _>", "dropped")], { st: "done" })], [pdVec("freed"), hp("h2", "Box<dyn Any + Send>", "panic payload", "the panic message", "freed")],
+          { o: "drop main", n: "`main` ends normally: `r`, `v` and `_m` are dropped in reverse order, and the process exits with code 0." }),
+      ],
+    },
+  ],
+});
+}

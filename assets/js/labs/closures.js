@@ -494,3 +494,140 @@ note: required by a bound in \`call_twice\`
   ],
 });
 }
+
+
+{
+/* ------------------------------------------------------------------ returning closures */
+const RC_BOXED = `fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + n
+}
+
+fn make(op: &str, n: i32) -> Box<dyn Fn(i32) -> i32> {
+    if op == "add" {
+        Box::new(move |x| x + n)
+    } else {
+        Box::new(move |x| x * n)
+    }
+}
+
+fn main() {
+    let add5 = adder(5);
+    let add10 = adder(10);
+    println!("{} {}", add5(1), add10(1));
+    let add2 = make("add", 2);
+    let mul3 = make("mul", 3);
+    println!("{} {}", add2(10), mul3(10));
+}`;
+const RC_IMPL = RC_BOXED
+  .replace("Box<dyn Fn(i32) -> i32>", "impl Fn(i32) -> i32")
+  .replace("Box::new(move |x| x + n)", "move |x| x + n")
+  .replace("Box::new(move |x| x * n)", "move |x| x * n");
+const RC_NOMOVE = RC_BOXED.replace("    move |x| x + n\n}", "    |x| x + n\n}");
+
+const rcAdd = (name, n) => v(name, "impl Fn(i32) -> i32", "own", `closure { n: ${n} }`);
+const rcBox = (name, id) => v(name, "Box<dyn Fn(i32) -> i32>", "own", "data ptr · vtable ptr", id);
+const rcH1 = (s) => hp("h1", "closure (x + n)", "{ n: 2 }", "4 bytes", s);
+const rcH2 = (s) => hp("h2", "closure (x * n)", "{ n: 3 }", "4 bytes", s);
+
+RF.lab({
+  id: "return-closures", cat: "closures", title: "Returning closures: impl Fn and Box<dyn Fn>",
+  q: "`make` returns `move |x| x + n` from one branch and `move |x| x * n` from the other. Why can't its return type be `impl Fn(i32) -> i32`?",
+  opts: ["`impl Fn` closures can't capture variables", "Each closure has its own type, and `impl Fn` stands for one single type", "Closures can't be returned from inside an `if`"],
+  ans: 1,
+  why: "Every closure expression gets its own anonymous struct type, even if two look identical. `impl Fn(i32) -> i32` in return position means \"one concrete type that I won't name\", so both branches must produce the same type. Boxing them as `Box<dyn Fn(i32) -> i32>` turns both into the same type: a pointer plus a vtable.",
+  key: "Return `impl Fn` when there's one closure, `Box<dyn Fn>` when different closures can come back. Use `move` so the closure owns what it captures.",
+  explain: `<p>A closure is a struct the compiler writes for you, with one field per capture (see <b>What closures capture</b>). Its type has no name you can write, so a function returns it as <code>impl Fn(i32) -&gt; i32</code>: the caller knows it can call it, and the compiler knows the exact type. No heap, no indirection: <code>add5</code> is a 4-byte value on the stack holding <code>n</code>.</p>
+<ul><li><code>adder(5)</code> and <code>adder(10)</code> return the <i>same</i> type with different data, because both come from the one closure expression on line 2.</li><li><code>make</code> has two closure expressions, so two types. <code>Box&lt;dyn Fn&gt;</code> moves each one to the heap and erases its type behind a vtable, as in <b>Trait objects</b>. Calls go through that vtable.</li></ul>
+<p>The <b>impl Fn + if</b> variant shows E0308. The <b>No move</b> variant forgets <code>move</code>: the closure would only borrow <code>n</code>, a parameter that is gone once <code>adder</code> returns, so rustc rejects it with E0373.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: RC_BOXED,
+      steps: [
+        S(2, [f("adder", [v("n", "i32", "val", "5")], { l: 2 }), f("main", [])], [],
+          { n: "`move` makes the closure take its own copy of `n`. The closure value is a struct with one `i32` field." }),
+        S(14, [f("main", [rcAdd("add5", 5)])], [],
+          { n: "`adder`'s frame is gone, but the closure carries `n` inside itself. It lives on `main`'s stack: 4 bytes, no heap." }),
+        S(15, [f("main", [rcAdd("add5", 5), rcAdd("add10", 10)])], [],
+          { n: "Same closure type as `add5`, holding a different `n`." }),
+        S(16, [f("main", [rcAdd("add5", 5), rcAdd("add10", 10)])], [],
+          { o: "6 11", n: "The compiler knows the exact type, so each call is a direct call, often inlined." }),
+        S(7, [f("make", [v("op", "&str", "ref", '"add"'), v("n", "i32", "val", "2")], { l: 7 }), f("main", [rcAdd("add5", 5), rcAdd("add10", 10)])], [rcH1()],
+          { n: "`Box::new` moves the closure, with its captured `n`, into a 4-byte heap allocation." }),
+        S(17, [f("main", [rcAdd("add5", 5), rcAdd("add10", 10), rcBox("add2", "h1")])], [rcH1()],
+          { n: "`add2` is a fat pointer: one pointer to the closure's data on the heap, one to a vtable with that closure type's call function." }),
+        S(9, [f("make", [v("op", "&str", "ref", '"mul"'), v("n", "i32", "val", "3")], { l: 9 }), f("main", [rcAdd("add5", 5), rcAdd("add10", 10), rcBox("add2", "h1")])], [rcH1(), rcH2()],
+          { n: "The `else` branch builds a different closure type. Both branches are `Box<dyn Fn(i32) -> i32>`, so `if` and `else` agree." }),
+        S(18, [f("main", [rcAdd("add5", 5), rcAdd("add10", 10), rcBox("add2", "h1"), rcBox("mul3", "h2")])], [rcH1(), rcH2()],
+          { n: "Two boxes of the same type, pointing at closures of different types." }),
+        S(19, [f("main", [rcAdd("add5", 5), rcAdd("add10", 10), rcBox("add2", "h1"), rcBox("mul3", "h2")])], [rcH1(), rcH2()],
+          { o: "12 30", n: "Each call looks up the function in the box's vtable and passes it the heap data: 10 + 2 and 10 * 3." }),
+        S(20, [f("main", [v("add5", "impl Fn(i32) -> i32", "dropped"), v("add10", "impl Fn(i32) -> i32", "dropped"), v("add2", "Box<dyn Fn(i32) -> i32>", "dropped"), v("mul3", "Box<dyn Fn(i32) -> i32>", "dropped")])], [rcH1("freed"), rcH2("freed")],
+          { n: "Dropping each box frees its closure. `add5` and `add10` were plain stack values." }),
+      ],
+    },
+    {
+      id: "impl-if", name: "impl Fn + if",
+      code: RC_IMPL,
+      err: {
+        kind: "compile", lines: [7, 9],
+        text: `error[E0308]: \`if\` and \`else\` have incompatible types
+  --> src/main.rs:9:9
+   |
+ 6 | /     if op == "add" {
+ 7 | |         move |x| x + n
+   | |         --------------
+   | |         |
+   | |         the expected closure
+   | |         expected because of this
+ 8 | |     } else {
+ 9 | |         move |x| x * n
+   | |         ^^^^^^^^^^^^^^ expected closure, found a different closure
+10 | |     }
+   | |_____- \`if\` and \`else\` have incompatible types
+   |
+   = note: expected closure \`{closure@src/main.rs:7:9: 7:17}\`
+              found closure \`{closure@src/main.rs:9:9: 9:17}\`
+   = note: no two closures, even if identical, have the same type
+   = help: consider boxing your closure and/or using it as a trait object`,
+      },
+      steps: [
+        S(7, [f("make", [v("op", "&str", "ref", '"add"'), v("n", "i32", "val", "2"), v("result", "{closure@7:9}", "own", "{ n: 2 }")], { l: 7 }), f("main", [])], [],
+          { n: "The `if` branch produces a value of the anonymous type `{closure@7:9}`. That fixes the type of the whole `if` expression." }),
+        S(9, [f("make", [v("op", "&str", "ref", '"mul"'), v("n", "i32", "val", "3"), v("result", "{closure@9:9}", "bad", "{ n: 3 }")], { l: 9 }), f("main", [])], [],
+          { n: "The `else` branch produces `{closure@9:9}`, a different type with the same layout. `impl Fn` still means one type, so rustc rejects it. Box both branches and return `Box<dyn Fn(i32) -> i32>`, as the help says." }),
+      ],
+    },
+    {
+      id: "no-move", name: "No move",
+      code: RC_NOMOVE,
+      err: {
+        kind: "compile", lines: [2],
+        text: `error[E0373]: closure may outlive the current function, but it borrows \`n\`, which is owned by the current function
+ --> src/main.rs:2:5
+  |
+2 |     |x| x + n
+  |     ^^^     - \`n\` is borrowed here
+  |     |
+  |     may outlive borrowed value \`n\`
+  |
+note: closure is returned here
+ --> src/main.rs:2:5
+  |
+2 |     |x| x + n
+  |     ^^^^^^^^^
+help: to force the closure to take ownership of \`n\` (and any other referenced variables), use the \`move\` keyword
+  |
+2 |     move |x| x + n
+  |     ++++`,
+      },
+      steps: [
+        S(2, [f("adder", [v("n", "i32", "val", "5"), v("closure", "impl Fn(i32) -> i32", "ref", "{ &n }", "@n")], { l: 2 }), f("main", [])], [],
+          { n: "Without `move`, the closure only reads `n`, so it captures `&n`: a pointer into `adder`'s frame." }),
+        S(14, [f("main", [v("add5", "impl Fn(i32) -> i32", "bad", "{ &n } → dangling")])], [],
+          { n: "`adder` returned and its frame, with `n`, is gone. `add5` would point at a dead stack slot. Adding `move` copies `n` into the closure instead." }),
+      ],
+    },
+  ],
+});
+}
