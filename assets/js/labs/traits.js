@@ -1896,3 +1896,221 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ display-impl */
+const DI_P = "Point { x: 3, y: -1 }";
+
+RF.lab({
+  id: "display-impl", cat: "traits", title: "Display vs Debug: implementing fmt::Display",
+  q: "`Point` has `#[derive(Debug)]`. Does `println!(\"{p}\")` compile?",
+  opts: ["Yes, `{}` falls back to `Debug`", "No: `{}` needs `Display`, and `Display` can't be derived", "Yes, but it prints the type name"],
+  ans: 1,
+  why: "`{}` calls `Display::fmt` and `{:?}` calls `Debug::fmt`. They are two separate traits. `derive(Debug)` writes the second one for you, but std offers no derive for `Display`: you decide how your type looks to users, so you write `impl fmt::Display` by hand.",
+  key: "`{:?}` is for programmers and can be derived. `{}` is for users and needs a hand-written `impl fmt::Display`, which also gives you `to_string()` for free.",
+  explain: `<p><code>Debug</code> output is meant for you while debugging, so the compiler can generate it: <code>${DI_P}</code>. <code>Display</code> output is meant for users, and only you know what it should look like, so you implement <code>fmt::Display</code> yourself. The method receives <code>&amp;self</code> and a <code>Formatter</code>, and you write text into it with <code>write!(f, ...)</code>.</p>
+<p>Once <code>Display</code> exists, <code>to_string()</code> comes for free: std has a blanket <code>impl&lt;T: Display&gt; ToString for T</code>. It creates a <code>String</code> on the heap and runs your <code>fmt</code> with a <code>Formatter</code> that writes into it.</p>
+<p>The <b>Padding ignored</b> variant shows a catch: <code>write!(f, ...)</code> ignores the width in <code>{:&gt;10}</code>. To honour it, format into a string first and call <code>f.pad(&amp;s)</code>, or forward to a field's own <code>fmt</code>, which reads the same <code>Formatter</code> settings.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt;
+
+#[derive(Debug)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl fmt::Display for Point {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+
+fn main() {
+    let p = Point { x: 3, y: -1 };
+    println!("{p:?}");
+    println!("{p}");
+    let s = p.to_string();
+    println!("{s} has {} bytes", s.len());
+}`,
+      steps: [
+        S(16, [f("main", [v("p", "Point", "val", DI_P)])], [],
+          { n: "`p` is two `i32`s on the stack, 8 bytes. Nothing on the heap." }),
+        S(17, [f("main", [v("p", "Point", "val", DI_P)])], [],
+          { o: DI_P, n: "`{:?}` calls `Debug::fmt`. `#[derive(Debug)]` wrote that impl: type name, then each field by name." }),
+        S(11, [f("main", [v("p", "Point", "val", DI_P)]), f("<Point as Display>::fmt", [v("self", "&Point", "ref", null, "@main.p"), v("f", "&mut Formatter", "mut", "writes to stdout")])], [],
+          { n: "`{}` calls your `Display::fmt`. `self` borrows `p`, and `write!` sends the text into `f`." }),
+        S(18, [f("main", [v("p", "Point", "val", DI_P)])], [],
+          { o: "(3, -1)", n: "Your format, not the derived one." }),
+        S(11, [f("main", [v("p", "Point", "val", DI_P), v("s", "String", "uninit")]), f("<Point as Display>::fmt", [v("self", "&Point", "ref", null, "@main.p"), v("f", "&mut Formatter", "mut", "writes into a String", "h1")])], [hp("h1", "String buffer", '"(3, -1)"', "len 7")],
+          { n: "`to_string()` comes from std's blanket `impl<T: Display> ToString for T`. It makes a `String` and runs the same `fmt`, with a `Formatter` that writes into that buffer." }),
+        S(19, [f("main", [v("p", "Point", "val", DI_P), v("s", "String", "own", null, "h1")])], [hp("h1", "String buffer", '"(3, -1)"', "len 7")],
+          { n: "`s` owns the 7 bytes `(3, -1)`. `p` was only borrowed, so it is still usable." }),
+        S(20, [f("main", [v("p", "Point", "val", DI_P), v("s", "String", "own", null, "h1")])], [hp("h1", "String buffer", '"(3, -1)"', "len 7")],
+          { o: "(3, -1) has 7 bytes" }),
+        S(21, [f("main", [v("p", "Point", "dropped"), v("s", "String", "dropped")])], [hp("h1", "String buffer", '"(3, -1)"', "len 7", "freed")],
+          { n: "`s` frees its buffer. `p` needs no cleanup." }),
+      ],
+    },
+    {
+      id: "broken", name: "Only Debug",
+      code: `#[derive(Debug)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 3, y: -1 };
+    println!("{p:?}");
+    println!("{p}");
+}`,
+      err: {
+        kind: "compile", lines: [10],
+        text: `error[E0277]: \`Point\` doesn't implement \`std::fmt::Display\`
+  --> src/main.rs:10:15
+   |
+10 |     println!("{p}");
+   |               ^^^ \`Point\` cannot be formatted with the default formatter`,
+      },
+      steps: [
+        S(8, [f("main", [v("p", "Point", "val", DI_P)])], []),
+        S(9, [f("main", [v("p", "Point", "val", DI_P)])], [],
+          { n: "`{:?}` is fine: the derive provides `Debug`." }),
+        S(10, [f("main", [v("p", "Point", "bad", "no Display impl")])], [],
+          { n: "`{}` needs `Point: Display`. Nothing provides it, and there is no fallback to `Debug`. Error E0277." }),
+      ],
+    },
+    {
+      id: "padding", name: "Padding ignored",
+      code: `use std::fmt;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl fmt::Display for Point {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+
+fn main() {
+    let p = Point { x: 3, y: -1 };
+    println!("[{p:>10}]");
+    println!("[{:>10}]", p.to_string());
+}`,
+      err: {
+        kind: "note", lines: [16],
+        text: `note: "[(3, -1)]" has no padding, even though {:>10} asked for width 10.
+      write!(f, ...) builds new format arguments and never reads f.width().
+      fix: let s = format!("({}, {})", self.x, self.y); f.pad(&s)`,
+      },
+      steps: [
+        S(15, [f("main", [v("p", "Point", "val", "Point { x: 3, y: -1 }")])], []),
+        S(10, [f("main", [v("p", "Point", "val", "Point { x: 3, y: -1 }")]), f("<Point as Display>::fmt", [v("self", "&Point", "ref", null, "@main.p"), v("f", "&mut Formatter", "mut", "width 10, align right")])], [],
+          { n: "`f` carries the width and alignment from `{:>10}`. It is up to `fmt` to read them, and `write!` doesn't." }),
+        S(16, [f("main", [v("p", "Point", "val", "Point { x: 3, y: -1 }")])], [],
+          { o: "[(3, -1)]", n: "7 characters, no padding. The `>10` was silently ignored." }),
+        S(17, [f("main", [v("p", "Point", "val", "Point { x: 3, y: -1 }")])], [],
+          { o: "[   (3, -1)]", n: "A `String` does honour the width: 3 spaces + 7 characters = 10. `f.pad(&s)` inside `fmt` gets the same result." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ ord-floats */
+const OF_V0 = "[2.5, -1.0, 10.0, 0.5]";
+const OF_V1 = "[-1.0, 0.5, 2.5, 10.0]";
+
+RF.lab({
+  id: "ord-floats", cat: "traits", title: "Sorting floats: PartialOrd vs Ord",
+  q: "Does `v.sort()` compile when `v` is a `Vec<f64>`?",
+  opts: ["Yes, floats can be compared with `<`", "No: `sort` needs `Ord`, and `f64` only implements `PartialOrd`", "Yes, but it panics if there is a NaN"],
+  ans: 1,
+  why: "`sort` requires `T: Ord`, a *total* order where any two values compare. `f64` has NaN, which is not less than, equal to or greater than anything, not even itself. So `f64` only implements `PartialOrd`, whose `partial_cmp` returns `Option<Ordering>`.",
+  key: "Floats are `PartialOrd`, not `Ord`, because of NaN. Sort them with `sort_by(|a, b| a.total_cmp(b))`.",
+  explain: `<p><code>&lt;</code> works on floats through <code>PartialOrd</code>. But <code>partial_cmp</code> returns <code>Option&lt;Ordering&gt;</code>, and for NaN it returns <code>None</code>. A sort can't work with "no answer", so <code>sort</code>, <code>BTreeMap</code> keys and <code>max()</code> all require <code>Ord</code>, which <code>f64</code> doesn't have. Same story for <code>Eq</code>: <code>NaN == NaN</code> is <code>false</code>.</p>
+<p>Two fixes:</p>
+<ul><li><code>sort_by(|a, b| a.total_cmp(b))</code>: <code>total_cmp</code> gives every bit pattern a place (negative NaN first, then -inf ... -0.0, 0.0 ... +inf, then positive NaN). Never panics.</li>
+<li><code>sort_by(|a, b| a.partial_cmp(b).unwrap())</code>: fine if you know there is no NaN, but the <b>NaN panics</b> variant shows what happens if there is one.</li></ul>
+<p>For a whole struct keyed by a float, wrap the float in a newtype that implements <code>Ord</code> via <code>total_cmp</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let mut v: Vec<f64> = vec![2.5, -1.0, 10.0, 0.5];
+    v.sort_by(|a, b| a.total_cmp(b));
+    println!("{v:?}");
+    let nan = f64::NAN;
+    println!("{}", nan == nan);
+    println!("{:?}", 1.0_f64.partial_cmp(&nan));
+}`,
+      steps: [
+        S(2, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", OF_V0, "len 4 · cap 4")]),
+        S(3, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4")],
+          { n: "`sort_by` takes a closure that returns an `Ordering`. `total_cmp` always returns one, so the sort is well defined. It sorts in place: same buffer." }),
+        S(4, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4")],
+          { o: OF_V1 }),
+        S(5, [f("main", [v("v", "Vec<f64>", "own", null, "h1"), v("nan", "f64", "val", "NaN")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4")]),
+        S(6, [f("main", [v("v", "Vec<f64>", "own", null, "h1"), v("nan", "f64", "val", "NaN")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4")],
+          { o: "false", n: "NaN isn't even equal to itself. That breaks `Eq`, which promises `a == a`." }),
+        S(7, [f("main", [v("v", "Vec<f64>", "own", null, "h1"), v("nan", "f64", "val", "NaN")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4")],
+          { o: "None", n: "And `partial_cmp` has no answer for it. That `None` is why `f64` can't be `Ord`." }),
+        S(8, [f("main", [v("v", "Vec<f64>", "dropped"), v("nan", "f64", "dropped")])], [hp("h1", "[f64; 4]", OF_V1, "len 4 · cap 4", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let mut v: Vec<f64> = vec![2.5, -1.0, 10.0, 0.5];
+    v.sort();
+    println!("{v:?}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0277]: the trait bound \`f64: Ord\` is not satisfied
+   --> src/main.rs:3:7
+    |
+  3 |     v.sort();
+    |       ^^^^ the trait \`Ord\` is not implemented for \`f64\``,
+      },
+      steps: [
+        S(2, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", OF_V0, "len 4 · cap 4")]),
+        S(3, [f("main", [v("v", "Vec<f64>", "bad", "f64: Ord?", "h1")])], [hp("h1", "[f64; 4]", OF_V0, "len 4 · cap 4")],
+          { n: "`sort` is declared with `where T: Ord`. `f64` only implements `PartialOrd`, so rustc rejects the call, even though this Vec holds no NaN. It checks types, not values." }),
+      ],
+    },
+    {
+      id: "nan-panic", name: "NaN panics",
+      code: `fn main() {
+    let mut v: Vec<f64> = vec![2.5, -1.0, f64::NAN, 0.5];
+    println!("sorting {} readings", v.len());
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("{v:?}");
+}`,
+      err: {
+        kind: "panic", lines: [4],
+        text: `thread 'main' panicked at src/main.rs:4:39:
+called \`Option::unwrap()\` on a \`None\` value
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", "[2.5, -1.0, NaN, 0.5]", "len 4 · cap 4")],
+          { n: "One reading is NaN, as happens after `0.0 / 0.0` or a failed parse upstream." }),
+        S(3, [f("main", [v("v", "Vec<f64>", "own", null, "h1")])], [hp("h1", "[f64; 4]", "[2.5, -1.0, NaN, 0.5]", "len 4 · cap 4")],
+          { o: "sorting 4 readings" }),
+        S(4, [f("main", [v("v", "Vec<f64>", "mut", null, "h1")]), f("closure", [v("a", "&f64", "ref", "NaN", "h1"), v("b", "&f64", "ref", null, "h1")])], [hp("h1", "[f64; 4]", "[?, ?, NaN, ?]", "mid-sort")],
+          { n: "The sort must compare NaN with something. `partial_cmp` returns `None`, and `unwrap()` panics. This compiles fine: the problem only shows up at run time, with the data." }),
+        S(4, [f("main", [v("v", "Vec<f64>", "dropped")], { st: "killed" })], [hp("h1", "[f64; 4]", "[?, ?, NaN, ?]", "dropped while unwinding", "freed")],
+          { n: "Unwinding drops `v` and frees its buffer. Line 5 never runs. `total_cmp` would have sorted it without panicking." }),
+      ],
+    },
+  ],
+});
+}

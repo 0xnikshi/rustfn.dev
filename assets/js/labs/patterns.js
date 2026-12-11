@@ -1142,3 +1142,119 @@ warning: unused variable: \`wanted\`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ enum-state-machine */
+const ESM_TYPES = `#[derive(Debug)]
+enum Door {
+    Open,
+    Closed,
+    Locked { code: u32 },
+}
+
+enum Action {
+    Open,
+    Close,
+    Lock(u32),
+    Unlock(u32),
+}
+
+impl Door {
+    fn next(self, action: Action) -> Door {
+        match (self, action) {
+            (Door::Open, Action::Close) => Door::Closed,
+            (Door::Closed, Action::Open) => Door::Open,
+            (Door::Closed, Action::Lock(code)) => Door::Locked { code },
+            (Door::Locked { code }, Action::Unlock(guess)) if guess == code => Door::Closed,
+            (state, _) => state,
+        }
+    }
+}
+`;
+const ESM_L = "Locked { code: 42 }";
+const esmMain = (door) => f("main", [v("door", "Door", "val", door)]);
+const esmCall = (self, action) => [
+  f("main", [v("door", "Door", "moved", "moved into next")]),
+  f("Door::next", [v("self", "Door", "val", self), v("action", "Action", "val", action)]),
+];
+
+RF.lab({
+  id: "enum-state-machine", cat: "patterns", title: "Enums as state machines: transitions that consume self",
+  q: "`next(self, action)` takes the door by value. After `let locked = closed.next(...)`, can you still print `closed`?",
+  opts: ["Yes, `next` only reads it", "No: `closed` was moved into `next`, and a new `Door` came back", "Yes, because `Door` is an enum"],
+  ans: 1,
+  why: "A `self` receiver (no `&`) takes ownership. The old state moves into `next`, the match takes it apart, and a new state is returned. `Door` isn't `Copy`, so the old binding can't be used afterwards. That's the point: nobody can keep acting on a stale state.",
+  key: "Model states as enum variants and transitions as `fn next(self, ..) -> Self`. Matching on `(self, action)` lists every legal transition in one place.",
+  explain: `<p>Each variant of <code>Door</code> is one state, and a variant can carry data only that state needs: only <code>Locked</code> has a <code>code</code>. <code>next</code> matches on the pair <code>(self, action)</code>, so each arm reads like a row of a transition table: "from <code>Closed</code>, on <code>Lock(code)</code>, go to <code>Locked { code }</code>".</p>
+<p>Because <code>next</code> takes <code>self</code> by value, the caller gives up the old state and gets a new one back. <code>let door = door.next(...)</code> shadows the old name, so there is only ever one live door. The <b>Use old state</b> variant shows E0382 when you try to keep the old one.</p>
+<p>The last arm <code>(state, _) =&gt; state</code> is a design choice: any move that isn't listed, like a wrong code, leaves the state unchanged. Watch the <code>Unlock(7)</code> step. If invalid moves should be errors, return <code>Result&lt;Door, Door&gt;</code> instead. For states checked at compile time with one type per state, see <i>PhantomData and typestate</i>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: ESM_TYPES + `
+fn main() {
+    let door = Door::Open;
+    let door = door.next(Action::Close);
+    let door = door.next(Action::Lock(42));
+    println!("{door:?}");
+    let door = door.next(Action::Unlock(7));
+    println!("{door:?}");
+    let door = door.next(Action::Unlock(42));
+    let door = door.next(Action::Open);
+    println!("{door:?}");
+}`,
+      steps: [
+        S(28, [esmMain("Open")], [], { n: "The door starts `Open`. A `Door` is a small stack value: a tag, plus room for `code`." }),
+        S(18, esmCall("Open", "Close"), [],
+          { n: "`self` takes ownership: `main`'s `door` moves into `next`. The pair `(Open, Close)` matches the first arm." }),
+        S(29, [esmMain("Closed")], [],
+          { n: "A brand new `Closed` comes back. `let door = ...` shadows the old name, so only the new state is reachable." }),
+        S(20, esmCall("Closed", "Lock(42)"), [],
+          { n: "`(Closed, Lock(code))` matches and binds `code = 42`, which goes into the new variant." }),
+        S(30, [esmMain(ESM_L)], []),
+        S(31, [esmMain(ESM_L)], [], { o: ESM_L }),
+        S(21, esmCall(ESM_L, "Unlock(7)"), [],
+          { n: "The pattern fits, but the guard `7 == 42` is false, so this arm is skipped." }),
+        S(22, esmCall(ESM_L, "Unlock(7)"), [],
+          { n: "The catch-all arm binds the whole old state as `state` and hands it back unchanged." }),
+        S(32, [esmMain(ESM_L)], [], { n: "Still locked. Same value, moved in and moved back out." }),
+        S(33, [esmMain(ESM_L)], [], { o: ESM_L }),
+        S(34, [esmMain("Closed")], [], { n: "`Unlock(42)`: the guard passes, back to `Closed`." }),
+        S(35, [esmMain("Open")], [], { n: "`(Closed, Open)` matches the second arm." }),
+        S(36, [esmMain("Open")], [], { o: "Open" }),
+        S(37, [f("main", [v("door", "Door", "dropped")])], []),
+      ],
+    },
+    {
+      id: "broken", name: "Use old state",
+      code: ESM_TYPES + `
+fn main() {
+    let closed = Door::Closed;
+    let locked = closed.next(Action::Lock(42));
+    println!("{closed:?} -> {locked:?}");
+}`,
+      err: {
+        kind: "compile", lines: [30],
+        text: `error[E0382]: borrow of moved value: \`closed\`
+  --> src/main.rs:30:16
+   |
+28 |     let closed = Door::Closed;
+   |         ------ move occurs because \`closed\` has type \`Door\`, which does not implement the \`Copy\` trait
+29 |     let locked = closed.next(Action::Lock(42));
+   |                         ---------------------- \`closed\` moved due to this method call
+30 |     println!("{closed:?} -> {locked:?}");
+   |                ^^^^^^ value borrowed here after move`,
+      },
+      steps: [
+        S(28, [f("main", [v("closed", "Door", "val", "Closed")])], []),
+        S(20, [f("main", [v("closed", "Door", "moved", "moved into next")]), f("Door::next", [v("self", "Door", "val", "Closed"), v("action", "Action", "val", "Lock(42)")])], [],
+          { n: "`next(self, ..)` takes the door by value. `closed` is moved in." }),
+        S(29, [f("main", [v("closed", "Door", "moved", "moved into next"), v("locked", "Door", "val", ESM_L)])], [],
+          { n: "The returned state lands in `locked`. `closed` is still moved-from: `next` consumed it." }),
+        S(30, [f("main", [v("closed", "Door", "bad", "used after move"), v("locked", "Door", "val", ESM_L)])], [],
+          { n: "Printing `closed` would read a state that no longer exists. Error E0382. Use the returned value, or shadow: `let door = door.next(..)`." }),
+      ],
+    },
+  ],
+});
+}

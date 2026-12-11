@@ -525,3 +525,123 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ MaybeUninit */
+const muTag = (id, word, s = "live") => hp(id, "String buf", `"${word}"`, `len ${word.length} · owned by a Tag`, s);
+const muSlot = (i, word) => word ? v(`slots[${i}]`, "MaybeUninit<Tag>", "own", `init: Tag("${word}")`, `h${i + 1}`) : v(`slots[${i}]`, "MaybeUninit<Tag>", "uninit", "uninit · 24 bytes");
+const muSlots = (n) => [0, 1, 2].map((i) => muSlot(i, i < n ? ["red", "green", "blue"][i] : null));
+const muLoop = (i) => [v("i", "usize", "val", `${i}`), v("word", "&str", "ref", `"${["red", "green", "blue"][i]}"`)];
+const muHeap = (n, s = "live") => [0, 1, 2].slice(0, n).map((i) => muTag(`h${i + 1}`, ["red", "green", "blue"][i], s));
+const muTop = `use std::mem::MaybeUninit;
+
+struct Tag(String);
+
+impl Drop for Tag {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let mut slots: [MaybeUninit<Tag>; 3] = [const { MaybeUninit::uninit() }; 3];
+    for (i, word) in ["red", "green", "blue"].into_iter().enumerate() {
+        slots[i].write(Tag(word.to_string()));
+        println!("slot {i} written");
+    }
+`;
+const muFill = () => [
+  S(12, [f("main", muSlots(0))], [],
+    { n: "Three slots of stack space, 24 bytes each (one `Tag`, which is one `String`). Nothing is written to them: the bytes are whatever was there before. `[const { .. }; 3]` repeats a constant, because `MaybeUninit<Tag>` isn't `Copy`." }),
+  S(14, [f("main", [...muSlots(1), ...muLoop(0)])], muHeap(1),
+    { n: "`write` moves a new `Tag` into slot 0. It doesn't read or drop the old bytes, which is why it's safe even on garbage. Only you know slot 0 is now initialized: the type still says `MaybeUninit`." }),
+  S(15, [f("main", [...muSlots(1), ...muLoop(0)])], muHeap(1), { o: "slot 0 written" }),
+  S(14, [f("main", [...muSlots(2), ...muLoop(1)])], muHeap(2)),
+  S(15, [f("main", [...muSlots(2), ...muLoop(1)])], muHeap(2), { o: "slot 1 written" }),
+  S(14, [f("main", [...muSlots(3), ...muLoop(2)])], muHeap(3)),
+  S(15, [f("main", [...muSlots(3), ...muLoop(2)])], muHeap(3), { o: "slot 2 written", n: "All three slots are filled. Before this point, reading any slot that wasn't written yet would be undefined behaviour, and the compiler wouldn't stop you." }),
+];
+RF.lab({
+  id: "maybeuninit", cat: "unsafe", title: "MaybeUninit: memory that isn't initialized yet",
+  q: "You fill all three slots of a `[MaybeUninit<Tag>; 3]` with `write`, then let the array go out of scope. `Tag` prints in its `Drop`. How many `drop` lines print?",
+  opts: ["Three, one per slot", "None: `MaybeUninit` never drops what's inside, so the Tags leak", "It doesn't compile until you call `assume_init`"],
+  ans: 1,
+  why: "`MaybeUninit<T>` doesn't know whether it holds a valid `T`, so it can't safely run `T`'s destructor and never does. Until you convert the slots into real `Tag`s with `assume_init`, nothing drops them. The Strings leak, which is safe but probably not what you wanted.",
+  key: "`MaybeUninit<T>` is \"room for a `T`, maybe filled\". `write` is safe, `assume_init` is `unsafe` (you promise it was written), and nothing is dropped until you take the `T` out.",
+  explain: `<p>Safe Rust never lets you read a variable before it's written: the <b>Safe Rust</b> variant shows rustc rejecting it with E0381. That check works on whole variables. It can't track "slot 2 of this array is written, slot 3 isn't". For that, <code>std::mem::MaybeUninit&lt;T&gt;</code> gives you space for a <code>T</code> with no promise about its contents.</p>
+<ul><li><code>MaybeUninit::uninit()</code> makes the space. Safe, no code runs.</li><li><code>slot.write(value)</code> fills it. Safe, because it never reads or drops what was there.</li><li><code>slot.assume_init()</code> turns it into a <code>T</code>. <code>unsafe</code>: you promise it was written. Calling it on an unwritten slot is undefined behaviour, even for an <code>i32</code>.</li></ul>
+<p>The <b>Works</b> variant uses <code>slots.map(|s| unsafe { s.assume_init() })</code> to turn the whole array into <code>[Tag; 3]</code> at once, with no <code>transmute</code>. From then on <code>tags</code> is an ordinary array, and it drops its three Tags at the end of <code>main</code>.</p>
+<p>The <b>Leak</b> variant never calls <code>assume_init</code>. <code>MaybeUninit</code> has no idea which slots are filled, so it drops nothing, and the three Strings are never freed. Like <code>mem::forget</code> (see <b>Leaking is safe</b>), that's a leak, not undefined behaviour. The old <code>mem::uninitialized()</code> made a <code>T</code> directly from garbage, which is almost always UB. It's deprecated, and <code>MaybeUninit</code> replaced it.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: muTop + `    // SAFETY: the loop wrote every slot, so all 3 are initialized.
+    let tags: [Tag; 3] = slots.map(|s| unsafe { s.assume_init() });
+    println!("first = {}", tags[0].0);
+}`,
+      steps: [
+        ...muFill(),
+        S(18, [f("main", [v("slots", "[MaybeUninit<Tag>; 3]", "moved", "moved into map"), v("tags", "[Tag; 3]", "own", '[Tag("red"), Tag("green"), Tag("blue")]', "h1 h2 h3")])], muHeap(3),
+          { n: "`map` takes each slot and calls `assume_init` on it. That's `unsafe` because the compiler can't check that the slot was written. The SAFETY comment states why it holds: the loop wrote all three. The bytes don't move to new heap memory: each `Tag` keeps its buffer, and now its type says it's a real `Tag`." }),
+        S(19, [f("main", [v("slots", "[MaybeUninit<Tag>; 3]", "moved", "moved into map"), v("tags", "[Tag; 3]", "own", '[Tag("red"), Tag("green"), Tag("blue")]', "h1 h2 h3")])], muHeap(3),
+          { o: "first = red", n: "`tags` is a plain array. Indexing it is safe, and no more `unsafe` is needed." }),
+        S(20, [f("main", [v("slots", "[MaybeUninit<Tag>; 3]", "moved", "moved into map"), v("tags", "[Tag; 3]", "dropped")])], muHeap(3, "freed"),
+          { o: "drop red\ndrop green\ndrop blue", n: "`tags` goes out of scope and drops its elements in order, 0 to 2. Each `Tag` prints and frees its String. Everything that was allocated is freed." }),
+      ],
+    },
+    {
+      id: "leak", name: "Leak",
+      code: muTop + `    println!("end of main");
+}`,
+      err: {
+        kind: "note", lines: [17, 18],
+        text: `note: no "drop" lines print, and the three Strings are never freed.
+      MaybeUninit<Tag> doesn't know which slots hold a Tag, so it never
+      runs Tag's destructor. That's a leak, not undefined behaviour.`,
+      },
+      steps: [
+        ...muFill(),
+        S(17, [f("main", muSlots(3))], muHeap(3),
+          { o: "end of main", n: "We skip `assume_init`. The slots still hold three Tags, but their type is still `MaybeUninit<Tag>`." }),
+        S(18, [f("main", [0, 1, 2].map((i) => v(`slots[${i}]`, "MaybeUninit<Tag>", "dropped")))], muHeap(3, "leak"),
+          { n: "`slots` goes out of scope. Dropping a `MaybeUninit<Tag>` does nothing at all: it can't tell a filled slot from garbage, and running `Tag::drop` on garbage would be undefined behaviour. So no `drop` line prints and the three heap buffers leak. To clean up, call `assume_init` (as in **Works**) or `assume_init_drop` on each filled slot." }),
+      ],
+    },
+    {
+      id: "safe", name: "Safe Rust",
+      code: `fn main() {
+    let x: i32;
+    let ready = false;
+    if ready {
+        x = 1;
+    }
+    println!("{x}");
+}`,
+      err: {
+        kind: "compile", lines: [7],
+        text: `error[E0381]: used binding \`x\` is possibly-uninitialized
+ --> src/main.rs:7:16
+  |
+2 |     let x: i32;
+  |         - binding declared here but left uninitialized
+3 |     let ready = false;
+4 |     if ready {
+  |        ----- if this \`if\` condition is \`false\`, \`x\` is not initialized
+5 |         x = 1;
+6 |     }
+  |      - an \`else\` arm might be missing here, initializing \`x\`
+7 |     println!("{x}");
+  |                ^ \`x\` used here but it is possibly-uninitialized`,
+      },
+      steps: [
+        S(2, [f("main", [v("x", "i32", "uninit", "uninit · 4 bytes")])], [],
+          { n: "`let x: i32;` reserves 4 bytes on the stack without writing them. That's allowed: safe Rust tracks whether `x` has been written yet." }),
+        S(5, [f("main", [v("x", "i32", "uninit", "written only if ready"), v("ready", "bool", "val", "false")])], [],
+          { n: "rustc checks every path, not values. On the path where `ready` is false, `x` is never written." }),
+        S(7, [f("main", [v("x", "i32", "bad", "maybe uninit"), v("ready", "bool", "val", "false")])], [],
+          { n: "Reading `x` here could read garbage, so it's E0381. Safe Rust never lets you read uninitialized memory. `MaybeUninit` exists for the cases this per-variable check can't express, like an array filled one slot at a time." }),
+      ],
+    },
+  ],
+});
+}

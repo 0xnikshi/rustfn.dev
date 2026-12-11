@@ -1239,3 +1239,133 @@ async fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ async recursion */
+const arT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const arBox = (id, n, val, s = "live") => hp(id, `Pin<Box<sum_to(${n}) future>>`, val, "heap · a few dozen bytes", s);
+const arCode = (call) => `async fn sum_to(n: u64) -> u64 {
+    println!("enter {n}");
+    if n == 0 {
+        return 0;
+    }
+    let rest = ${call}.await;
+    println!("leave {n}");
+    n + rest
+}
+
+#[tokio::main]
+async fn main() {
+    let total = sum_to(2).await;
+    println!("total = {total}");
+}`;
+const arMain = (st, l, total) => arT("main task", st, l, [total == null ? v("total", "u64", "uninit") : v("total", "u64", "val", `${total}`)]);
+const arInner = (to) => v("inner", "Pin<Box<impl Future>>", "own", null, to);
+RF.lab({
+  id: "async-recursion", cat: "async", kind: "async", title: "Recursive async fn: why it needs Box::pin",
+  q: "`async fn sum_to(n)` awaits `sum_to(n - 1)` directly, with no `Box`. What does rustc say?",
+  opts: ["It compiles: async recursion works like normal recursion", "error[E0733]: the future would have to contain itself, so its size would be infinite", "It compiles, but overflows the stack at runtime for large `n`"],
+  ans: 1,
+  why: "An `async fn` compiles to a state machine that stores the future it's awaiting. `sum_to(n)`'s future would store a `sum_to(n - 1)` future, which stores another, and so on: a type that contains itself has no finite size. `Box::pin` breaks the chain: the state stores an 8-byte pointer, and the inner future lives on the heap.",
+  key: "A recursive `async fn` needs indirection: `Box::pin(sum_to(n - 1)).await`, or a function returning `Pin<Box<dyn Future>>`. Same reason a recursive struct needs `Box`.",
+  explain: `<p>A normal recursive <code>fn</code> is fine, because each call gets a new stack frame at runtime. An <code>async fn</code> works differently: calling it returns a <b>future</b>, a value whose size must be known at compile time (see <b>An async fn is a state machine</b>). While suspended at an <code>.await</code>, the state machine stores the future it is awaiting, inline.</p>
+<p>So <code>sum_to</code>'s future would contain a <code>sum_to</code> future, which contains another one, forever. That's the same problem as <code>struct List { next: Option&lt;List&gt; }</code> in <b>Box and recursive types</b>, and the fix is the same: put the inner one behind a pointer.</p>
+<ul><li><b>Box::pin at the call</b>: <code>Box::pin(sum_to(n - 1)).await</code>. Since Rust 1.77, rustc accepts recursion in an <code>async fn</code> as long as the recursive call is boxed like this.</li><li><b>Boxed return type</b>: make <code>sum_to</code> a plain <code>fn</code> returning <code>Pin&lt;Box&lt;dyn Future&lt;Output = u64&gt;&gt;&gt;</code> and wrap the body in <code>Box::pin(async move { ... })</code>. This is the older pattern, and it boxes every call, the outermost one too.</li></ul>
+<p><code>Pin</code> is needed because <code>.await</code> requires a pinned future, and a future that has started must not move. <code>Box::pin</code> keeps it at one heap address. Each level of recursion costs one small allocation, freed as soon as that level returns.</p>`,
+  variants: [
+    {
+      id: "works", name: "Box::pin at the call",
+      code: arCode("Box::pin(sum_to(n - 1))"),
+      steps: [
+        S(13, [arMain("run", 13), arT("sum_to(2)", "pending", null, [v("n", "u64", "val", "2")])], [],
+          { n: "`sum_to(2)` builds a future holding `n = 2` and runs nothing. That future is stored inside `main`'s own future, not on the heap." }),
+        S(2, [arMain("wait", 13), arT("sum_to(2)", "run", 2, [v("n", "u64", "val", "2")])], [],
+          { o: "enter 2", n: "`.await` polls it, and the body starts." }),
+        S(6, [arMain("wait", 13), arT("sum_to(2)", "run", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "pending", null, [v("n", "u64", "val", "1")])], [arBox("h1", 1, "n = 1 · not started")],
+          { n: "`Box::pin(sum_to(1))` creates the inner future **on the heap**. The outer state machine stores only the `Box`: 8 bytes, however big `sum_to(1)`'s future is. That's what gives the type a finite size." }),
+        S(2, [arMain("wait", 13), arT("sum_to(2)", "wait", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "run", 2, [v("n", "u64", "val", "1")])], [arBox("h1", 1, "n = 1 · running")],
+          { o: "enter 1", n: "Awaiting the box polls `sum_to(1)` in place on the heap." }),
+        S(6, [arMain("wait", 13), arT("sum_to(2)", "wait", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "run", 6, [v("n", "u64", "val", "1"), arInner("h2")]), arT("sum_to(0)", "pending", null, [v("n", "u64", "val", "0")])], [arBox("h1", 1, "n = 1 · running"), arBox("h2", 0, "n = 0 · not started")],
+          { n: "One more level, one more small allocation. Each box holds the next future, like the nodes of a linked list." }),
+        S(2, [arMain("wait", 13), arT("sum_to(2)", "wait", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "wait", 6, [v("n", "u64", "val", "1"), arInner("h2")]), arT("sum_to(0)", "run", 2, [v("n", "u64", "val", "0")])], [arBox("h1", 1, "n = 1 · awaiting"), arBox("h2", 0, "n = 0 · running")],
+          { o: "enter 0" }),
+        S(4, [arMain("wait", 13), arT("sum_to(2)", "wait", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "wait", 6, [v("n", "u64", "val", "1"), arInner("h2")]), arT("sum_to(0)", "ready", null)], [arBox("h1", 1, "n = 1 · awaiting"), arBox("h2", 0, "n = 0 · returned 0")],
+          { n: "The base case returns `0` without awaiting anything, so the recursion stops here." }),
+        S(7, [arMain("wait", 13), arT("sum_to(2)", "wait", 6, [v("n", "u64", "val", "2"), arInner("h1")]), arT("sum_to(1)", "run", 7, [v("n", "u64", "val", "1"), v("inner", "Pin<Box<impl Future>>", "dropped"), v("rest", "u64", "val", "0")]), arT("sum_to(0)", "ready", null)], [arBox("h1", 1, "n = 1 · running"), arBox("h2", 0, "returned 0", "freed")],
+          { o: "leave 1", n: "The `.await` finished, so the box holding `sum_to(0)` is dropped and freed. `rest` is 0." }),
+        S(7, [arMain("wait", 13), arT("sum_to(2)", "run", 7, [v("n", "u64", "val", "2"), v("inner", "Pin<Box<impl Future>>", "dropped"), v("rest", "u64", "val", "1")]), arT("sum_to(1)", "ready", null), arT("sum_to(0)", "ready", null)], [arBox("h1", 1, "returned 1", "freed"), arBox("h2", 0, "returned 0", "freed")],
+          { o: "leave 2", n: "`sum_to(1)` returned `1 + 0`. Its box is freed too. Every allocation lived exactly as long as its level of the recursion." }),
+        S(14, [arMain("run", 14, 3), arT("sum_to(2)", "ready", null), arT("sum_to(1)", "ready", null), arT("sum_to(0)", "ready", null)], [arBox("h1", 1, "returned 1", "freed"), arBox("h2", 0, "returned 0", "freed")],
+          { o: "total = 3", n: "`2 + 1 + 0 = 3`." }),
+        S(15, [arMain("done", null, 3), arT("sum_to(2)", "ready", null), arT("sum_to(1)", "ready", null), arT("sum_to(0)", "ready", null)], [arBox("h1", 1, "returned 1", "freed"), arBox("h2", 0, "returned 0", "freed")]),
+      ],
+    },
+    {
+      id: "boxed-fn", name: "Boxed return type",
+      code: `use std::future::Future;
+use std::pin::Pin;
+
+fn sum_to(n: u64) -> Pin<Box<dyn Future<Output = u64>>> {
+    Box::pin(async move {
+        println!("enter {n}");
+        if n == 0 {
+            return 0;
+        }
+        let rest = sum_to(n - 1).await;
+        println!("leave {n}");
+        n + rest
+    })
+}
+
+#[tokio::main]
+async fn main() {
+    let total = sum_to(2).await;
+    println!("total = {total}");
+}`,
+      steps: [
+        S(18, [arMain("run", 18), arT("sum_to(2)", "pending", null, [v("n", "u64", "val", "2")])], [arBox("h1", 2, "n = 2 · not started")],
+          { n: "`sum_to` is a plain `fn` now. Calling it runs `Box::pin(async move { .. })` right away: the async block becomes a future, which goes straight onto the heap. Its body hasn't run yet." }),
+        S(6, [arMain("wait", 18), arT("sum_to(2)", "run", 6, [v("n", "u64", "val", "2")])], [arBox("h1", 2, "n = 2 · running")],
+          { o: "enter 2" }),
+        S(10, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "pending", null, [v("n", "u64", "val", "1")])], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · not started")],
+          { n: "The return type is a `Box`, so the outer state only stores a pointer to the next future. The type `Pin<Box<dyn Future>>` has a fixed size: 16 bytes (data pointer + vtable pointer)." }),
+        S(6, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "run", 6, [v("n", "u64", "val", "1")])], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · running")],
+          { o: "enter 1" }),
+        S(10, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "wait", 10, [v("n", "u64", "val", "1")]), arT("sum_to(0)", "pending", null, [v("n", "u64", "val", "0")])], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · awaiting → h3", "live", "h3"), arBox("h3", 0, "n = 0 · not started")]),
+        S(6, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "wait", 10, [v("n", "u64", "val", "1")]), arT("sum_to(0)", "run", 6, [v("n", "u64", "val", "0")])], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · awaiting → h3", "live", "h3"), arBox("h3", 0, "n = 0 · running")],
+          { o: "enter 0", n: "Three boxes now, one per call. This version also boxes the outermost call, which the `Box::pin` at the call site version doesn't." }),
+        S(8, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "wait", 10, [v("n", "u64", "val", "1")]), arT("sum_to(0)", "ready", null)], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · awaiting → h3", "live", "h3"), arBox("h3", 0, "returned 0")]),
+        S(11, [arMain("wait", 18), arT("sum_to(2)", "wait", 10, [v("n", "u64", "val", "2")]), arT("sum_to(1)", "run", 11, [v("n", "u64", "val", "1"), v("rest", "u64", "val", "0")]), arT("sum_to(0)", "ready", null)], [arBox("h1", 2, "n = 2 · awaiting → h2", "live", "h2"), arBox("h2", 1, "n = 1 · running"), arBox("h3", 0, "returned 0", "freed")],
+          { o: "leave 1" }),
+        S(11, [arMain("wait", 18), arT("sum_to(2)", "run", 11, [v("n", "u64", "val", "2"), v("rest", "u64", "val", "1")]), arT("sum_to(1)", "ready", null), arT("sum_to(0)", "ready", null)], [arBox("h1", 2, "n = 2 · running"), arBox("h2", 1, "returned 1", "freed"), arBox("h3", 0, "returned 0", "freed")],
+          { o: "leave 2" }),
+        S(19, [arMain("run", 19, 3), arT("sum_to(2)", "ready", null), arT("sum_to(1)", "ready", null), arT("sum_to(0)", "ready", null)], [arBox("h1", 2, "returned 3", "freed"), arBox("h2", 1, "returned 1", "freed"), arBox("h3", 0, "returned 0", "freed")],
+          { o: "total = 3", n: "Same result, one more allocation. The `dyn Future` here isn't `Send`, which is fine for `main`. To pass it to `tokio::spawn` you'd write `Pin<Box<dyn Future<Output = u64> + Send>>`." }),
+      ],
+    },
+    {
+      id: "broken", name: "No Box",
+      code: arCode("sum_to(n - 1)"),
+      err: {
+        kind: "compile", lines: [1, 6],
+        text: `error[E0733]: recursion in an async fn requires boxing
+ --> src/main.rs:1:1
+  |
+1 | async fn sum_to(n: u64) -> u64 {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+6 |     let rest = sum_to(n - 1).await;
+  |                ------------------- recursive call here
+  |
+  = note: a recursive \`async fn\` call must introduce indirection such as \`Box::pin\` to avoid an infinitely sized future`,
+      },
+      steps: [
+        S(6, [arMain("pending", null), arT("sum_to(n) future", "pending", null, [v("n", "u64", "val", "8 bytes"), v("awaiting", "sum_to(n-1) future", "bad", "stored inline")]), arT("sum_to(n-1) future", "pending", null, [v("n", "u64", "val", "8 bytes"), v("awaiting", "sum_to(n-2) future", "bad", "stored inline: …")])], [],
+          { n: "To lay out `sum_to`'s state machine, rustc lists what it holds while suspended at line 6: `n` and the future it's awaiting, stored inline. That inner future is also a `sum_to` future, so it holds another one, and so on." }),
+        S(1, [arMain("pending", null), arT("sum_to(n) future", "pending", null, [v("size", "usize", "bad", "8 + size of itself = ∞")])], [],
+          { n: "size = 8 + size, which has no finite answer. It's the same as `struct List { next: Option<List> }` without a `Box`. Changing line 6 to `Box::pin(sum_to(n - 1)).await` makes the inner part a fixed 8-byte pointer." }),
+      ],
+    },
+  ],
+});
+}

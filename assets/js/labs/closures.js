@@ -962,3 +962,111 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ hrtb */
+const hrApply = (vars) => f("apply", [v("f", "impl Fn(&str) -> usize", "val", "closure · 0 bytes"), ...vars]);
+const hrMain = () => f("main", [v("count", "{closure}", "val", "|s: &str| s.len() · 0 bytes")]);
+const hrApplyA = (vars) => f("apply<'a>", [v("f", "impl Fn(&'a str) -> usize", "val", "'a: chosen by main"), ...vars]);
+RF.lab({
+  id: "hrtb", cat: "closures", title: "Closures that take references: for<'a>",
+  q: "`apply` builds a `String` inside its own body and calls `f(&a)` on it. Which bound on `F` lets that compile?",
+  opts: ["`F: Fn(&str) -> usize`, which means `F` works for *every* lifetime of the argument", "`fn apply<'a, F: Fn(&'a str) -> usize>`, naming the lifetime on `apply`", "Neither: a closure can't take a reference to a local of another function"],
+  ans: 0,
+  why: "`Fn(&str) -> usize` is short for `for<'a> Fn(&'a str) -> usize`: the closure must accept a `&str` of *any* lifetime, so `apply` may pass it a borrow that lives for two lines. With `<'a>` on `apply`, the *caller* picks `'a`, and it must outlive the whole call to `apply`. A local of `apply` can't live that long: E0597.",
+  key: "Write `F: Fn(&T)` (or `for<'a> Fn(&'a T)`) when the function itself creates the borrows. A lifetime parameter on the function means \"one lifetime, chosen by the caller\".",
+  explain: `<p>A lifetime parameter on a function, like <code>fn apply&lt;'a, ...&gt;</code>, is picked by the caller, once per call. Every lifetime the caller can name lives longer than the call to <code>apply</code> itself. So <code>Fn(&amp;'a str)</code> means "a closure that takes a <code>&amp;str</code> borrowed for that one long lifetime".</p>
+<p><code>Fn(&amp;str) -&gt; usize</code> in a bound uses elision, and it means something else: <code>for&lt;'a&gt; Fn(&amp;'a str) -&gt; usize</code>. That <code>for&lt;'a&gt;</code> is a <b>higher-ranked trait bound</b>: the closure must work for <i>every</i> <code>'a</code>. Each call can then use a fresh, short lifetime. In the Works variant they are <code>'1</code> (a borrow of <code>a</code>, inside the first block) and <code>'2</code> (a borrow of <code>b</code>, inside the second).</p>
+<ul><li>Closures and functions like <code>|s: &amp;str| s.len()</code> or <code>str::len</code> already satisfy the higher-ranked bound, because their own signature is generic over the lifetime.</li><li>You rarely write <code>for&lt;'a&gt;</code> yourself. You need it spelled out only when the bound isn't a plain <code>Fn(...)</code>, for example <code>where for&lt;'a&gt; &amp;'a T: IntoIterator</code>.</li></ul>
+<p>Related labs: <b>Lifetime parameters</b> and <b>Lifetime elision</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn apply<F: Fn(&str) -> usize>(f: F) {
+    {
+        let a = String::from("hi");
+        println!("{a}: {}", f(&a));
+    }
+    {
+        let b = String::from("hello");
+        println!("{b}: {}", f(&b));
+    }
+}
+
+fn main() {
+    let count = |s: &str| s.len();
+    apply(count);
+}`,
+      steps: [
+        S(13, [hrMain()], [],
+          { n: "`count` captures nothing, so it is zero bytes. Its parameter type `&str` has no named lifetime: the closure accepts a borrow of any lifetime." }),
+        S(1, [hrApply([]), hrMain()], [],
+          { n: "The bound `F: Fn(&str) -> usize` is sugar for `for<'a> Fn(&'a str) -> usize`. `apply` doesn't promise anything about a lifetime up front: `f` must work for whichever one `apply` uses." }),
+        S(3, [hrApply([v("a", "String", "own", null, "h1")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`a` is a local of the inner block. It lives from line 3 to the `}` on line 5." }),
+        S(13, [f("main::{closure}", [v("s", "&'1 str", "ref", "'1 = this call only", "h1")]), hrApply([v("a", "String", "own", null, "h1")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`f(&a)` picks `'a = '1`, a lifetime that covers just this call on line 4. Because the bound holds for *every* `'a`, a lifetime this short is fine." }),
+        S(4, [hrApply([v("a", "String", "own", null, "h1")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { o: "hi: 2", n: "The closure returned `2`. The borrow `'1` ended with the call." }),
+        S(5, [hrApply([v("a", "String", "dropped")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", "freed")],
+          { n: "`a` is dropped at the end of its block. Nothing borrows it any more, so this is fine." }),
+        S(7, [hrApply([v("b", "String", "own", null, "h2")]), hrMain()], [hp("h2", "heap bytes", '"hello"', "len 5 · cap 5")],
+          { n: "A second local, in a different block, with a lifetime that doesn't overlap `a`'s at all." }),
+        S(13, [f("main::{closure}", [v("s", "&'2 str", "ref", "'2 = this call only", "h2")]), hrApply([v("b", "String", "own", null, "h2")]), hrMain()], [hp("h2", "heap bytes", '"hello"', "len 5 · cap 5")],
+          { n: "Same `f`, new lifetime: `'a = '2` this time. One closure, called with two unrelated lifetimes. That is what `for<'a>` buys you." }),
+        S(8, [hrApply([v("b", "String", "own", null, "h2")]), hrMain()], [hp("h2", "heap bytes", '"hello"', "len 5 · cap 5")],
+          { o: "hello: 5" }),
+        S(9, [hrApply([v("b", "String", "dropped")]), hrMain()], [hp("h2", "heap bytes", '"hello"', "len 5 · cap 5", "freed")]),
+        S(15, [hrMain()], [],
+          { n: "`apply` returned. Every borrow it made was of its own locals, and each ended before that local was dropped." }),
+      ],
+    },
+    {
+      id: "broken", name: "Named 'a",
+      code: `fn apply<'a, F: Fn(&'a str) -> usize>(f: F) {
+    {
+        let a = String::from("hi");
+        println!("{a}: {}", f(&a));
+    }
+    {
+        let b = String::from("hello");
+        println!("{b}: {}", f(&b));
+    }
+}
+
+fn main() {
+    let count = |s: &str| s.len();
+    apply(count);
+}`,
+      err: {
+        kind: "compile", lines: [4, 8],
+        text: `error[E0597]: \`a\` does not live long enough
+  --> src/main.rs:4:31
+   |
+ 1 | fn apply<'a, F: Fn(&'a str) -> usize>(f: F) {
+   |          -- lifetime \`'a\` defined here
+ 2 |     {
+ 3 |         let a = String::from("hi");
+   |             - binding \`a\` declared here
+ 4 |         println!("{a}: {}", f(&a));
+   |                             --^^-
+   |                             | |
+   |                             | borrowed value does not live long enough
+   |                             argument requires that \`a\` is borrowed for \`'a\`
+ 5 |     }
+   |     - \`a\` dropped here while still borrowed`,
+      },
+      steps: [
+        S(1, [hrApplyA([]), hrMain()], [],
+          { n: "Now `'a` is a parameter of `apply`. `main` chooses it at the call on line 14, and any lifetime `main` can name outlives the whole body of `apply`." }),
+        S(3, [hrApplyA([v("a", "String", "own", null, "h1")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`a` lives only until line 5." }),
+        S(4, [f("main::{closure}", [v("s", "&'a str", "bad", "must last for 'a", "h1")]), hrApplyA([v("a", "String", "own", null, "h1")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
+          { n: "`f` only accepts `&'a str`, so `&a` would have to be borrowed for `'a`: longer than `apply` runs. The closure itself would be happy with less, but the bound says otherwise." }),
+        S(5, [hrApplyA([v("a", "String", "dropped")]), hrMain()], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", "freed")],
+          { n: "`a` is dropped here while the bound still claims it is borrowed for `'a`. That is E0597, reported for `a` and again for `b` on line 8. Fix: drop the `'a` and write `F: Fn(&str) -> usize`." }),
+      ],
+    },
+  ],
+});
+}

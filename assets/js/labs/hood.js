@@ -1257,3 +1257,90 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ drop-flags */
+const dfCode = (n) => `struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn consume(n: Noisy) {
+    println!("consume {}", n.0);
+}
+
+fn is_even(n: u32) -> bool {
+    n % 2 == 0
+}
+
+fn main() {
+    let a = Noisy("a");
+    let b = Noisy("b");
+    if is_even(${n}) {
+        consume(b);
+    }
+    println!("end of main ({} still here)", a.0);
+}`;
+const dfA = (s = "own") => v("a", "Noisy", s, s === "own" ? 'Noisy("a") · no flag needed' : null);
+const dfB = (flag, s) => v("b", "Noisy", s || (flag ? "own" : "moved"), `Noisy("b") · drop flag: ${flag}`);
+RF.lab({
+  id: "drop-flags", cat: "hood", title: "Drop flags: who drops a value that might have moved?",
+  q: "`b` is moved into `consume(b)` only if `is_even(n)` returns `true` at runtime. How does `main` know whether to drop `b` at its closing `}`?",
+  opts: ["It always drops `b`, so the moved case is a double drop", "A hidden boolean on the stack, a *drop flag*, records whether `b` still holds a value", "The compiler rejects moves inside an `if`"],
+  ans: 1,
+  why: "The compiler can't know at compile time which branch runs, so it gives `b` a hidden drop flag. It starts at 1, the move into `consume` clears it to 0, and at the end of `main` the drop of `b` runs only if the flag is still 1. `a` is never moved, so it needs no flag.",
+  key: "A value that is moved on only some paths gets a runtime drop flag. Drop still happens exactly once: in the callee if it moved, at the end of scope if it didn't.",
+  explain: `<p>Most of the time the compiler knows statically whether a variable still owns its value at the end of a scope. <code>a</code> is never moved, so it is always dropped at line 24. A plain <code>let c = b;</code> always moves, so <code>b</code> is never dropped by <code>main</code>.</p>
+<p>A move inside an <code>if</code> is different. Whether <code>b</code> still owns its value depends on a value only known at runtime. So the compiler adds a hidden <b>drop flag</b> next to <code>b</code> on the stack (shown in the variable's value here):</p>
+<ul><li>Initializing <code>b</code> sets the flag to 1.</li><li>Moving <code>b</code> clears it to 0. Now <code>consume</code> owns the value and drops it when it returns.</li><li>At the end of <code>main</code>, the drop of <code>b</code> runs only if the flag is 1.</li></ul>
+<p>Compare the two variants: the output order changes, but <code>drop b</code> is printed exactly once in each. The flag costs a byte and a branch, and the optimizer removes it whenever it can work out the answer, as it can here once <code>is_even(4)</code> is inlined. The borrow checker still treats <code>b</code> as "maybe moved" after the <code>if</code>, so you can't use it at line 23 in either variant.</p>`,
+  variants: [
+    {
+      id: "moved", name: "Moved (true)",
+      code: dfCode(4),
+      steps: [
+        S(18, [f("main", [dfA()])], [],
+          { n: "`a` is never moved anywhere in `main`, so the compiler knows statically that it must be dropped at the end. No flag." }),
+        S(19, [f("main", [dfA(), dfB(1)])], [],
+          { n: "`b` might be moved on line 21, depending on a runtime value. So it gets a hidden drop flag on the stack, set to 1: \"`b` owns a value\"." }),
+        S(14, [f("is_even", [v("n", "u32", "val", "4")]), f("main", [dfA(), dfB(1)])], [],
+          { n: "`4 % 2 == 0` is `true`, so the `if` body runs." }),
+        S(10, [f("consume", [v("n", "Noisy", "own", 'Noisy("b")')]), f("main", [dfA(), dfB(0)])], [],
+          { o: "consume b", n: "Moving `b` into `consume` copies its bytes into `n` and clears the flag to 0. `main` no longer owns it." }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "@consume.n")]), f("consume", [v("n", "Noisy", "own", 'Noisy("b")')]), f("main", [dfA(), dfB(0)])], [],
+          { o: "drop b", n: "`consume` owns `n` and drops it at its closing `}`. This is the one drop of `b`'s value." }),
+        S(23, [f("main", [dfA(), dfB(0)])], [],
+          { o: "end of main (a still here)" }),
+        S(24, [f("main", [dfA(), dfB(0)])], [],
+          { n: "End of scope. Locals drop in reverse order, so `b` comes first. The compiler emitted `if flag { drop(b) }`, and the flag is 0: skip it." }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "@main.a")]), f("main", [dfA(), dfB(0)])], [],
+          { o: "drop a", n: "`a` has no flag: its drop is unconditional." }),
+        S(24, [f("main", [dfA("dropped"), dfB(0)])], [],
+          { n: "`b`'s value was dropped once, inside `consume`. `main` didn't drop it again." }),
+      ],
+    },
+    {
+      id: "kept", name: "Not moved (false)",
+      code: dfCode(3),
+      steps: [
+        S(18, [f("main", [dfA()])], []),
+        S(19, [f("main", [dfA(), dfB(1)])], [],
+          { n: "Same code as before, same hidden flag: 1." }),
+        S(14, [f("is_even", [v("n", "u32", "val", "3")]), f("main", [dfA(), dfB(1)])], [],
+          { n: "`3 % 2 == 0` is `false`. The `if` body is skipped and `b` is not moved." }),
+        S(23, [f("main", [dfA(), dfB(1)])], [],
+          { o: "end of main (a still here)", n: "The flag is still 1. `main` still owns `b`, even though the borrow checker won't let you use it here: it has to assume the move might have happened." }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "@main.b")]), f("main", [dfA(), dfB(1)])], [],
+          { o: "drop b", n: "At the closing `}`, `b` drops first. The flag is 1, so `main` runs `drop` on it this time." }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "@main.a")]), f("main", [dfA(), dfB(0, "dropped")])], [],
+          { o: "drop a" }),
+        S(24, [f("main", [dfA("dropped"), dfB(0, "dropped")])], [],
+          { n: "Same total as the other variant: `drop b` once and `drop a` once. Only where and when `b` was dropped changed." }),
+      ],
+    },
+  ],
+});
+}

@@ -1691,3 +1691,95 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ thread panic / join Err */
+const tpM = (st, l, vars = []) => f("main", vars, { st, l });
+const tpT = (st, l, vars = []) => f("thread #1", vars, { st, l });
+const tpHandle = (s = "own") => s === "own" ? v("handle", "JoinHandle<u32>", "own", "thread #1") : v("handle", "JoinHandle<u32>", s);
+const tpItems = (s = "val") => s === "val" ? v("items", "Vec<u32>", "val", "[] · no buffer") : v("items", "Vec<u32>", s);
+const tpPayload = (s = "live") => hp("h1", "Box<dyn Any + Send>", '&\'static str "no items to sum"', "panic payload", s);
+const tpDead = () => tpT("killed", null, [tpItems("dropped")]);
+const tpCode = (tail) => `use std::thread;
+
+fn main() {
+    let handle = thread::spawn(|| {
+        println!("worker: starting");
+        let items: Vec<u32> = Vec::new();
+        if items.is_empty() {
+            panic!("no items to sum");
+        }
+        items.iter().sum::<u32>()
+    });
+${tail}
+}`;
+const tpCommon = () => [
+  S(4, [tpM("run", 4, [tpHandle()]), tpT("ready", null)], [],
+    { n: "`thread::spawn` starts the worker and returns a `JoinHandle<u32>`: the closure's return type is `u32`, so a normal finish would hand back a `u32`." }),
+  S(5, [tpM("block", 12, [tpHandle()]), tpT("run", 5)], [],
+    { o: "worker: starting", n: "`main` reaches `join()` and blocks until the worker ends. `main` prints nothing before that, so the output order is the same on every run." }),
+  S(6, [tpM("block", 12, [tpHandle()]), tpT("run", 6, [tpItems()])], [],
+    { n: "`Vec::new()` doesn't allocate, so the heap column stays empty. The list is empty, which this worker doesn't expect." }),
+  S(8, [tpM("block", 12, [tpHandle()]), tpT("run", 8, [tpItems()])], [tpPayload()],
+    { n: "`panic!` boxes its message as the **payload**: a `Box<dyn Any + Send>` on the heap. A plain string literal becomes a `&'static str` inside it. The message goes to stderr as `thread '<unnamed>' panicked at src/main.rs:8:13`, and the thread starts unwinding." }),
+];
+RF.lab({
+  id: "thread-panic", cat: "threads", kind: "threads", title: "When a spawned thread panics: join returns Err",
+  q: "A spawned thread calls `panic!(\"no items to sum\")`. What happens to `main`, which is waiting in `handle.join()`?",
+  opts: ["The whole process aborts at once, `main` included", "`join()` returns `Err(payload)` and `main` keeps running", "`join()` blocks forever, because the thread never returned a value"],
+  ans: 1,
+  why: "A panic unwinds only the thread it happens in. The worker's locals are dropped, the thread ends, and `join()` reports it as `Err` holding the panic payload. `main` decides what to do next: here it prints the message and carries on.",
+  key: "A panic stops at the thread boundary. `join()` gives you `Err(Box<dyn Any + Send>)`, and `downcast_ref::<&str>()` (or `::<String>()`) reads the message.",
+  explain: `<p><code>JoinHandle&lt;T&gt;::join()</code> returns <code>thread::Result&lt;T&gt;</code>, which is <code>Result&lt;T, Box&lt;dyn Any + Send&gt;&gt;</code>. If the closure returns normally you get <code>Ok(value)</code>. If it panics, unwinding drops everything on that thread, the thread ends, and you get <code>Err(payload)</code>. Other threads, including <code>main</code>, are not touched.</p>
+<p>The payload is whatever was passed to <code>panic!</code>, boxed as <code>dyn Any</code> (see <b>dyn Any: checking a type at runtime</b>). <code>panic!("literal")</code> stores a <code>&amp;'static str</code>. <code>panic!("bad {x}")</code> formats a <code>String</code>. So try <code>downcast_ref::&lt;&amp;str&gt;()</code>, then <code>downcast_ref::&lt;String&gt;()</code>.</p>
+<p>The <b>Unwrap</b> variant calls <code>handle.join().unwrap()</code>. That turns the worker's panic into a second panic in <code>main</code>, and the process exits with code 101. That's a fine choice when a failed worker means the whole program is broken. Both panic messages go to stderr, not stdout. (Newer compilers also print a thread id, like <code>thread 'main' (12345)</code>; it changes every run, so it's left out here.)</p>
+<p>If the worker held a <code>MutexGuard</code> when it panicked, the mutex is also poisoned: that's the <b>Mutex poisoning</b> lab.</p>`,
+  variants: [
+    {
+      id: "works", name: "Match on Err",
+      code: tpCode(`    let result = handle.join();
+    match result {
+        Ok(total) => println!("total = {total}"),
+        Err(payload) => {
+            let msg = payload.downcast_ref::<&str>().unwrap_or(&"?");
+            println!("worker panicked: {msg}");
+        }
+    }
+    println!("main is still running");`),
+      steps: [
+        ...tpCommon(),
+        S(12, [tpM("run", 12, [tpHandle("moved"), v("result", "thread::Result<u32>", "own", "Err(payload)", "h1")]), tpDead()], [tpPayload()],
+          { n: "Unwinding dropped `items`, and line 10 never ran. The thread is finished, so `join()` returns. The panic didn't spread: `main` gets an ordinary `Err` value holding the payload." }),
+        S(16, [tpM("run", 16, [tpHandle("moved"), v("result", "thread::Result<u32>", "moved", "matched"), v("payload", "Box<dyn Any + Send>", "own", null, "h1"), v("msg", "&&str", "ref", '"no items to sum"', "h1")]), tpDead()], [tpPayload()],
+          { n: "`downcast_ref::<&str>()` checks the payload's type at runtime. It is a `&'static str`, so it returns `Some`. With `panic!(\"{x}\")` the payload would be a `String` and this would give `None`, so the fallback `\"?\"` would print." }),
+        S(17, [tpM("run", 17, [tpHandle("moved"), v("result", "thread::Result<u32>", "moved", "matched"), v("payload", "Box<dyn Any + Send>", "own", null, "h1"), v("msg", "&&str", "ref", '"no items to sum"', "h1")]), tpDead()], [tpPayload()],
+          { o: "worker panicked: no items to sum" }),
+        S(20, [tpM("run", 20, [tpHandle("moved"), v("result", "thread::Result<u32>", "moved", "matched"), v("payload", "Box<dyn Any + Send>", "dropped")]), tpDead()], [tpPayload("freed")],
+          { o: "main is still running", n: "The match arm ended, so `payload` was dropped and its box freed. `main` carries on as if nothing happened: one failed thread didn't take the program down." }),
+        S(21, [tpM("done", null, [tpHandle("moved"), v("result", "thread::Result<u32>", "moved", "matched")]), tpDead()], [tpPayload("freed")],
+          { n: "`main` returns normally, so the exit code is 0 even though a thread panicked." }),
+      ],
+    },
+    {
+      id: "panic", name: "Unwrap",
+      code: tpCode(`    let total = handle.join().unwrap();
+    println!("total = {total}");
+    println!("main is still running");`),
+      err: {
+        kind: "panic", lines: [8, 12],
+        text: `thread '<unnamed>' panicked at src/main.rs:8:13:
+no items to sum
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace
+
+thread 'main' panicked at src/main.rs:12:31:
+called \`Result::unwrap()\` on an \`Err\` value: Any { .. }`,
+      },
+      steps: [
+        ...tpCommon(),
+        S(12, [tpM("killed", null, [tpHandle("moved"), v("total", "u32", "bad", "Err(Any { .. })")]), tpDead()], [tpPayload("freed")],
+          { n: "`join()` returns `Err(payload)` as before, but `unwrap()` panics on any `Err`. Now `main` panics too, with `Any { .. }`: `Debug` can't see inside a `dyn Any`. The payload is dropped while `main` unwinds, lines 13 and 14 never run, and the exit code is 101." }),
+      ],
+    },
+  ],
+});
+}

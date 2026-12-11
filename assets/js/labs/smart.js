@@ -590,3 +590,150 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ custom-deref */
+const cdW = (to, s = "own") => v("w", "Logged<Vec<i32>>", s, "Logged { value: ● }", to);
+const cdMain = (to, extra = []) => f("main", [cdW(to), ...extra]);
+const cdH1 = (st = "live") => hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3", st);
+const cdH2 = (st = "live") => hp("h2", "[i32; 6]", "[1, 2, 3, 4, _, _]", "len 4 · cap 6", st);
+const cdH3 = (st = "live") => hp("h3", "[i32; 2]", "[10, 20]", "len 2 · cap 2", st);
+const cdDeref = () => f("Deref::deref", [v("self", "&Logged<Vec<i32>>", "ref", null, "@main.w")]);
+const cdDerefMut = () => f("DerefMut::deref_mut", [v("self", "&mut Logged<Vec<i32>>", "mut", null, "@main.w")]);
+RF.lab({
+  id: "custom-deref", cat: "smart", title: "Your own smart pointer: Deref and DerefMut",
+  q: "`Logged<T>` is your own struct with no `len` or `push` methods. It implements `Deref` and `DerefMut` with `Target = T`. What happens on `w.len()` and `w.push(4)` when `w` is a `Logged<Vec<i32>>`?",
+  opts: ["Both fail: `Logged` has no such methods", "`w.len()` calls your `deref`, `w.push(4)` calls your `deref_mut`, then the `Vec` method runs", "Both call `deref`, because method calls never need `&mut`"],
+  ans: 1,
+  why: "Method lookup tries `Logged` first. When it finds nothing, it follows `Deref` to `Vec<i32>`. `len` takes `&self`, so `deref` is enough. `push` takes `&mut self`, so the compiler calls `deref_mut` instead. The `[deref]` and `[deref_mut]` lines in the output show each call.",
+  key: "`Deref` makes `*w`, method calls and `&w` see the inner value as `&T`. `DerefMut` is the separate opt-in for mutating through it.",
+  explain: `<p><code>Box</code>, <code>Rc</code>, <code>String</code> and <code>Vec</code> all act like pointers because they implement <code>Deref</code>. Your own type can do the same. <code>Logged</code> here prints a line every time it is dereferenced, so you can see exactly when the compiler inserts a call:</p>
+<ul><li><b>Method calls</b> auto-deref: <code>w.len()</code> becomes <code>(*w).len()</code>, which is <code>Deref::deref(&amp;w).len()</code>.</li><li><b>Explicit <code>*w</code></b>: reading calls <code>deref</code>, assigning (<code>*w = ...</code>) calls <code>deref_mut</code>.</li><li><b>Coercion</b>: <code>total(&amp;w)</code> turns <code>&amp;Logged&lt;Vec&lt;i32&gt;&gt;</code> into <code>&amp;Vec&lt;i32&gt;</code>. The lab <b>Deref coercion</b> covers this in detail.</li></ul>
+<p><code>DerefMut</code> requires <code>Deref</code> and reuses its <code>Target</code>. Leave it out, as in the <b>No DerefMut</b> variant, and your type is read-only through <code>*</code>: <code>w.push(4)</code> is E0596 and <code>*w = ...</code> is E0594.</p>
+<p>Implement <code>Deref</code> for types that really are a pointer or a thin wrapper around one value. Using it to fake inheritance between unrelated structs makes method lookup hard to follow.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::ops::{Deref, DerefMut};
+
+struct Logged<T> {
+    value: T,
+}
+
+impl<T> Deref for Logged<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        println!("[deref]");
+        &self.value
+    }
+}
+
+impl<T> DerefMut for Logged<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        println!("[deref_mut]");
+        &mut self.value
+    }
+}
+
+fn total(v: &Vec<i32>) -> i32 {
+    v.iter().sum()
+}
+
+fn main() {
+    let mut w = Logged { value: vec![1, 2, 3] };
+    let n = w.len();
+    println!("len {n}");
+    w.push(4);
+    let t = total(&w);
+    println!("total {t}");
+    *w = vec![10, 20];
+    println!("now {:?}", *w);
+}`,
+      steps: [
+        S(27, [cdMain("h1")], [cdH1()],
+          { n: "`w` is a plain struct on the stack. Its only field is a `Vec` header that owns a buffer on the heap." }),
+        S(10, [cdDeref(), cdMain("h1")], [cdH1()],
+          { o: "[deref]", n: "`Logged` has no `len`. The compiler tries `*w`, which has type `Vec<i32>`, and finds `Vec::len(&self)`. So it calls your `deref` to get a `&Vec<i32>`." }),
+        S(29, [cdMain("h1", [v("n", "usize", "val", "3")])], [cdH1()],
+          { o: "len 3" }),
+        S(17, [cdDerefMut(), cdMain("h1", [v("n", "usize", "val", "3")])], [cdH1()],
+          { o: "[deref_mut]", n: "`Vec::push` takes `&mut self`, so this time the compiler calls `deref_mut`. It needs `&mut w`, which is why `w` is declared `mut`." }),
+        S(30, [cdMain("h2", [v("n", "usize", "val", "3")])], [cdH1("freed"), cdH2()],
+          { n: "`push` ran on the inner `Vec`. It was full, so it moved to a bigger buffer. `Logged` didn't need to know." }),
+        S(10, [cdDeref(), cdMain("h2", [v("n", "usize", "val", "3")])], [cdH2()],
+          { o: "[deref]", n: "`total` wants `&Vec<i32>` and gets `&Logged<Vec<i32>>`. Deref coercion rewrites `&w` to `&*w`, which calls `deref`." }),
+        S(23, [f("total", [v("v", "&Vec<i32>", "ref", null, "@main.w")]), cdMain("h2", [v("n", "usize", "val", "3")])], [cdH2()],
+          { n: "`total` sees a plain `&Vec<i32>` pointing at the field inside `w`. It can't tell a `Logged` was involved." }),
+        S(32, [cdMain("h2", [v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH2()],
+          { o: "total 10" }),
+        S(17, [cdDerefMut(), cdMain("h2", [v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH2(), cdH3()],
+          { o: "[deref_mut]", n: "`*w = ...` assigns to the target, so it needs `&mut Vec<i32>`: another `deref_mut`. The new `vec![10, 20]` was built first." }),
+        S(33, [cdMain("h3", [v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH2("freed"), cdH3()],
+          { n: "Assigning through the `&mut Vec<i32>` drops the old `Vec` in place, freeing its buffer, and moves the new one into `w.value`." }),
+        S(10, [cdDeref(), cdMain("h3", [v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH3()],
+          { o: "[deref]", n: "Reading `*w` calls `deref`. `println!` then borrows the `Vec<i32>` it returns." }),
+        S(34, [cdMain("h3", [v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH3()],
+          { o: "now [10, 20]" }),
+        S(35, [f("main", [cdW(null, "dropped"), v("n", "usize", "val", "3"), v("t", "i32", "val", "10")])], [cdH3("freed")],
+          { n: "Dropping `w` drops its field, which frees the buffer. `Deref` plays no part in dropping." }),
+      ],
+    },
+    {
+      id: "no-derefmut", name: "No DerefMut",
+      code: `use std::ops::Deref;
+
+struct Logged<T> {
+    value: T,
+}
+
+impl<T> Deref for Logged<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        println!("[deref]");
+        &self.value
+    }
+}
+
+fn total(v: &Vec<i32>) -> i32 {
+    v.iter().sum()
+}
+
+fn main() {
+    let mut w = Logged { value: vec![1, 2, 3] };
+    let n = w.len();
+    println!("len {n}");
+    w.push(4);
+    let t = total(&w);
+    println!("total {t}");
+    *w = vec![10, 20];
+    println!("now {:?}", *w);
+}`,
+      err: {
+        kind: "compile", lines: [23, 26],
+        text: `error[E0596]: cannot borrow data in dereference of \`Logged<Vec<i32>>\` as mutable
+  --> src/main.rs:23:5
+   |
+23 |     w.push(4);
+   |     ^ cannot borrow as mutable
+   |
+   = help: trait \`DerefMut\` is required to modify through a dereference, but it is not implemented for \`Logged<Vec<i32>>\`
+
+error[E0594]: cannot assign to data in dereference of \`Logged<Vec<i32>>\`
+  --> src/main.rs:26:5
+   |
+26 |     *w = vec![10, 20];
+   |     ^^ cannot assign`,
+      },
+      steps: [
+        S(20, [cdMain("h1")], [cdH1()]),
+        S(10, [cdDeref(), cdMain("h1")], [cdH1()],
+          { n: "Reading still works: `w.len()` goes through `deref` as before." }),
+        S(23, [f("main", [cdW("h1"), v("n", "usize", "val", "3")])], [cdH1()],
+          { n: "`push` needs `&mut Vec<i32>`. The only way from `Logged` to its target is `deref`, which gives `&Vec<i32>`, a shared reference. Without a `DerefMut` impl there is no way to get `&mut`: E0596." }),
+        S(26, [f("main", [cdW("h1"), v("n", "usize", "val", "3")])], [cdH1()],
+          { n: "Assigning through `*w` needs the same `&mut` access, so it fails too (E0594). `mut` on `w` doesn't help: it lets you change `w` itself, not reach inside through `*`." }),
+      ],
+    },
+  ],
+});
+}
