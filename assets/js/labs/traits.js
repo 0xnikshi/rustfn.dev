@@ -329,3 +329,221 @@ fn main() {
     },
   ],
 });
+
+
+{
+const dHeap = (st = "live") => [
+  hp("h1", "heap bytes", '"ann"', "len 3 · cap 3", st),
+  hp("h2", "String", "{ ptr ●, len 3, cap 3 }", "Box contents · 24 bytes", st, "h3"),
+  hp("h3", "heap bytes", '"bob"', "len 3 · cap 3", st),
+  hp("h4", "heap bytes", '"cy"', "len 2 · cap 2", st),
+];
+const dMain = () => f("main", [v("s", "String", "own", null, "h1"), v("b", "Box<String>", "own", null, "h2"), v("n", "Name", "own", "Name(●)", "h4")]);
+RF.lab({
+  id: "deref-coercion", cat: "traits", title: "Deref coercion: why &String works as &str",
+  q: "`greet` takes `&str`. Which of `greet(&s)` (a `String`), `greet(&b)` (a `Box<String>`) and `greet(&n)` (your own `Name` with `impl Deref<Target = str>`) compile?",
+  opts: ["Only `greet(&s)`: the others need `.as_str()`", "All three: the compiler inserts `*` derefs until the type is `&str`", "None: you must always write `s.as_str()`"],
+  ans: 1,
+  why: "When a reference has the wrong type, the compiler tries dereferencing it through `Deref` impls until it matches. `&String` becomes `&str` in one step, `&Box<String>` in two, and `&Name` through your own `deref`. This is *deref coercion*, and it only happens on references.",
+  key: "If `T: Deref<Target = U>`, a `&T` coerces to `&U` wherever a `&U` is expected. The compiler chains as many steps as needed.",
+  explain: `<p><code>String</code> implements <code>Deref&lt;Target = str&gt;</code>, and <code>Box&lt;T&gt;</code> implements <code>Deref&lt;Target = T&gt;</code>. When an argument is a reference of the wrong type, the compiler keeps adding a <code>*</code> through these impls until the types match:</p>
+<ul><li><code>&amp;s</code>: <code>&amp;String</code> → <code>&amp;str</code>. Written out, <code>&amp;*s</code>.</li><li><code>&amp;b</code>: <code>&amp;Box&lt;String&gt;</code> → <code>&amp;String</code> → <code>&amp;str</code>. Written out, <code>&amp;**b</code>. In the Memory view, follow the arrows <code>b</code> → box → <code>"bob"</code>: <code>name</code> ends up pointing straight at the last one.</li><li><code>&amp;n</code>: <code>&amp;Name</code> → <code>&amp;str</code> through your <code>Name::deref</code>, which you can see run at line 8.</li></ul>
+<p>It all happens at compile time and costs a pointer load per step at most. The same rule is why you can call <code>str</code> methods like <code>len</code> on a <code>String</code> or a <code>Box&lt;String&gt;</code>.</p>
+<p>Coercion turns references into other references. It never borrows for you: in the <b>Broken</b> variant, <code>greet(s)</code> passes a <code>String</code> by value, so you get E0308 and must write <code>&amp;s</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::ops::Deref;
+
+struct Name(String);
+
+impl Deref for Name {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn greet(name: &str) {
+    println!("hi {name} ({} bytes)", name.len());
+}
+
+fn main() {
+    let s = String::from("ann");
+    let b = Box::new(String::from("bob"));
+    let n = Name(String::from("cy"));
+    greet(&s);
+    greet(&b);
+    greet(&n);
+}`,
+      steps: [
+        S(17, [f("main", [v("s", "String", "own", null, "h1")])], [dHeap()[0]],
+          { n: "`s` is a `String` header on the stack (pointer, length, capacity) that owns 3 bytes on the heap." }),
+        S(18, [f("main", [v("s", "String", "own", null, "h1"), v("b", "Box<String>", "own", null, "h2")])], dHeap().slice(0, 3),
+          { n: "`Box::new` moves the `String` header itself onto the heap. So `b` is two hops from its text: `b` → box (the header) → `\"bob\"`." }),
+        S(19, [dMain()], dHeap(),
+          { n: "`Name` is a tuple struct around a `String`. It implements `Deref<Target = str>`, so the compiler knows how to get a `&str` out of a `&Name`." }),
+        S(13, [f("greet", [v("name", "&str", "ref", "ptr · len 3", "h1")]), dMain()], dHeap(),
+          { o: "hi ann (3 bytes)", n: "`&s` is a `&String`, but `greet` wants `&str`. `String: Deref<Target = str>`, so the compiler rewrites the argument to `&*s`. `name` is a pointer and a length that point straight at the bytes." }),
+        S(13, [f("greet", [v("name", "&str", "ref", "ptr · len 3", "h3")]), dMain()], dHeap(),
+          { o: "hi bob (3 bytes)", n: "`&b` is a `&Box<String>`. One deref gives `&String`, still wrong. A second gives `&str`. The compiler writes `&**b`, following `b` → box → bytes, and `name` skips both hops." }),
+        S(8, [f("Name::deref", [v("self", "&Name", "ref", null, "@main.n")]), dMain()], dHeap(),
+          { n: "For `&n` the compiler calls your `deref`. `&self.0` is a `&String`, and it coerces to the declared `&str` return type the same way as `&s` did." }),
+        S(13, [f("greet", [v("name", "&str", "ref", "ptr · len 2", "h4")]), dMain()], dHeap(),
+          { o: "hi cy (2 bytes)", n: "`greet` can't tell the three callers apart. All it ever gets is a `&str`." }),
+        S(23, [f("main", [v("s", "String", "dropped"), v("b", "Box<String>", "dropped"), v("n", "Name", "dropped")])], dHeap("freed"),
+          { n: "Dropping `b` frees the bytes and then the box. All four allocations are freed." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn greet(name: &str) {
+    println!("hi {name} ({} bytes)", name.len());
+}
+
+fn main() {
+    let s = String::from("ann");
+    greet(s);
+}`,
+      err: {
+        kind: "compile", lines: [7],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:7:11
+  |
+7 |     greet(s);
+  |     ----- ^ expected \`&str\`, found \`String\`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: function defined here
+ --> src/main.rs:1:4
+  |
+1 | fn greet(name: &str) {
+  |    ^^^^^ ----------
+help: consider borrowing here
+  |
+7 |     greet(&s);
+  |           +`,
+      },
+      steps: [
+        S(6, [f("main", [v("s", "String", "own", null, "h1")])], [dHeap()[0]]),
+        S(7, [f("greet", [v("name", "&str", "bad", "got String")]), f("main", [v("s", "String", "own", null, "h1")])], [dHeap()[0]],
+          { n: "Deref coercion starts from a reference. `s` is a `String` value, and turning it into `&str` would mean borrowing it, which rustc never does silently. Write `greet(&s)`." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ implementing Iterator */
+
+RF.lab({
+  id: "impl-iterator", cat: "traits", title: "Implementing Iterator",
+  q: "`Countdown` only implements `next`. Can you call `.map(..)` and `.sum()` on it?",
+  opts: ["No: you have to implement each adapter yourself", "Yes: `map`, `sum` and dozens more are default methods of `Iterator`, built on `next`", "Only after converting it with `.iter()`"],
+  ans: 1,
+  why: "`Iterator` has one required method, `next`, and about 70 provided ones. Every provided method is written in terms of `next`, so as soon as you implement `next`, `map`, `filter`, `sum`, `collect` and the rest work on your type.",
+  key: "Implement `next` and set `type Item`. Every other iterator method, and `for` loops, come for free.",
+  explain: `<p>The trait looks like this, with the provided methods left out:</p>
+<p><code>trait Iterator { type Item; fn next(&amp;mut self) -&gt; Option&lt;Self::Item&gt;; }</code></p>
+<ul><li><code>type Item</code> is an <b>associated type</b>. Each implementing type picks it once, here <code>u32</code>. Unlike a generic parameter, a type can implement <code>Iterator</code> only one way, so <code>c.next()</code> never needs a type annotation.</li><li><code>next</code> takes <code>&amp;mut self</code> because it advances the state. Watch <code>c</code> in the Memory view go from <code>{ n: 3 }</code> to <code>{ n: 2 }</code> after one call. Calling it needs <code>let mut c</code>: the <b>Broken</b> variant forgets that, error E0596.</li><li><code>for x in c</code> works because every <code>Iterator</code> also implements <code>IntoIterator</code>. The loop moves <code>c</code> in and calls <code>next</code> until it gets <code>None</code>.</li></ul>
+<p>The struct is 4 bytes on the stack. There's no collection behind it: each value is computed when <code>next</code> is called, the same laziness you saw in the Iterators are lazy lab.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Countdown {
+    n: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        Some(self.n + 1)
+    }
+}
+
+fn main() {
+    let mut c = Countdown { n: 3 };
+    println!("{:?}", c.next());
+    for x in c {
+        println!("{x}");
+    }
+    let total: u32 = Countdown { n: 4 }.map(|x| x * 10).sum();
+    println!("total {total}");
+}`,
+      steps: [
+        S(18, [f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+          { n: "A `Countdown` is just a `u32` on the stack, 4 bytes. It holds where it is, not a list of values." }),
+        S(9, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+          { n: "`c.next()` is `Iterator::next(&mut c)`. `self` is a mutable reference back to `c`, because producing a value changes the state." }),
+        S(13, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 2 }")])], [],
+          { n: "`self.n -= 1` writes through the reference: `c` is now `{ n: 2 }`. It returns `Some(3)`, an `Option<u32>` because `Item = u32`." }),
+        S(19, [f("main", [v("c", "Countdown", "val", "{ n: 2 }")])], [], { o: "Some(3)" }),
+        S(20, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 2 }")])], [],
+          { n: "`for x in c` calls `IntoIterator::into_iter(c)`, which for any iterator returns itself. `c` moves into the loop, which picks up where `c` left off." }),
+        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 1 }"), v("x", "u32", "val", "2")])], [],
+          { o: "2", n: "Each pass calls `next` and matches the result: `Some(2)` binds `x = 2`." }),
+        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 0 }"), v("x", "u32", "val", "1")])], [],
+          { o: "1" }),
+        S(20, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "dropped", "{ n: 0 }")])], [],
+          { n: "The next call hits `self.n == 0` and returns `None`, so the loop stops. 3 was already taken by the manual `c.next()`." }),
+        S(23, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(temp)", "Map<Countdown, closure>", "val", "{ iter: { n: 4 }, f }"), v("total", "u32", "uninit")])], [],
+          { n: "You never wrote `map`. It's a provided method of `Iterator`, so it exists for `Countdown`. It wraps the countdown and the closure in a `Map` struct, still on the stack, and runs nothing yet." }),
+        S(23, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("total", "u32", "val", "100")])], [],
+          { n: "`sum` is also provided. It calls `next` on the `Map` until `None`, and each call runs your `next` then the closure: 40 + 30 + 20 + 10 = 100." }),
+        S(24, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("total", "u32", "val", "100")])], [], { o: "total 100" }),
+        S(25, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("total", "u32", "dropped")])], [],
+          { n: "Nothing to free: no step of this program allocated." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `struct Countdown {
+    n: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        Some(self.n + 1)
+    }
+}
+
+fn main() {
+    let c = Countdown { n: 3 };
+    println!("{:?}", c.next());
+}`,
+      err: {
+        kind: "compile", lines: [19],
+        text: `error[E0596]: cannot borrow \`c\` as mutable, as it is not declared as mutable
+  --> src/main.rs:19:22
+   |
+19 |     println!("{:?}", c.next());
+   |                      ^ cannot borrow as mutable
+   |
+help: consider changing this to be mutable
+   |
+18 |     let mut c = Countdown { n: 3 };
+   |         +++`,
+      },
+      steps: [
+        S(18, [f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+          { n: "`c` is declared without `mut`, so its value can never change." }),
+        S(19, [f("Countdown::next", [v("self", "&mut Countdown", "bad", "needs &mut c", "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+          { n: "`next` takes `&mut self`, so `c.next()` needs `&mut c`. That isn't allowed for a binding that isn't `mut`. Write `let mut c`. (A `for` loop doesn't need it: it takes `c` by value, and owns its own copy of the state.)" }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ Fn, FnMut, FnOnce */
+}

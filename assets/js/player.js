@@ -31,7 +31,8 @@
       for (const fr of step.f) {
         for (const vr of fr.vars) {
           vr.key = `${fr.fn}.${vr.n}`;
-          if (!vr.to) continue;
+          // labs may reuse one variable object across steps: convert its targets only once
+          if (!vr.to || typeof vr.to !== "string") continue;
           vr.to = vr.to.split(" ").map((t) => {
             const weak = t.startsWith("~");
             let id = weak ? t.slice(1) : t;

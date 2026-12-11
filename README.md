@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="assets/favicon.svg" width="72" height="72" alt="rustfn logo">
+<img src="docs/crab.gif" width="240" alt="rustfn's dithered crab mascot, waving its claws">
 
 # rustfn
 
-### Rust ownership. Made visible.
+### Rust, made visible.
 
-Step through Rust programs line by line and watch values move, borrows start and end,<br>
-heap memory get freed and threads wait on locks. Then fix broken programs yourself,<br>
-graded by the real compiler, right in your browser. Nothing to install.
+Step through Rust programs line by line and watch values move, borrows end, memory get freed<br>
+and threads wait on locks: ownership, lifetimes, traits, threads, async and memory layout.<br>
+Then fix broken programs yourself, graded by the real compiler, right in your browser. Nothing to install.
 
 [**Open the lab →**](https://0xnikshi.github.io/rustfn.dev/) &nbsp;·&nbsp;
 [Challenges](https://0xnikshi.github.io/rustfn.dev/#/challenges) &nbsp;·&nbsp;
@@ -17,7 +17,7 @@ graded by the real compiler, right in your browser. Nothing to install.
 
 <br>
 
-![54 labs](https://img.shields.io/badge/labs-54-f46a2a?style=flat-square)
+![64 labs](https://img.shields.io/badge/labs-64-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against rustc 1.95](https://img.shields.io/badge/checked%20against-rustc%201.95-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
@@ -51,15 +51,16 @@ Every lab is a tiny program with one question. **Predict** the answer, **step** 
 
 ## Labs
 
-54 labs in 9 categories, from your first move to `select!` cancellation and what your types look like in memory.
+64 labs in 10 categories, from `let mut` to `select!` cancellation and what your types look like in memory.
 
 | | Category | Labs |
 | :-: | --- | --- |
+| 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API |
 | 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` |
-| 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow |
-| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` |
-| 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching |
-| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating |
+| 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow · Lifetime elision · `'static`: two meanings · Reborrowing `&mut` |
+| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` |
+| 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching · How `?` converts errors: `From` |
+| 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` |
 | 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` |
 | 🧵 | **Threads** | Spawn and join · `move` closures · `Arc<Mutex<T>>` · `mpsc` channels · Deadlock · `Send`: `Rc` vs `Arc` · Scoped threads · `RwLock` · Atomics |
 | ⏱️ | **Async** | Futures are lazy · Sequential `.await` vs `join!` · Blocking inside async · `tokio::spawn` needs `'static` · A std `Mutex` across `.await` · `select!` cancels the loser |
@@ -189,7 +190,7 @@ Moves and borrows are checked at compile time and erased, so there's nothing to 
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 54 labs, 111 variants
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 64 labs, 135 variants
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground
 ```

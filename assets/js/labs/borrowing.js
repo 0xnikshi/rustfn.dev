@@ -532,3 +532,335 @@ fn main() {
     },
   ],
 });
+
+{
+/* ------------------------------------------------------------------ elision */
+const elText = () => hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11");
+const elTitle = (s = "live") => hp("h2", "heap bytes", '"Notes: draft"', "len 12 · cap 12", s);
+const elSep = (s = "live") => hp("h3", "heap bytes", '": "', "len 2 · cap 2", s);
+const elLine = (s = "live") => hp("h1", "heap bytes", '"cmd:run"', "len 7 · cap 7", s);
+const elPrefix = (s = "live") => hp("h2", "heap bytes", '"cmd:"', "len 4 · cap 4", s);
+
+RF.lab({
+  id: "elision", cat: "borrowing", title: "Lifetime elision: when you can skip 'a",
+  q: "`fn trim_prefix(s: &str, prefix: &str) -> &str` always returns part of `s`. Does it compile without lifetime annotations?",
+  opts: ["Yes, rustc sees from the body that the result comes from `s`", "No: with two reference inputs and no `&self`, rustc won't guess which one the output borrows", "Yes, the output gets the shorter of the two lifetimes"],
+  ans: 1,
+  why: "Elision only looks at the signature, never the body. One reference input, or a `&self` method, gives an obvious answer. Two plain reference inputs don't, so rustc asks you with E0106 instead of guessing.",
+  key: "You can skip `'a` when there is one input reference or a `&self`. Otherwise, name which input the output borrows from.",
+  explain: `<p>Every reference has a lifetime, but most signatures don't spell it out. The compiler fills them in with three <b>elision rules</b>:</p>
+<ul><li>Each input reference gets its own lifetime.</li><li>If there is exactly <b>one</b> input lifetime, the output gets it: <code>fn first_word(s: &amp;str) -&gt; &amp;str</code>.</li><li>If one input is <code>&amp;self</code> or <code>&amp;mut self</code>, the output gets <code>self</code>'s lifetime, however many other inputs there are.</li></ul>
+<p>In <b>Works</b>, follow the arrows: <code>w</code> points into <code>text</code>'s buffer, and <code>h</code> points into <code>doc</code>'s title, not into <code>sep</code>. In <b>Broken</b>, none of the rules decides, so rustc reports E0106 and draws <code>rest</code> with two possible targets.</p>
+<p><b>Fixed</b> annotates only <code>s</code>: <code>fn trim_prefix&lt;'a&gt;(s: &amp;'a str, prefix: &amp;str) -&gt; &amp;'a str</code>. Unlike <code>longest</code> in the Lifetime parameters lab, <code>prefix</code> is left out of <code>'a</code>, so it can be dropped while <code>rest</code> is still in use. rustc's own help puts <code>'a</code> on both inputs. That compiles too, but this <code>main</code> would then fail with E0597.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Doc {
+    title: String,
+}
+
+impl Doc {
+    fn head(&self, sep: &str) -> &str {
+        self.title.split(sep).next().unwrap()
+    }
+}
+
+fn first_word(s: &str) -> &str {
+    s.split(' ').next().unwrap()
+}
+
+fn main() {
+    let text = String::from("hello world");
+    let w = first_word(&text);
+    println!("{w}");
+    let doc = Doc { title: String::from("Notes: draft") };
+    let sep = String::from(": ");
+    let h = doc.head(&sep);
+    println!("{h}");
+}`,
+      steps: [
+        S(16, [f("main", [v("text", "String", "own", null, "h1")])], [elText()]),
+        S(12, [f("first_word", [v("s", "&str", "ref", "ptr +0 · len 11", "h1")]), f("main", [v("text", "String", "own", null, "h1")])], [elText()],
+          { n: "One reference in, one reference out. Rule 2: the output gets the input's lifetime, so rustc reads this as `fn first_word<'a>(s: &'a str) -> &'a str`." }),
+        S(17, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "ref", "ptr +0 · len 5 · from text", "h1")])], [elText()],
+          { n: "`w` points into `text`'s buffer, and the compiler knows it: `text` stays borrowed while `w` is in use." }),
+        S(18, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "ref", "ptr +0 · len 5 · from text", "h1")])], [elText()],
+          { o: "hello", n: "Last use of `w`, so the borrow of `text` ends here." }),
+        S(19, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "end", "borrow over"), v("doc", "Doc", "own", "Doc { title }", "h2")])], [elText(), elTitle()]),
+        S(20, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "end", "borrow over"), v("doc", "Doc", "own", "Doc { title }", "h2"), v("sep", "String", "own", null, "h3")])], [elText(), elTitle(), elSep()]),
+        S(7, [f("Doc::head", [v("self", "&Doc", "ref", null, "@main.doc"), v("sep", "&str", "ref", "ptr +0 · len 2", "h3")]), f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "end", "borrow over"), v("doc", "Doc", "own", "Doc { title }", "h2"), v("sep", "String", "own", null, "h3")])], [elText(), elTitle(), elSep()],
+          { n: "Two input references this time, but one is `&self`. Rule 3: the output borrows from `self`. `sep` only gets its own lifetime, unrelated to the result." }),
+        S(21, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "end", "borrow over"), v("doc", "Doc", "own", "Doc { title }", "h2"), v("sep", "String", "own", null, "h3"), v("h", "&str", "ref", "ptr +0 · len 5 · from doc", "h2")])], [elText(), elTitle(), elSep()],
+          { n: "`h` points into `doc`'s title, exactly what rule 3 promised. `sep` could be dropped now and `h` would still be fine." }),
+        S(22, [f("main", [v("text", "String", "own", null, "h1"), v("w", "&str", "end", "borrow over"), v("doc", "Doc", "own", "Doc { title }", "h2"), v("sep", "String", "own", null, "h3"), v("h", "&str", "ref", "ptr +0 · len 5 · from doc", "h2")])], [elText(), elTitle(), elSep()],
+          { o: "Notes" }),
+        S(23, [f("main", [v("text", "String", "dropped"), v("w", "&str", "dropped"), v("doc", "Doc", "dropped"), v("sep", "String", "dropped"), v("h", "&str", "dropped")])], [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11", "freed"), elTitle("freed"), elSep("freed")],
+          { n: "Everything is dropped in reverse order. Only the three owners free buffers." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn trim_prefix(s: &str, prefix: &str) -> &str {
+    s.strip_prefix(prefix).unwrap_or(s)
+}
+
+fn main() {
+    let line = String::from("cmd:run");
+    let rest;
+    {
+        let prefix = String::from("cmd:");
+        rest = trim_prefix(&line, &prefix);
+    }
+    println!("{rest}");
+}`,
+      err: {
+        kind: "compile", lines: [1],
+        text: `error[E0106]: missing lifetime specifier
+ --> src/main.rs:1:42
+  |
+1 | fn trim_prefix(s: &str, prefix: &str) -> &str {
+  |                   ----          ----     ^ expected named lifetime parameter
+  |
+  = help: this function's return type contains a borrowed value, but the signature does not say whether it is borrowed from \`s\` or \`prefix\``,
+      },
+      steps: [
+        S(9, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "uninit"), v("prefix", "String", "own", null, "h2")])], [elLine(), elPrefix()]),
+        S(10, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "bad", "from line or prefix?", "h1 h2"), v("prefix", "String", "own", null, "h2")])], [elLine(), elPrefix()],
+          { n: "Rule 1 gives `s` and `prefix` two separate lifetimes. There are two of them and no `&self`, so rules 2 and 3 don't apply. The output could borrow from either input, so rustc stops with E0106 at line 1." }),
+        S(11, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "bad", "from line or prefix?", "h1 h2"), v("prefix", "String", "dropped")])], [elLine(), elPrefix("freed")],
+          { n: "Why it matters: `prefix` is dropped here. If `rest` borrowed from it, line 12 would read freed memory. The body happens to return part of `s`, but elision never reads the body." }),
+      ],
+    },
+    {
+      id: "fixed", name: "Fixed",
+      code: `fn trim_prefix<'a>(s: &'a str, prefix: &str) -> &'a str {
+    s.strip_prefix(prefix).unwrap_or(s)
+}
+
+fn main() {
+    let line = String::from("cmd:run");
+    let rest;
+    {
+        let prefix = String::from("cmd:");
+        rest = trim_prefix(&line, &prefix);
+    }
+    println!("{rest}");
+}`,
+      steps: [
+        S(6, [f("main", [v("line", "String", "own", null, "h1")])], [elLine()]),
+        S(7, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "uninit")])], [elLine()]),
+        S(9, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "uninit"), v("prefix", "String", "own", null, "h2")])], [elLine(), elPrefix()]),
+        S(2, [f("trim_prefix", [v("s", "&'a str", "ref", "ptr +0 · len 7", "h1"), v("prefix", "&str", "ref", "ptr +0 · len 4", "h2")]), f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "uninit"), v("prefix", "String", "own", null, "h2")])], [elLine(), elPrefix()],
+          { n: "Only `s` carries `'a`. `prefix` keeps its own elided lifetime, which the output doesn't depend on." }),
+        S(10, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "ref", "ptr +4 · len 3 · from line", "h1"), v("prefix", "String", "own", null, "h2")])], [elLine(), elPrefix()],
+          { n: "`rest` borrows `line` only: 3 bytes starting 4 bytes into its buffer." }),
+        S(11, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "ref", "ptr +4 · len 3 · from line", "h1"), v("prefix", "String", "dropped")])], [elLine(), elPrefix("freed")],
+          { n: "`prefix` is dropped while `rest` is still needed. That's fine, because the signature says `rest` doesn't borrow it." }),
+        S(12, [f("main", [v("line", "String", "own", null, "h1"), v("rest", "&str", "ref", "ptr +4 · len 3 · from line", "h1")])], [elLine()],
+          { o: "run" }),
+        S(13, [f("main", [v("line", "String", "dropped"), v("rest", "&str", "dropped")])], [elLine("freed")]),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ 'static */
+const stLit = () => hp("s1", "static str", '"hi"', "in the binary, never freed");
+const stName = (s = "live") => hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", s);
+const stBoxA = (s = "live") => hp("h2", "&str", "(ptr, len 2)", "Box contents · 16 bytes", s, s === "live" ? "s1" : undefined);
+const stBoxB = (s = "live") => hp("h3", "String", "(ptr, len 6, cap 6)", "Box contents · 24 bytes", s, s === "live" ? "h1" : undefined);
+
+RF.lab({
+  id: "static-bound", cat: "borrowing", title: "'static: two meanings",
+  q: "`keep` requires `T: 'static`. Can you pass it a `String` that `main` creates and that is freed at the end of `main`?",
+  opts: ["No: `'static` means the value must live until the program ends", "Yes: `T: 'static` means `T` holds no short-lived borrows, and an owned `String` holds none", "Only if you write `String::from(...).leak()`"],
+  ans: 1,
+  why: "As a bound, `'static` is a rule about the *type*: it may not contain references that could expire. `String` owns its bytes, so it qualifies even though the value itself is dropped later. `&name` does not, because it borrows a local.",
+  key: "`&'static T` is a reference valid forever. `T: 'static` only means the type has no borrows that could expire.",
+  explain: `<p><code>'static</code> shows up in two places, and they mean different things.</p>
+<ul><li><code>&amp;'static str</code> is a <b>reference</b> that is valid until the program ends. A string literal like <code>"hi"</code> is baked into the compiled binary and never freed, so a reference to it is <code>'static</code>.</li><li><code>T: 'static</code> is a <b>bound</b> on a type: <code>T</code> must not borrow anything that could go away. Owned types like <code>String</code>, <code>Vec&lt;i32&gt;</code> or <code>i32</code> satisfy it, and so does <code>&amp;'static str</code>.</li></ul>
+<p><code>keep</code> returns a <code>Box&lt;dyn Debug&gt;</code>, which means <code>Box&lt;dyn Debug + 'static&gt;</code>: the box may be kept around for any length of time, so whatever goes in can't hold a short borrow. <code>thread::spawn</code> has the same bound for the same reason.</p>
+<p>In <b>Broken</b>, <code>&amp;name</code> borrows a local. To be <code>'static</code>, that borrow would have to outlive <code>main</code>, so rustc reports E0597. Fix it by passing the <code>String</code> itself (move it in) or a clone.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt::Debug;
+
+fn keep<T: Debug + 'static>(t: T) -> Box<dyn Debug> {
+    Box::new(t)
+}
+
+fn main() {
+    let greeting: &'static str = "hi";
+    let name = String::from("ferris");
+    let a = keep(greeting);
+    let b = keep(name);
+    println!("{a:?} {b:?}");
+}`,
+      steps: [
+        S(8, [f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1")])], [stLit()],
+          { n: "`\"hi\"` is not on the heap. Its bytes are part of the program file and stay loaded until the process exits, so the reference is valid forever." }),
+        S(9, [f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "own", null, "h1")])], [stLit(), stName()]),
+        S(4, [f("keep", [v("t", "&'static str", "ref", "ptr · len 2", "s1")]), f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "own", null, "h1")])], [stLit(), stName()],
+          { n: "`T = &'static str`. Its only borrow lasts forever, so `T: 'static` holds." }),
+        S(10, [f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "own", null, "h1"), v("a", "Box<dyn Debug>", "own", null, "h2")])], [stLit(), stName(), stBoxA()],
+          { n: "The box copied the 16-byte reference onto the heap. It still points at the literal in the binary." }),
+        S(4, [f("keep", [v("t", "String", "own", null, "h1")]), f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "moved", "moved → keep"), v("a", "Box<dyn Debug>", "own", null, "h2")])], [stLit(), stName(), stBoxA()],
+          { n: "`T = String`. It holds no references at all, so `T: 'static` holds too, even though this `String` will be freed at the end of `main`. The bound is about borrows, not about how long the value lives." }),
+        S(11, [f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "moved", "moved → keep"), v("a", "Box<dyn Debug>", "own", null, "h2"), v("b", "Box<dyn Debug>", "own", null, "h3")])], [stLit(), stName(), stBoxA(), stBoxB()],
+          { n: "The 24-byte `String` header moved into the box. The text bytes stayed where they were: `b` now owns them through the box." }),
+        S(12, [f("main", [v("greeting", "&'static str", "ref", "ptr · len 2", "s1"), v("name", "String", "moved", "moved → keep"), v("a", "Box<dyn Debug>", "own", null, "h2"), v("b", "Box<dyn Debug>", "own", null, "h3")])], [stLit(), stName(), stBoxA(), stBoxB()],
+          { o: '"hi" "ferris"' }),
+        S(13, [f("main", [v("greeting", "&'static str", "dropped"), v("name", "String", "moved", "moved → keep"), v("a", "Box<dyn Debug>", "dropped"), v("b", "Box<dyn Debug>", "dropped")])], [stLit(), stName("freed"), stBoxA("freed"), stBoxB("freed")],
+          { n: "`b` frees the `String` and its box, `a` frees its box. The literal `\"hi\"` is never freed: it is part of the program." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::fmt::Debug;
+
+fn keep<T: Debug + 'static>(t: T) -> Box<dyn Debug> {
+    Box::new(t)
+}
+
+fn main() {
+    let name = String::from("ferris");
+    let a = keep(&name);
+    println!("{a:?}");
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0597]: \`name\` does not live long enough
+  --> src/main.rs:9:18
+   |
+8  |     let name = String::from("ferris");
+   |         ---- binding \`name\` declared here
+9  |     let a = keep(&name);
+   |             -----^^^^^-
+   |             |    |
+   |             |    borrowed value does not live long enough
+   |             argument requires that \`name\` is borrowed for \`'static\`
+10 |     println!("{a:?}");
+11 | }
+   | - \`name\` dropped here while still borrowed`,
+      },
+      steps: [
+        S(8, [f("main", [v("name", "String", "own", null, "h1")])], [stName()]),
+        S(9, [f("main", [v("name", "String", "own", null, "h1"), v("a", "Box<dyn Debug>", "bad", "holds &name", "h2")])], [stName(), hp("h2", "&String", "(ptr)", "Box contents · 8 bytes", "live", "@name")],
+          { n: "`T = &String`, a borrow of the local `name`. For `T: 'static`, that borrow would have to last forever, but `name` is freed when `main` returns. rustc reports E0597." }),
+        S(11, [f("main", [v("name", "String", "dropped"), v("a", "Box<dyn Debug>", "bad", "holds &name")])], [stName("freed"), hp("h2", "&String", "(ptr)", "Box contents · 8 bytes", "live")],
+          { n: "Here `a` happens to be dropped too, but `keep`'s signature allows it to store the box anywhere, for any length of time. Fix: `keep(name)` or `keep(name.clone())`." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ reborrow */
+const rbBuf = (val, m) => hp("h1", "[i32]", val, m);
+
+RF.lab({
+  id: "reborrow", cat: "borrowing", title: "Reborrowing &mut",
+  q: "`r: &mut Vec<i32>` is passed to a generic `fn show<T: Debug>(t: T)`. Can you call `r.push(3)` afterwards?",
+  opts: ["Yes, passing a reference never moves anything", "No: `&mut` isn't `Copy`, and for a generic `T` the compiler moves `r` instead of reborrowing it", "Yes, but only if `show` doesn't modify the vector"],
+  ans: 1,
+  why: "When a parameter's type is `&mut _`, the compiler quietly passes `&mut *r`, a fresh short borrow. When the parameter is a generic `T`, it doesn't know a reference is wanted, so it moves `r`. A moved `&mut` can't be used again: E0382.",
+  key: "`&mut` references are moved, not copied. Calls to `&mut` parameters reborrow implicitly. For generics, write `&mut *r` yourself.",
+  explain: `<p>A <code>&amp;mut T</code> must be unique, so it can't be <code>Copy</code>. Then how can <code>add(r, 2); add(r, 3);</code> use <code>r</code> twice? Because the compiler rewrites each call to <code>add(&amp;mut *r, 2)</code>: a <b>reborrow</b>. It creates a new <code>&amp;mut</code> to the same vector that lasts only for the call. While it is alive, <code>r</code> is on hold. When the call returns, <code>r</code> is usable again.</p>
+<p>That implicit reborrow only happens when the parameter type is already known to be <code>&amp;mut _</code>. For <code>fn show&lt;T&gt;(t: T)</code>, <code>T</code> is inferred as <code>&amp;mut Vec&lt;i32&gt;</code> and <code>r</code> is moved in, like a <code>String</code> would be. Using <code>r</code> afterwards is E0382.</p>
+<p>The fix is to write the reborrow yourself: <code>show(&amp;mut *r)</code>. Watch the <b>Fixed</b> variant: the short-lived <code>t</code> points at <code>nums</code>, and <code>r</code> comes back when <code>show</code> returns.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn add(v: &mut Vec<i32>, x: i32) {
+    v.push(x);
+}
+
+fn main() {
+    let mut nums = vec![1];
+    let r = &mut nums;
+    add(r, 2);
+    add(r, 3);
+    println!("{r:?}");
+}`,
+      steps: [
+        S(6, [f("main", [v("nums", "Vec<i32>", "own", null, "h1")])], [rbBuf("[1]", "len 1 · cap 1")]),
+        S(7, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1]", "len 1 · cap 1")],
+          { n: "`r` is the only way to reach `nums` while it's alive." }),
+        S(2, [f("add", [v("v", "&mut Vec<i32>", "mut", "&mut *r", "@main.nums"), v("x", "i32", "val", "2")]), f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", "on hold", "@nums")])], [rbBuf("[1]", "len 1 · cap 1")],
+          { n: "`r` is not moved into `v`. The compiler passes `&mut *r`: a new, shorter `&mut` to the same vector. `r` is on hold until it ends." }),
+        S(8, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2, _, _]", "len 2 · cap 4")],
+          { n: "`add` returned, the reborrow ended, and `r` is usable again." }),
+        S(2, [f("add", [v("v", "&mut Vec<i32>", "mut", "&mut *r", "@main.nums"), v("x", "i32", "val", "3")]), f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", "on hold", "@nums")])], [rbBuf("[1, 2, _, _]", "len 2 · cap 4")],
+          { n: "Second call, second reborrow. Same pattern." }),
+        S(9, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2, 3, _]", "len 3 · cap 4")]),
+        S(10, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2, 3, _]", "len 3 · cap 4")],
+          { o: "[1, 2, 3]" }),
+        S(11, [f("main", [v("nums", "Vec<i32>", "dropped"), v("r", "&mut Vec<i32>", "dropped")])], [hp("h1", "[i32]", "[1, 2, 3, _]", "len 3 · cap 4", "freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::fmt::Debug;
+
+fn show<T: Debug>(t: T) {
+    println!("{t:?}");
+}
+
+fn main() {
+    let mut nums = vec![1, 2];
+    let r = &mut nums;
+    show(r);
+    r.push(3);
+    println!("{r:?}");
+}`,
+      err: {
+        kind: "compile", lines: [11],
+        text: `error[E0382]: borrow of moved value: \`r\`
+  --> src/main.rs:11:5
+   |
+9  |     let r = &mut nums;
+   |         - move occurs because \`r\` has type \`&mut Vec<i32>\`, which does not implement the \`Copy\` trait
+10 |     show(r);
+   |          - value moved here
+11 |     r.push(3);
+   |     ^ value borrowed here after move`,
+      },
+      steps: [
+        S(8, [f("main", [v("nums", "Vec<i32>", "own", null, "h1")])], [rbBuf("[1, 2]", "len 2 · cap 2")]),
+        S(9, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2]", "len 2 · cap 2")]),
+        S(4, [f("show", [v("t", "&mut Vec<i32>", "mut", null, "@main.nums")]), f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "moved", "moved → show")])], [rbBuf("[1, 2]", "len 2 · cap 2")],
+          { n: "`T` is inferred as `&mut Vec<i32>`. The parameter isn't written as `&mut _`, so no implicit reborrow: `r` itself is moved into `t`." }),
+        S(11, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "bad", "moved → show")])], [rbBuf("[1, 2]", "len 2 · cap 2")],
+          { n: "`r` was moved and `&mut` isn't `Copy`, so it can't be used again: E0382. Fix: `show(&mut *r)`." }),
+      ],
+    },
+    {
+      id: "fixed", name: "Fixed",
+      code: `use std::fmt::Debug;
+
+fn show<T: Debug>(t: T) {
+    println!("{t:?}");
+}
+
+fn main() {
+    let mut nums = vec![1, 2];
+    let r = &mut nums;
+    show(&mut *r);
+    r.push(3);
+    println!("{r:?}");
+}`,
+      steps: [
+        S(8, [f("main", [v("nums", "Vec<i32>", "own", null, "h1")])], [rbBuf("[1, 2]", "len 2 · cap 2")]),
+        S(9, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2]", "len 2 · cap 2")]),
+        S(4, [f("show", [v("t", "&mut Vec<i32>", "mut", "&mut *r", "@main.nums")]), f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", "on hold", "@nums")])], [rbBuf("[1, 2]", "len 2 · cap 2")],
+          { o: "[1, 2]", n: "`&mut *r` makes a new `&mut` to the vector `r` points at. `t` gets that one, and `r` stays in `main`, on hold." }),
+        S(11, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2, 3, _]", "len 3 · cap 4")],
+          { n: "`show` returned, so the reborrow is over and `r` can be used again." }),
+        S(12, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("r", "&mut Vec<i32>", "mut", null, "@nums")])], [rbBuf("[1, 2, 3, _]", "len 3 · cap 4")],
+          { o: "[1, 2, 3]" }),
+        S(13, [f("main", [v("nums", "Vec<i32>", "dropped"), v("r", "&mut Vec<i32>", "dropped")])], [hp("h1", "[i32]", "[1, 2, 3, _]", "len 3 · cap 4", "freed")]),
+      ],
+    },
+  ],
+});
+}

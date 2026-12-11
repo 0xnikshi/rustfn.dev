@@ -356,3 +356,141 @@ RF.lab({
     },
   ],
 });
+
+
+{
+const fnHeap = (st = "live") => [hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", st)];
+const fnMain = (count, greet, extra = []) => f("main", [v("name", "String", "own", null, "h1"), v("count", "i32", "val", count), greet, ...extra]);
+const greetRef = v("greet", "closure: Fn", "ref", "{ &name }", "@name");
+const greetEnd = v("greet", "closure: Fn", "end", "borrow over");
+RF.lab({
+  id: "fn-traits", cat: "closures", title: "Fn, FnMut and FnOnce",
+  q: "`bye` moves the captured `name` out of its body. Can you pass it to `fn call_twice<F: Fn()>(f: F)`?",
+  opts: ["Yes: any closure with no arguments fits `Fn()`", "No: `bye` only implements `FnOnce`, and `call_twice` asks for `Fn`", "Yes, but it panics on the second call"],
+  ans: 1,
+  why: "The compiler decides which of `Fn`, `FnMut` and `FnOnce` a closure implements from what its body does. Moving `name` out can only happen once, so `bye` is `FnOnce` only. `call_twice` promises to call `f` twice, so its bound is `Fn`, and the call is rejected with E0525.",
+  key: "`Fn` can be called through `&`, `FnMut` through `&mut`, `FnOnce` by value. A function's bound says which calls it will make: `Fn` is the strictest for the closure, `FnOnce` the loosest.",
+  explain: `<p>The <b>What closures capture</b> lab showed how a closure picks what to store. This one is about the other side: the bound a function puts on the closures it accepts. Each trait matches one way of calling:</p>
+<ul><li><code>Fn</code>: called through <code>&amp;self</code>, so it can only read its captures. <code>greet</code> stores <code>&amp;name</code>.</li><li><code>FnMut</code>: called through <code>&amp;mut self</code>, so it may change its captures. That's why <code>call_twice_mut</code> takes <code>mut f</code>: calling <code>f</code> borrows it mutably.</li><li><code>FnOnce</code>: called by value, consuming the closure. <code>bye</code> stores the <code>String</code> itself and gives it away inside its body.</li></ul>
+<p>They nest: every <code>Fn</code> closure is also <code>FnMut</code> and <code>FnOnce</code>, and every <code>FnMut</code> is also <code>FnOnce</code>. So pick the loosest bound your function can live with. <code>call_once</code> calls <code>f</code> once, so <code>FnOnce</code> lets it accept all three closures. <code>call_twice</code> needs <code>Fn</code> and accepts only <code>greet</code>.</p>
+<p>Notice that <code>greet</code> is passed by value twice. A closure that captures only shared references is <code>Copy</code>, so passing it copies the one pointer it holds.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn call_twice<F: Fn()>(f: F) {
+    f();
+    f();
+}
+
+fn call_twice_mut<F: FnMut()>(mut f: F) {
+    f();
+    f();
+}
+
+fn call_once<F: FnOnce()>(f: F) {
+    f();
+}
+
+fn main() {
+    let name = String::from("ferris");
+    let mut count = 0;
+    let greet = || println!("hi {name}");
+    call_twice(greet);
+    call_once(greet);
+    call_twice_mut(|| count += 1);
+    println!("count {count}");
+    let bye = || {
+        let s = name;
+        println!("bye {s}");
+    };
+    call_once(bye);
+}`,
+      steps: [
+        S(16, [f("main", [v("name", "String", "own", null, "h1")])], fnHeap()),
+        S(17, [f("main", [v("name", "String", "own", null, "h1"), v("count", "i32", "val", "0")])], fnHeap()),
+        S(18, [fnMain("0", greetRef)], fnHeap(),
+          { n: "`greet` is a value with one field, `&name`. Its body only reads `name`, so it implements `Fn`, and with it `FnMut` and `FnOnce`." }),
+        S(2, [f("call_twice", [v("f", "closure: Fn", "ref", "{ &name }", "@main.name")]), fnMain("0", greetRef)], fnHeap(),
+          { o: "hi ferris", n: "`greet` is copied into `f`: a closure holding only shared references is `Copy`. `F: Fn()` lets `call_twice` call `f` through a shared reference, as often as it likes." }),
+        S(3, [f("call_twice", [v("f", "closure: Fn", "ref", "{ &name }", "@main.name")]), fnMain("0", greetRef)], fnHeap(),
+          { o: "hi ferris" }),
+        S(12, [f("call_once", [v("f", "closure: Fn", "ref", "{ &name }", "@main.name")]), fnMain("0", greetRef)], fnHeap(),
+          { o: "hi ferris", n: "`call_once` asks only for `FnOnce`, and an `Fn` closure qualifies. `greet` is still usable here because the first call got a copy. This is its last use." }),
+        S(7, [f("call_twice_mut", [v("f", "closure: FnMut", "mut", "{ &mut count }", "@main.count")]), fnMain("1", greetEnd)], fnHeap(),
+          { n: "This closure changes `count`, so its field is `&mut count` and it is `FnMut`. Each call borrows `f` mutably, which is why the parameter is `mut f`." }),
+        S(8, [f("call_twice_mut", [v("f", "closure: FnMut", "mut", "{ &mut count }", "@main.count")]), fnMain("2", greetEnd)], fnHeap(),
+          { n: "A second call through the same `&mut count`: `count` is 2." }),
+        S(22, [fnMain("2", greetEnd)], fnHeap(), { o: "count 2", n: "`f` was dropped when `call_twice_mut` returned, so the exclusive borrow is over and `main` can read `count`." }),
+        S(23, [f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "own", "{ name: String }", "h1")])], fnHeap(),
+          { n: "`bye` moves `name` out in its body, so it has to own it: its field is the `String` itself. A closure that gives away what it owns can run only once, so it implements `FnOnce` and nothing else." }),
+        S(24, [f("bye (closure)", [v("s", "String", "own", null, "h1")]), f("call_once", [v("f", "closure: FnOnce", "moved", "consumed")]), f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "moved", "moved → call_once")])], fnHeap(),
+          { n: "`call_once` calls `f` by value, which consumes the closure. Inside, `let s = name` moves the `String` out of it." }),
+        S(25, [f("bye (closure)", [v("s", "String", "own", null, "h1")]), f("call_once", [v("f", "closure: FnOnce", "moved", "consumed")]), f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "moved", "moved → call_once")])], fnHeap(),
+          { o: "bye ferris" }),
+        S(26, [f("bye (closure)", [v("s", "String", "dropped")]), f("call_once", [v("f", "closure: FnOnce", "moved", "consumed")]), f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "moved", "moved → call_once")])], fnHeap("freed"),
+          { n: "`s` goes out of scope at the end of the closure body and frees the buffer. A second call would have no `String` left, which is exactly what `FnOnce` rules out." }),
+        S(28, [f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "dropped"), v("bye", "closure: FnOnce", "moved", "moved → call_once")])], fnHeap("freed"),
+          { n: "Nothing left to free in `main`: `name` moved into `bye`, and `bye` was consumed." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn call_twice<F: Fn()>(f: F) {
+    f();
+    f();
+}
+
+fn call_twice_mut<F: FnMut()>(mut f: F) {
+    f();
+    f();
+}
+
+fn call_once<F: FnOnce()>(f: F) {
+    f();
+}
+
+fn main() {
+    let name = String::from("ferris");
+    let mut count = 0;
+    let greet = || println!("hi {name}");
+    call_twice(greet);
+    call_once(greet);
+    call_twice_mut(|| count += 1);
+    println!("count {count}");
+    let bye = || {
+        let s = name;
+        println!("bye {s}");
+    };
+    call_twice(bye);
+}`,
+      err: {
+        kind: "compile", lines: [23, 27],
+        text: `error[E0525]: expected a closure that implements the \`Fn\` trait, but this closure only implements \`FnOnce\`
+  --> src/main.rs:23:15
+   |
+23 |     let bye = || {
+   |               ^^ this closure implements \`FnOnce\`, not \`Fn\`
+24 |         let s = name;
+   |                 ---- closure is \`FnOnce\` because it moves the variable \`name\` out of its environment
+...
+27 |     call_twice(bye);
+   |     ---------- --- the requirement to implement \`Fn\` derives from here
+   |     |
+   |     required by a bound introduced by this call
+   |
+note: required by a bound in \`call_twice\`
+  --> src/main.rs:1:18
+   |
+ 1 | fn call_twice<F: Fn()>(f: F) {
+   |                  ^^^^ required by this bound in \`call_twice\``,
+      },
+      steps: [
+        S(23, [f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "own", "{ name: String }", "h1")])], fnHeap(),
+          { n: "As before, `bye` owns the `String` and gives it away when called, so it is `FnOnce` only." }),
+        S(27, [f("call_twice", [v("f", "closure: FnOnce", "bad", "needs Fn", "h1")]), f("main", [v("name", "String", "moved", "moved → bye"), v("count", "i32", "val", "2"), greetEnd, v("bye", "closure: FnOnce", "moved", "moved → call_twice")])], fnHeap(),
+          { n: "`call_twice` calls `f` twice. The first call would move the `String` out and free it, and the second would have nothing to give away. The `F: Fn()` bound states that requirement, and `bye` doesn't meet it. Pass it to `call_once`, or make the body `let s = name.clone();` so it only reads `name`." }),
+      ],
+    },
+  ],
+});
+}

@@ -323,3 +323,127 @@ help: ensure that all possible cases are being handled by adding a match arm wit
     },
   ],
 });
+
+
+{
+const qMain = (s, extra = []) => f("main", [v("s", "&str", "ref", s), ...extra]);
+RF.lab({
+  id: "question-from", cat: "patterns", title: "How ? converts errors: From",
+  q: "`parse_age` returns `Result<i32, AppError>`, but `s.parse::<i32>()` fails with a `ParseIntError`. Why does `?` still compile?",
+  opts: ["`?` throws away the error type and returns a generic error", "`?` calls `From::from` on the error, and `impl From<ParseIntError> for AppError` tells it how to convert", "Rust converts between any two error types automatically"],
+  ans: 1,
+  why: "On an `Err(e)`, `?` returns `Err(From::from(e))`, not `Err(e)`. The compiler looks for an `impl From<ParseIntError> for AppError` to turn the error into the function's error type. Without that impl there's no conversion, and the code doesn't compile.",
+  key: "`?` converts the error with `From::from` on the way out. Write one `impl From<TheirError> for YourError` and every `?` on that error type just works.",
+  explain: `<p>The <b>Errors as values</b> lab showed that <code>?</code> returns early on an <code>Err</code>. It does one more thing on the way out: it calls <code>From::from</code> on the error. The full expansion of <code>s.parse::&lt;i32&gt;()?</code> is roughly:</p>
+<p><code>match s.parse::&lt;i32&gt;() { Ok(v) =&gt; v, Err(e) =&gt; return Err(From::from(e)) }</code></p>
+<ul><li>Here <code>e</code> is a <code>ParseIntError</code>, but the function must return an <code>AppError</code>. The compiler picks <code>impl From&lt;ParseIntError&gt; for AppError</code>, so the call runs your <code>from</code>, which wraps the error in <code>AppError::BadNumber</code>. In the Memory view you can see that frame open at line 10.</li><li>Errors that are already an <code>AppError</code>, like <code>Negative</code>, need no conversion. Every type has <code>impl From&lt;T&gt; for T</code>, which returns the value unchanged.</li></ul>
+<p>This is how one error enum collects failures from several libraries: one <code>From</code> impl per source error, and plain <code>?</code> everywhere. In the <b>Broken</b> variant the impl is gone, so <code>?</code> has no way to turn a <code>ParseIntError</code> into an <code>AppError</code>: error E0277.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::num::ParseIntError;
+
+enum AppError {
+    BadNumber(ParseIntError),
+    Negative(i32),
+}
+
+impl From<ParseIntError> for AppError {
+    fn from(e: ParseIntError) -> Self {
+        AppError::BadNumber(e)
+    }
+}
+
+fn parse_age(s: &str) -> Result<i32, AppError> {
+    let n = s.parse::<i32>()?;
+    if n < 0 {
+        return Err(AppError::Negative(n));
+    }
+    Ok(n)
+}
+
+fn main() {
+    for s in ["42", "-5", "4x2"] {
+        match parse_age(s) {
+            Ok(n) => println!("age {n}"),
+            Err(AppError::Negative(n)) => println!("negative: {n}"),
+            Err(AppError::BadNumber(e)) => println!("bad number: {e}"),
+        }
+    }
+}`,
+      steps: [
+        S(23, [qMain('"42"')], [], { n: "Three string literals, one per loop pass. Nothing in this program touches the heap: a `ParseIntError` is a tiny enum on the stack." }),
+        S(15, [f("parse_age", [v("s", "&str", "ref", '"42"'), v("n", "i32", "val", "42")]), qMain('"42"')], [],
+          { n: "`\"42\".parse` returns `Ok(42)`. `?` unwraps it and no error conversion happens." }),
+        S(19, [f("parse_age", [v("s", "&str", "ref", '"42"'), v("n", "i32", "val", "42")], { st: "done" }), qMain('"42"')], [],
+          { n: "`parse_age` returns `Ok(42)`." }),
+        S(25, [qMain('"42"', [v("n", "i32", "val", "42")])], [], { o: "age 42" }),
+        S(17, [f("parse_age", [v("s", "&str", "ref", '"-5"'), v("n", "i32", "val", "-5")]), qMain('"-5"')], [],
+          { n: "`\"-5\"` parses fine, so `?` passes `-5` through. Your own check rejects it: `AppError::Negative(-5)` is already an `AppError`, so it is returned as is." }),
+        S(26, [qMain('"-5"', [v("n", "i32", "val", "-5")])], [], { o: "negative: -5" }),
+        S(15, [f("parse_age", [v("s", "&str", "ref", '"4x2"'), v("n", "i32", "uninit"), v("e", "ParseIntError", "own", "{ kind: InvalidDigit }")]), qMain('"4x2"')], [],
+          { n: "`\"4x2\".parse` returns `Err(e)` with `e: ParseIntError`. But `parse_age` must return `Result<i32, AppError>`. A `ParseIntError` is the wrong type to return as is." }),
+        S(10, [f("AppError::from", [v("e", "ParseIntError", "own", "{ kind: InvalidDigit }")]), f("parse_age", [v("s", "&str", "ref", '"4x2"'), v("n", "i32", "uninit"), v("e", "ParseIntError", "moved", "moved → from")], { st: "wait" }), qMain('"4x2"')], [],
+          { n: "So `?` calls `From::from(e)`. The compiler found `impl From<ParseIntError> for AppError`, so your `from` runs. The `ParseIntError` moves into it and comes back wrapped as `AppError::BadNumber(e)`." }),
+        S(15, [f("parse_age", [v("s", "&str", "ref", '"4x2"'), v("n", "i32", "uninit", "never assigned"), v("e", "ParseIntError", "moved", "moved → from"), v("returns", "Result<i32, AppError>", "val", "Err(BadNumber({ kind: InvalidDigit }))")], { st: "done" }), qMain('"4x2"')], [],
+          { n: "Now the error has the right type, and `?` returns `Err(AppError::BadNumber(..))` from line 15. Lines 16 to 19 never run." }),
+        S(27, [qMain('"4x2"', [v("e", "ParseIntError", "own", "{ kind: InvalidDigit }")])], [],
+          { o: "bad number: invalid digit found in string", n: "`main` matches the `BadNumber` variant and gets the original `ParseIntError` back out. Its `Display` text is printed." }),
+        S(30, [f("main", [])], [], { n: "The loop is done. All three results were plain values, handled with one `match`." }),
+      ],
+    },
+    {
+      id: "broken", name: "No From impl",
+      code: `use std::num::ParseIntError;
+
+enum AppError {
+    BadNumber(ParseIntError),
+    Negative(i32),
+}
+
+fn parse_age(s: &str) -> Result<i32, AppError> {
+    let n = s.parse::<i32>()?;
+    if n < 0 {
+        return Err(AppError::Negative(n));
+    }
+    Ok(n)
+}
+
+fn main() {
+    for s in ["42", "-5", "4x2"] {
+        match parse_age(s) {
+            Ok(n) => println!("age {n}"),
+            Err(AppError::Negative(n)) => println!("negative: {n}"),
+            Err(AppError::BadNumber(e)) => println!("bad number: {e}"),
+        }
+    }
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0277]: \`?\` couldn't convert the error to \`AppError\`
+ --> src/main.rs:9:29
+  |
+8 | fn parse_age(s: &str) -> Result<i32, AppError> {
+  |                          --------------------- expected \`AppError\` because of this
+9 |     let n = s.parse::<i32>()?;
+  |               --------------^ the trait \`From<ParseIntError>\` is not implemented for \`AppError\`
+  |               |
+  |               this can't be annotated with \`?\` because it has type \`Result<_, ParseIntError>\`
+  |
+note: \`AppError\` needs to implement \`From<ParseIntError>\`
+ --> src/main.rs:3:1
+  |
+3 | enum AppError {
+  | ^^^^^^^^^^^^^
+  = note: the question mark operation (\`?\`) implicitly performs a conversion on the error value using the \`From\` trait`,
+      },
+      steps: [
+        S(9, [f("parse_age", [v("s", "&str", "ref", '"4x2"'), v("n", "i32", "uninit"), v("e", "ParseIntError", "bad", "From::from(e) → AppError?")]), f("main", [v("s", "&str", "ref", '"4x2"')])], [],
+          { n: "On an `Err(e)`, `?` would call `From::from(e)` to get an `AppError`. There's no `impl From<ParseIntError> for AppError`, so rustc has nothing to call and rejects the line. Add the impl, or convert by hand with `.map_err(AppError::BadNumber)?`." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ deref coercion */
+}

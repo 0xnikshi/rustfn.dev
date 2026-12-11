@@ -5,7 +5,7 @@
 // through the local rustfn-runner and compares against the lab's expectations.
 const fs = require("fs"), vm = require("vm"), http = require("http"), https = require("https"), path = require("path");
 const LABS = path.join(__dirname, "../assets/js/labs/");
-const ALL = ["ownership.js", "borrowing.js", "traits.js", "patterns.js", "closures.js", "smart.js", "threads.js", "async.js", "hood.js"];
+const ALL = ["basics.js", "ownership.js", "borrowing.js", "traits.js", "patterns.js", "closures.js", "smart.js", "threads.js", "async.js", "hood.js"];
 const TOKEN = process.env.RUSTFN_TOKEN;
 const RUNNER = new URL(process.env.RUSTFN_RUNNER || "http://127.0.0.1:7171");
 

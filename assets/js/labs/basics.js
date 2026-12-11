@@ -1,0 +1,301 @@
+RF.category("basics", "Foundations", "Mutability, strings and collections: the everyday rules the rest of Rust builds on.", "flask");
+
+{
+/* ------------------------------------------------------------------ mutability and shadowing */
+RF.lab({
+  id: "mut-shadow", cat: "basics", title: "Mutability and shadowing",
+  q: "`let x = 5; let x = x + 1;` compiles without `mut`. Why?",
+  opts: ["The second `let` changes `x` in place, and `let` is allowed to do that", "The second `let` creates a new variable that hides the first one", "Integers are always mutable in Rust"],
+  ans: 1,
+  why: "Every `let` creates a new variable. Reusing a name is called *shadowing*: the old variable isn't changed, the name now refers to a new one. Assigning with `x = 6` is different: it writes into the existing variable, and that needs `let mut`.",
+  key: "Variables are immutable unless declared `let mut`. A second `let` with the same name makes a new variable, which may even have a new type.",
+  explain: `<p>In Rust a variable can't change after it's set, unless you say so with <code>let mut</code>. The <b>Broken</b> variant writes <code>x = 6</code> to an immutable <code>x</code>, and rustc rejects it with E0384. Its help text suggests the fix: <code>let mut x = 5;</code>.</p>
+<p>The <b>Shadowing</b> variant never assigns. Each <code>let x</code> creates a new slot in the frame, labelled <code>x (1)</code>, <code>x (2)</code> and so on. The old one is still there but can no longer be named. Shadowing inside a <code>{ }</code> block ends with the block, so the outer <code>x</code> comes back.</p>
+<ul><li>Use <code>let mut</code> when one value changes over time, like a counter.</li><li>Use shadowing to transform a value step by step, or to change its type: <code>let spaces = spaces.len();</code> turns a <code>&amp;str</code> into a <code>usize</code>. <code>let mut</code> can't do that, because a variable's type never changes.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "let mut",
+      code: `fn main() {
+    let mut x = 5;
+    println!("x = {x}");
+    x = 6;
+    println!("x = {x}");
+}`,
+      steps: [
+        S(2, [f("main", [v("x", "i32", "val", "5")])], [],
+          { n: "`let mut` declares `x` as mutable. It is a 4-byte slot in `main`'s stack frame." }),
+        S(3, [f("main", [v("x", "i32", "val", "5")])], [], { o: "x = 5" }),
+        S(4, [f("main", [v("x", "i32", "val", "6")])], [],
+          { n: "Assignment writes 6 into the same slot. There is still only one `x`." }),
+        S(5, [f("main", [v("x", "i32", "val", "6")])], [], { o: "x = 6" }),
+        S(6, [f("main", [v("x", "i32", "end", "6")])], [],
+          { n: "`main` returns and its frame, with `x`, goes away." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let x = 5;
+    println!("x = {x}");
+    x = 6;
+    println!("x = {x}");
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0384]: cannot assign twice to immutable variable \`x\`
+ --> src/main.rs:4:5
+  |
+2 |     let x = 5;
+  |         - first assignment to \`x\`
+3 |     println!("x = {x}");
+4 |     x = 6;
+  |     ^^^^^ cannot assign twice to immutable variable
+  |
+help: consider making this binding mutable
+  |
+2 |     let mut x = 5;
+  |         +++`,
+      },
+      steps: [
+        S(2, [f("main", [v("x", "i32", "val", "5")])], [],
+          { n: "No `mut`, so `x` is immutable: it keeps the value 5 for its whole life." }),
+        S(4, [f("main", [v("x", "i32", "bad", "5, can't be assigned")])], [],
+          { n: "`x = 6` tries to write into that slot. rustc refuses with E0384 and suggests `let mut x`. The program never runs." }),
+      ],
+    },
+    {
+      id: "shadow", name: "Shadowing",
+      code: `fn main() {
+    let x = 5;
+    let x = x + 1;
+    {
+        let x = x * 2;
+        println!("inner x = {x}");
+    }
+    println!("outer x = {x}");
+    let spaces = "   ";
+    let spaces = spaces.len();
+    println!("spaces = {spaces}");
+}`,
+      steps: [
+        S(2, [f("main", [v("x (1)", "i32", "val", "5")])], [],
+          { n: "The first `x`, labelled `x (1)` here so you can tell the variables apart." }),
+        S(3, [f("main", [v("x (1)", "i32", "end", "5 · shadowed"), v("x (2)", "i32", "val", "6")])], [],
+          { n: "The right side reads the old `x` (5). Then `let` makes a **new** variable `x (2)` = 6. `x (1)` isn't changed, it just can't be named any more. No `mut` needed." }),
+        S(5, [f("main", [v("x (1)", "i32", "end", "5 · shadowed"), v("x (2)", "i32", "end", "6 · shadowed"), v("x (3)", "i32", "val", "12")])], [],
+          { n: "Inside the block, a third `x` shadows the second: 6 * 2 = 12." }),
+        S(6, [f("main", [v("x (1)", "i32", "end", "5 · shadowed"), v("x (2)", "i32", "end", "6 · shadowed"), v("x (3)", "i32", "val", "12")])], [],
+          { o: "inner x = 12" }),
+        S(7, [f("main", [v("x (1)", "i32", "end", "5 · shadowed"), v("x (2)", "i32", "val", "6"), v("x (3)", "i32", "end", "block ended")])], [],
+          { n: "The block ends and `x (3)` goes out of scope. The name `x` refers to `x (2)` again, still 6." }),
+        S(8, [f("main", [v("x (1)", "i32", "end", "5 · shadowed"), v("x (2)", "i32", "val", "6"), v("x (3)", "i32", "end", "block ended")])], [],
+          { o: "outer x = 6", n: "If line 5 had mutated `x`, this would print 12. Shadowing left the outer `x` alone." }),
+        S(9, [f("main", [v("x (2)", "i32", "val", "6"), v("spaces (1)", "&str", "ref", '"   "')])], [],
+          { n: "`spaces` is a `&str`: a pointer and length to three space characters stored in the program binary." }),
+        S(10, [f("main", [v("x (2)", "i32", "val", "6"), v("spaces (1)", "&str", "end", "shadowed"), v("spaces (2)", "usize", "val", "3")])], [],
+          { n: "Same name, **different type**: the new `spaces` is a `usize`. With `let mut spaces`, assigning `spaces = spaces.len()` would be a type error (E0308)." }),
+        S(11, [f("main", [v("x (2)", "i32", "val", "6"), v("spaces (1)", "&str", "end", "shadowed"), v("spaces (2)", "usize", "val", "3")])], [],
+          { o: "spaces = 3" }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ String, &str and UTF-8 */
+const H = (s) => hp("h1", "[u8; 6]", "[104 | 195 169 | 108 | 108 | 111]", "len 6 · cap 6 · h | é | l | l | o", s);
+RF.lab({
+  id: "string-utf8", cat: "basics", title: "String, &str and UTF-8",
+  q: "What does `\"héllo\".len()` return?",
+  opts: ["5, the number of letters", "6, the number of bytes", "10, two bytes per character"],
+  ans: 1,
+  why: "Rust strings are UTF-8. `h`, `l`, `l` and `o` take one byte each, but `é` takes two (195 169). `len()` counts bytes, so it returns 6. To count characters, use `.chars().count()`, which returns 5.",
+  key: "A `String` is a UTF-8 byte buffer on the heap. `len()` and slice ranges work in bytes, not characters.",
+  explain: `<p>A <code>String</code> owns a heap buffer of UTF-8 bytes, plus its length and capacity. A <code>&amp;str</code> borrows some of those bytes: it is a pointer and a length, with no capacity because it can't grow. <code>&amp;s</code> turns a <code>&amp;String</code> into a <code>&amp;str</code> automatically.</p>
+<p>UTF-8 uses 1 to 4 bytes per character. Watch the <b>Memory</b> tab: <code>é</code> is two bytes, 195 and 169. So byte index 1 is the middle of nothing useful, and "character number 2" can't be found without walking from the start.</p>
+<ul><li>That's why <code>s[0]</code> doesn't compile (<b>Index</b> variant): Rust won't pretend that a byte is a character.</li><li>Ranges like <code>&amp;s[0..3]</code> do compile, but they count bytes, and a range that cuts a character in half panics at runtime (<b>Bad slice</b> variant).</li><li>Use <code>.chars()</code> for characters and <code>.bytes()</code> or <code>.as_bytes()</code> for raw bytes.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let s = String::from("héllo");
+    let t: &str = &s;
+    println!("bytes: {}", s.len());
+    println!("chars: {}", t.chars().count());
+    println!("{:?}", s.as_bytes());
+    let first = t.chars().next().unwrap();
+    println!("first char: {first}");
+    println!("first 3 bytes: {}", &t[0..3]);
+}`,
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1")])], [H()],
+          { n: "`String::from` copies the text into a new heap buffer. Five characters, but six bytes: `é` is encoded as 195 169." }),
+        S(3, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1")])], [H()],
+          { n: "`t` borrows the same bytes. A `&str` is just a pointer and a length: 16 bytes on the stack, no allocation." }),
+        S(4, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1")])], [H()],
+          { o: "bytes: 6", n: "`len()` reads the stored length, which is in bytes." }),
+        S(5, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1")])], [H()],
+          { o: "chars: 5", n: "`chars()` decodes the UTF-8 from the start and yields 5 `char`s. This walks the whole string." }),
+        S(6, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1")])], [H()],
+          { o: "[104, 195, 169, 108, 108, 111]", n: "The raw bytes, exactly as they sit in the heap buffer." }),
+        S(7, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1"), v("first", "char", "val", "'h'")])], [H()],
+          { n: "A `char` is a 4-byte Unicode value, copied out of the string. It doesn't borrow anything." }),
+        S(8, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1"), v("first", "char", "val", "'h'")])], [H()],
+          { o: "first char: h" }),
+        S(9, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("t", "&str", "ref", "ptr · len 6", "h1"), v("first", "char", "val", "'h'")])], [H()],
+          { o: "first 3 bytes: hé", n: "`0..3` is a byte range. It ends right after `é`, on a character boundary, so the slice is valid: `h` plus both bytes of `é`." }),
+        S(10, [f("main", [v("s", "String", "dropped"), v("t", "&str", "end"), v("first", "char", "end")])], [H("freed")],
+          { n: "`s` owns the buffer, so dropping `s` frees it. `t` was only a borrow and frees nothing." }),
+      ],
+    },
+    {
+      id: "index", name: "Index",
+      code: `fn main() {
+    let s = String::from("héllo");
+    let c = s[0];
+    println!("{c}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0277]: the type \`str\` cannot be indexed by \`{integer}\`
+ --> src/main.rs:3:15
+  |
+3 |     let c = s[0];
+  |               ^ string indices are ranges of \`usize\`
+  |
+  = help: the trait \`SliceIndex<str>\` is not implemented for \`{integer}\`
+  = note: you can use \`.chars().nth()\` or \`.bytes().nth()\``,
+      },
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1")])], [H()]),
+        S(3, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("c", "?", "bad", "byte or char?")])], [H()],
+          { n: "Should `s[0]` be the byte 104 or the character `h`? For index 1 the byte would be half of `é`. Rust refuses to guess: `str` has no integer indexing. The error says `str` because `String` forwards indexing to `str`." }),
+      ],
+    },
+    {
+      id: "slice-panic", name: "Bad slice",
+      code: `fn main() {
+    let s = String::from("héllo");
+    println!("bytes: {}", s.len());
+    let part = &s[0..2];
+    println!("{part}");
+}`,
+      err: {
+        kind: "panic", lines: [4],
+        text: `thread 'main' panicked at src/main.rs:4:18:
+end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1")])], [H()]),
+        S(3, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1")])], [H()], { o: "bytes: 6" }),
+        S(4, [f("main", [v("s", "String", "own", "ptr · len 6 · cap 6", "h1"), v("part", "&str", "bad", "bytes 0..2 = [104 | 195]", "h1")])], [H()],
+          { n: "This compiles: byte ranges are allowed. But byte 2 is in the middle of `é` (bytes 1..3). A `&str` must always be valid UTF-8, so the slice checks the boundary at runtime." }),
+        S(4, [f("main", [v("s", "String", "dropped"), v("part", "&str", "uninit", "never created")], { st: "killed" })], [H("freed")],
+          { n: "The check fails and the program panics. Unwinding drops `s` and frees its buffer. Line 5 never runs, and the process exits with code 101." }),
+      ],
+    },
+  ],
+});
+
+/* ------------------------------------------------------------------ HashMap and entry */
+const T = (val, meta, s) => hp("h1", "hash table", val, meta, s);
+RF.lab({
+  id: "hashmap-entry", cat: "basics", title: "HashMap and the entry API",
+  q: "What does `*counts.entry(w).or_insert(0) += 1` do when `w` is already in the map?",
+  opts: ["It resets the count to 0, then adds 1", "It adds 1 to the existing count", "It panics because the key already exists"],
+  ans: 1,
+  why: "`entry(w)` looks the key up once. If it's there, `or_insert` ignores the 0 and returns a `&mut` to the existing value. If not, it inserts 0 first. Either way you get a `&mut i32`, and `*... += 1` adds to it.",
+  key: "`entry(key).or_insert(default)` gives you a `&mut` to the value, inserting the default only when the key is missing.",
+  explain: `<p>A <code>HashMap</code> stores its key-value pairs in one table on the heap. <code>HashMap::new()</code> doesn't allocate: the table appears on the first insert and grows when it fills up. When it grows, every entry moves to a new allocation.</p>
+<p>The <b>entry API</b> does "insert if missing, then update" with one lookup. Without it you'd write <code>get</code>, then <code>insert</code>, hashing the key twice.</p>
+<p>The iteration order of a <code>HashMap</code> is not the insertion order, and it changes from run to run because the hasher is seeded randomly. To print in a stable order, sort the keys first, as the <b>Works</b> variant does, or use a <code>BTreeMap</code>, which keeps its keys sorted.</p>
+<p>In the <b>Broken</b> variant, <code>apples</code> is a reference into the table. <code>insert</code> needs <code>&amp;mut stock</code> and might move the table, so rustc rejects it (E0502). Fix it by copying the value out: <code>let apples = *stock.get("apple").unwrap();</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::HashMap;
+
+fn main() {
+    let text = "red blue red green red";
+    let mut counts = HashMap::new();
+    for w in text.split_whitespace() {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    let mut words: Vec<&str> = counts.keys().copied().collect();
+    words.sort();
+    for w in words {
+        println!("{w}: {}", counts[w]);
+    }
+}`,
+      steps: (() => {
+        const text = v("text", "&str", "ref", '"red blue red green red"');
+        const M = (to) => v("counts", "HashMap<&str, i32>", "own", "3 entries", to);
+        const full = T('{ red: 3, blue: 1, green: 1 }', "3 entries · stored in hash order");
+        const W = (val, s = "live") => hp("h2", "[&str; 3]", val, "len 3 · cap 3", s);
+        return [
+          S(4, [f("main", [text])], [],
+            { n: "A string literal lives in the program binary, not on the heap. `text` is a `&str` pointing at it." }),
+          S(5, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "empty · no allocation")])], [],
+            { n: "`HashMap::new()` doesn't allocate anything yet. The key and value types are inferred from the inserts below." }),
+          S(7, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "1 entry", "h1"), v("w", "&str", "ref", '"red"')])], [T("{ red: 1 }", "1 entry · first insert allocated the table")],
+            { n: "`\"red\"` is missing, so `or_insert(0)` inserts 0 and returns `&mut` to it. `+= 1` makes it 1. This first insert allocates the table." }),
+          S(7, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "2 entries", "h1"), v("w", "&str", "ref", '"blue"')])], [T("{ red: 1, blue: 1 }", "2 entries")],
+            { n: "`\"blue\"` is new too: inserted with 0, then incremented to 1." }),
+          S(7, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "2 entries", "h1"), v("w", "&str", "ref", '"red"')])], [T("{ red: 2, blue: 1 }", "2 entries")],
+            { n: "`\"red\"` is already there. `or_insert` ignores the 0 and returns `&mut` to the existing 1, which becomes 2." }),
+          S(7, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "3 entries", "h1"), v("w", "&str", "ref", '"green"')])], [T("{ red: 2, blue: 1, green: 1 }", "3 entries")]),
+          S(7, [f("main", [text, M("h1"), v("w", "&str", "ref", '"red"')])], [full],
+            { n: "Third `\"red\"`: 2 becomes 3. The keys are `&str`s borrowing from `text`, so no strings were copied." }),
+          S(9, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[red, blue, green] in some order")],
+            { n: "`keys()` visits the table in hash order, which can differ on every run. Printing in that order would give unpredictable output." }),
+          S(10, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[blue, green, red]")],
+            { n: "Sorting the keys gives a fixed order, whatever the hasher did." }),
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"blue"')])], [full, W("[blue, green, red]")],
+            { o: "blue: 1", n: "`counts[w]` looks up the key and returns its value. It would panic if the key were missing." }),
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"green"')])], [full, W("[blue, green, red]")],
+            { o: "green: 1" }),
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"red"')])], [full, W("[blue, green, red]")],
+            { o: "red: 3" }),
+          S(14, [f("main", [text, v("counts", "HashMap<&str, i32>", "dropped"), v("words", "Vec<&str>", "moved")])],
+            [T('{ red: 3, blue: 1, green: 1 }', "3 entries", "freed"), W("[blue, green, red]", "freed")],
+            { n: "The loop dropped the `Vec` when it finished, and `counts` frees its table at the end of `main`. `text` is static and stays." }),
+        ];
+      })(),
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::collections::HashMap;
+
+fn main() {
+    let mut stock = HashMap::new();
+    stock.insert("apple", 3);
+    let apples = stock.get("apple").unwrap();
+    stock.insert("pear", 5);
+    println!("apples: {apples}");
+}`,
+      err: {
+        kind: "compile", lines: [7],
+        text: `error[E0502]: cannot borrow \`stock\` as mutable because it is also borrowed as immutable
+ --> src/main.rs:7:5
+  |
+6 |     let apples = stock.get("apple").unwrap();
+  |                  ----- immutable borrow occurs here
+7 |     stock.insert("pear", 5);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+8 |     println!("apples: {apples}");
+  |                        ------ immutable borrow later used here`,
+      },
+      steps: [
+        S(4, [f("main", [v("stock", "HashMap<&str, i32>", "own", "empty · no allocation")])], []),
+        S(5, [f("main", [v("stock", "HashMap<&str, i32>", "own", "1 entry", "h1")])], [T("{ apple: 3 }", "1 entry")]),
+        S(6, [f("main", [v("stock", "HashMap<&str, i32>", "own", "1 entry", "h1"), v("apples", "&i32", "ref", "3", "h1")])], [T("{ apple: 3 }", "1 entry")],
+          { n: "`get` returns `Option<&i32>`. After `unwrap`, `apples` points at the 3 **inside the table**." }),
+        S(7, [f("main", [v("stock", "HashMap<&str, i32>", "own", "2 entries", "h1"), v("apples", "&i32", "bad", "may dangle", "h1")])], [T("{ apple: 3, pear: 5 }", "2 entries")],
+          { n: "`insert` needs `&mut stock`. When the table is full, `insert` allocates a bigger one and moves every entry, which would leave `apples` pointing at freed memory. The borrow checker looks at types, not at how full the table is, so it rejects this." }),
+        S(8, [f("main", [v("stock", "HashMap<&str, i32>", "own", "2 entries", "h1"), v("apples", "&i32", "bad", "may dangle", "h1")])], [T("{ apple: 3, pear: 5 }", "2 entries")],
+          { n: "This use keeps the `&` borrow alive across line 7. Move this line above the `insert`, or copy the value out with `*`, and it compiles." }),
+      ],
+    },
+  ],
+});
+}

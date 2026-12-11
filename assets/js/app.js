@@ -62,12 +62,12 @@
       <main class="wrap">
         <section class="hero">
           <div>
-            <div class="eyebrow">Rust ownership, borrows & threads</div>
-            <h1>Rust <span class="hl">ownership</span>.<br>Made <span class="hl-u">visible</span>.</h1>
-            <p class="lede">Who owns this <code>String</code> right now? Step through a Rust program line by line and watch values move, borrows start and end, heap memory get freed, and threads wait on locks. When the compiler says no, see exactly why.</p>
+            <div class="eyebrow">${RF.labs.length} interactive labs · ${RF.challenges.length} challenges · real <code>rustc</code></div>
+            <h1>Rust <span class="hl hl-rot" data-rot><span data-rot-word>ownership</span></span>.<br>Made <span class="hl-u">visible</span>.</h1>
+            <p class="lede">Who owns this <code>String</code> right now? Why won't this borrow compile? Step through real Rust programs line by line and watch values move, borrows end, memory get freed and threads wait on locks. Then fix broken programs yourself, checked by the real compiler.</p>
             <div class="hero-cta">
               <a class="btn primary" href="#/lab">Open laboratory ${ICON.arrow}</a>
-              <a class="btn" href="#/lab/move">${ICON.play} Start with "Move semantics"</a>
+              <a class="btn" href="#/lab/${RF.labs[0].id}">${ICON.play} Start with the basics</a>
             </div>
           </div>
           <div class="crab-stage">
@@ -192,7 +192,7 @@
 
       <footer class="site-footer">
         <div class="wrap">
-          <span>rustfn: a visual laboratory for Rust ownership, borrowing and concurrency.</span>
+          <span>rustfn: a visual laboratory for Rust, from ownership to async and memory layout.</span>
           <span>Not affiliated with the Rust Project or the Rust Foundation.</span>
         </div>
       </footer>
@@ -203,6 +203,18 @@
     const onScroll = () => header.classList.toggle("scrolled", window.scrollY > 8);
     window.addEventListener("scroll", onScroll);
     cleanup.push(() => window.removeEventListener("scroll", onScroll));
+
+    // the highlighted word in the headline cycles through what the labs cover
+    const rot = app.querySelector("[data-rot-word]");
+    if (rot && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const words = ["ownership", "lifetimes", "traits", "threads", "async", "memory"];
+      let wi = 0, swap = 0;
+      const iv = setInterval(() => {
+        rot.classList.add("out");
+        swap = setTimeout(() => { wi = (wi + 1) % words.length; rot.textContent = words[wi]; rot.classList.remove("out"); }, 260);
+      }, 2400);
+      cleanup.push(() => { clearInterval(iv); clearTimeout(swap); });
+    }
 
     // in-page anchor links (hash router owns "#/…")
     app.querySelectorAll('a[href^="#"]:not([href^="#/"])').forEach((a) => a.addEventListener("click", (e) => {
@@ -707,7 +719,7 @@ fn main() {
     cleanup.forEach((fn) => fn());
     cleanup = [];
     const parts = hash.split("/").filter(Boolean);
-    document.title = "rustfn: Rust ownership, made visible";
+    document.title = "rustfn: Rust, made visible";
     if (parts[0] === "scratch") renderScratch();
     else if (parts[0] === "challenges") renderChallenges(parts[1]);
     else if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2], parts[3]);

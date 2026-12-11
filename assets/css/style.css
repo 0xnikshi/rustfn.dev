@@ -851,3 +851,7 @@ select.input option, select.input optgroup { background: var(--panel); color: va
 .empty .banner, .empty .trace-sum { margin: 0 auto 14px; text-align: left; }
 .gh-link svg { width: 16px; height: 16px; }
 .side-acts { display: flex; gap: 6px; flex: none; }
+.hl-rot { display: inline-block; }
+.hl-rot [data-rot-word] { display: inline-block; transition: opacity .26s ease, transform .26s ease, filter .26s ease; }
+.hl-rot [data-rot-word].out { opacity: 0; transform: translateY(-0.18em); filter: blur(3px); }
+.eyebrow code { font-size: inherit; background: none; padding: 0; color: var(--accent); }
