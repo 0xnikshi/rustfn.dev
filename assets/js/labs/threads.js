@@ -1571,3 +1571,123 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ arc-unwrap */
+const auM = (st, l, vars = []) => f("main", vars, { st, l });
+const auT = (i, st, l, vars = []) => f(`thread #${i}`, vars, { st, l });
+const auBox = (val, strong, lock = "unlocked", s = "live") => hp("h1", "ArcInner<Mutex<i32>>", val, `strong ${strong} · ${lock}`, s);
+const auCounter = (s = "rc") => v("counter", "Arc<Mutex<i32>>", s, null, s === "rc" ? "h1" : undefined);
+const auC = () => v("c", "Arc<Mutex<i32>>", "rc", null, "h1");
+const auWatcher = () => v("watcher", "Arc<Mutex<i32>>", "rc", null, "h1");
+const auH = (val) => v("handles", "Vec<JoinHandle<()>>", "val", val);
+RF.lab({
+  id: "arc-unwrap", cat: "threads", kind: "threads", title: "Getting the value back: Arc::try_unwrap and into_inner",
+  q: "All three threads have been joined. `Arc::try_unwrap(counter)` is called while `main` still holds a second clone, `watcher`. What does it return?",
+  opts: ["`Ok` with the `Mutex`: the threads are done, so nobody else is using it", "`Err` with the `Arc` handed back, because the strong count is 2, not 1", "It blocks until `watcher` is dropped"],
+  ans: 1,
+  why: "`try_unwrap` only succeeds when the strong count is exactly 1, meaning the caller holds the last `Arc`. It doesn't care whether the other owners are busy: `watcher` still exists, so the count is 2 and you get `Err(arc)` back, unchanged.",
+  key: "`Arc::try_unwrap` moves the value out only if yours is the last strong reference. Otherwise it returns `Err` with your `Arc`. `Mutex::into_inner` then removes the lock with no locking at all.",
+  explain: `<p>An <code>Arc&lt;T&gt;</code> only hands out <code>&amp;T</code>. To own the value again, for example to return the final result of a parallel job, you need to be the last owner. <code>Arc::try_unwrap(arc)</code> checks the strong count: if it's 1, it frees the <code>ArcInner</code> allocation and gives you the <code>T</code> by value. If not, it returns <code>Err(arc)</code> so you lose nothing.</p>
+<p><code>Mutex::into_inner(self)</code> consumes the mutex and returns the data. Because it takes <code>self</code> by value, no other thread can hold a guard, so it doesn't lock. It returns a <code>Result</code> only to report poisoning (see <b>Mutex poisoning</b>).</p>
+<p>Joining is what makes the count drop: each thread's closure owns a clone <code>c</code> and drops it when it ends. In the <b>Still shared</b> variant, the extra clone <code>watcher</code> in <code>main</code> keeps the count at 2, and <code>try_unwrap</code> refuses.</p>
+<p>There is also <code>Arc::into_inner(arc)</code>, which returns an <code>Option&lt;T&gt;</code>. Use it when several threads might each try to take the last <code>Arc</code>: with <code>try_unwrap</code> in that race, every thread can get <code>Err</code> and drop its copy, and nobody gets the value. <code>into_inner</code> guarantees exactly one of them gets <code>Some</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Last owner",
+      code: `use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0));
+    let mut handles = vec![];
+    for _ in 0..3 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            *c.lock().unwrap() += 1;
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("strong count: {}", Arc::strong_count(&counter));
+    let mutex = Arc::try_unwrap(counter).expect("another Arc is still alive");
+    let total = mutex.into_inner().unwrap();
+    println!("total = {total}");
+}`,
+      steps: [
+        S(5, [auM("run", 5, [auCounter()])], [auBox("0", 1)],
+          { n: "One allocation holds the strong count and the `Mutex<i32>`. `counter` is its only owner." }),
+        S(9, [auM("run", 9, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "ready", null, [auC()]), auT(2, "ready", null, [auC()]), auT(3, "ready", null, [auC()])],
+          [auBox("0", 4)], { n: "Each loop iteration clones the `Arc` and moves the clone into a thread. Four owners now: `counter` and three `c`s." }),
+        S(10, [auM("block", 14, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "run", 10, [auC()]), auT(2, "block", 10, [auC()]), auT(3, "block", 10, [auC()])],
+          [auBox("1", 4, "locked by #1")], { n: "The threads take turns on the lock. `main` waits in `join()`." }),
+        S(11, [auM("block", 14, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "done", null), auT(2, "run", 10, [auC()]), auT(3, "block", 10, [auC()])],
+          [auBox("2", 3, "locked by #2")], { n: "When a closure ends, its `c` is dropped and the strong count goes down by one." }),
+        S(14, [auM("run", 14, [auCounter(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 1)], { n: "Every thread has finished and dropped its clone. `join` returning means that drop already happened." }),
+        S(16, [auM("run", 16, [auCounter(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 1)], { o: "strong count: 1", n: "`counter` is the last owner." }),
+        S(17, [auM("run", 17, [auCounter("moved"), v("mutex", "Mutex<i32>", "own", "3 · unlocked")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 0, "moved out", "freed")],
+          { n: "`try_unwrap` sees a count of 1, so it moves the `Mutex` out onto `main`'s stack and frees the `ArcInner` allocation. `counter` is consumed." }),
+        S(18, [auM("run", 18, [auCounter("moved"), v("mutex", "Mutex<i32>", "moved", "consumed"), v("total", "i32", "val", "3")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)], [],
+          { n: "`into_inner` takes the `Mutex` by value and returns the `i32`. No lock is taken: owning the mutex proves nobody else can touch it. The `unwrap` is for poisoning only." }),
+        S(19, [auM("run", 19, [auCounter("moved"), v("mutex", "Mutex<i32>", "moved", "consumed"), v("total", "i32", "val", "3")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)], [],
+          { o: "total = 3", n: "A plain `i32` again, with no `Arc` or lock around it." }),
+        S(20, [auM("done", null), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)], []),
+      ],
+    },
+    {
+      id: "shared", name: "Still shared",
+      code: `use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0));
+    let watcher = Arc::clone(&counter);
+    let mut handles = vec![];
+    for _ in 0..3 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            *c.lock().unwrap() += 1;
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("strong count: {}", Arc::strong_count(&counter));
+    match Arc::try_unwrap(counter) {
+        Ok(m) => println!("total = {}", m.into_inner().unwrap()),
+        Err(back) => println!("Err: still shared by {} owners", Arc::strong_count(&back)),
+    }
+    println!("watcher sees {}", watcher.lock().unwrap());
+}`,
+      err: {
+        kind: "note", lines: [6, 18],
+        text: `note: try_unwrap returned Err, even though every thread has finished.
+      watcher (line 6) is a second strong reference, so the count is 2.
+      try_unwrap only succeeds for the last owner; otherwise it hands the Arc back.`,
+      },
+      steps: [
+        S(6, [auM("run", 6, [auCounter(), auWatcher()])], [auBox("0", 2)],
+          { n: "A second clone stays in `main`, say for a progress display. The count starts at 2." }),
+        S(10, [auM("run", 10, [auCounter(), auWatcher(), auH("[#1, #2, #3]")]), auT(1, "ready", null, [auC()]), auT(2, "ready", null, [auC()]), auT(3, "ready", null, [auC()])],
+          [auBox("0", 5)], { n: "Three more clones go to the threads." }),
+        S(15, [auM("run", 15, [auCounter(), auWatcher(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 2)], { n: "The threads are joined and their clones dropped. That takes the count back to 2, not 1." }),
+        S(17, [auM("run", 17, [auCounter(), auWatcher(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 2)], { o: "strong count: 2" }),
+        S(20, [auM("run", 20, [auCounter("moved"), auWatcher(), auH("all joined"), v("back", "Arc<Mutex<i32>>", "rc", null, "h1")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 2)],
+          { o: "Err: still shared by 2 owners", n: "`try_unwrap` can't take the value while `watcher` exists. It returns `Err(back)`: the same `Arc`, nothing freed and nothing lost. A `.unwrap()` here would have panicked." }),
+        S(22, [auM("run", 22, [auCounter("moved"), auWatcher(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 1, "locked by main")],
+          { o: "watcher sees 3", n: "`back` was dropped at the end of the match arm, so `watcher` is now the only owner. Calling `Arc::try_unwrap(watcher)` here would succeed." }),
+        S(23, [auM("done", null, [auWatcher()]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+          [auBox("3", 0, "unlocked", "freed")], { n: "The last `Arc` drops and the allocation is freed." }),
+      ],
+    },
+  ],
+});
+}

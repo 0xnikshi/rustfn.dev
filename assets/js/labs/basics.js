@@ -394,3 +394,71 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ integer overflow */
+RF.lab({
+  id: "integer-overflow", cat: "basics", title: "Integer overflow: checked, wrapping, saturating",
+  q: "`a` is a `u8` holding 250. What does `a.wrapping_add(10)` return?",
+  opts: ["260", "4", "255"],
+  ans: 1,
+  why: "A `u8` holds 0 to 255. 250 + 10 is 260, which needs a ninth bit. `wrapping_add` throws that bit away: 260 - 256 = 4. `saturating_add` would give 255, and `checked_add` gives `None`.",
+  key: "Integers have a fixed range. Pick the overflow behaviour you want: `checked_*` (an `Option`), `wrapping_*` (modulo) or `saturating_*` (clamp).",
+  explain: `<p>A <code>u8</code> is one byte: 8 bits, so it can hold 2<sup>8</sup> = 256 values, 0 to 255. The sum 250 + 10 = 260 doesn't fit. In binary it is <code>1_0000_0100</code>, nine bits long.</p>
+<ul><li><code>checked_add</code> returns <code>Option&lt;u8&gt;</code>: <code>Some(sum)</code> if it fits, <code>None</code> if not. You decide what to do.</li><li><code>wrapping_add</code> keeps the low 8 bits, <code>0000_0100</code> = 4. That is arithmetic modulo 256.</li><li><code>saturating_add</code> clamps to the nearest limit, here 255.</li></ul>
+<p>Plain <code>a + 10</code> depends on the build: in a debug build it panics with "attempt to add with overflow", and in a release build it silently wraps to 4. The explicit methods say what you mean and behave the same in both.</p>
+<p>The <b>Panics</b> variant uses <code>checked_add(..).expect(..)</code>: it treats overflow as a bug and stops the program with your message.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let a: u8 = 250;
+    println!("u8 range: {}..={}", u8::MIN, u8::MAX);
+    println!("checked:    {:?}", a.checked_add(10));
+    println!("wrapping:   {}", a.wrapping_add(10));
+    println!("saturating: {}", a.saturating_add(10));
+    println!("fits:       {:?}", a.checked_add(5));
+}`,
+      steps: [
+        S(2, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { n: "`a` is one byte on the stack. 250 is close to the top of the range." }),
+        S(3, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { o: "u8 range: 0..=255", n: "8 bits give 256 values: 0 to 255." }),
+        S(4, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { o: "checked:    None", n: "250 + 10 = 260 doesn't fit in a `u8`, so `checked_add` returns `None` instead of a wrong number." }),
+        S(5, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { o: "wrapping:   4", n: "260 is `1_0000_0100` in binary. `wrapping_add` drops the ninth bit and keeps `0000_0100`, which is 4." }),
+        S(6, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { o: "saturating: 255", n: "`saturating_add` stops at the limit: 255." }),
+        S(7, [f("main", [v("a", "u8", "val", "250 = 1111_1010")])], [],
+          { o: "fits:       Some(255)", n: "250 + 5 = 255 fits exactly, so `checked_add` returns `Some(255)`. `a` itself never changed: these methods return new values." }),
+      ],
+    },
+    {
+      id: "panics", name: "Panics",
+      code: `fn main() {
+    let stock: u8 = 250;
+    let incoming: u8 = 10;
+    println!("stock {stock}, incoming {incoming}");
+    let total = stock.checked_add(incoming).expect("stock overflowed u8");
+    println!("total {total}");
+}`,
+      err: {
+        kind: "panic", lines: [5],
+        text: `thread 'main' panicked at src/main.rs:5:45:
+stock overflowed u8
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(3, [f("main", [v("stock", "u8", "val", "250"), v("incoming", "u8", "val", "10")])], []),
+        S(4, [f("main", [v("stock", "u8", "val", "250"), v("incoming", "u8", "val", "10")])], [],
+          { o: "stock 250, incoming 10" }),
+        S(5, [f("main", [v("stock", "u8", "val", "250"), v("incoming", "u8", "val", "10"), v("total", "u8", "bad", "None")])], [],
+          { n: "`checked_add` returns `None` because 260 doesn't fit. `expect` on a `None` panics with your message." }),
+        S(5, [f("main", [v("stock", "u8", "val", "250"), v("incoming", "u8", "val", "10"), v("total", "u8", "uninit", "never assigned")], { st: "killed" })], [],
+          { n: "The panic unwinds `main`. Line 6 never runs. Unlike plain `+`, this panics the same way in debug and release builds." }),
+      ],
+    },
+  ],
+});
+}

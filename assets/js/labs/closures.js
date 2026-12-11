@@ -864,3 +864,101 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ iterator adapters */
+const iaH = (st = "live") => [hp("h1", "[&str; 3]", '["3", "x", "5"]', "len 3 · cap 3 · text is static", st)];
+const iaMain = (at, total = null) => f("main", [
+  v("words", "Vec<&str>", "own", null, "h1"),
+  at == null ? v("chain", "Map<FilterMap<Iter<&str>, _>, _>", "dropped") : v("chain", "Map<FilterMap<Iter<&str>, _>, _>", "ref", at, "h1"),
+  total == null ? v("total", "i32", "uninit") : v("total", "i32", "val", total),
+]);
+const iaFold = (acc) => f("fold", [v("acc", "i32", "val", String(acc))]);
+RF.lab({
+  id: "iter-adapters", cat: "closures", title: "Iterator chains: map, filter_map, fold",
+  q: "The chain prints `parse {w}` in `filter_map` and `fold {acc} + {n}` in `fold`, over `[\"3\", \"x\", \"5\"]`. In what order do the lines come out?",
+  opts: ["All three `parse` lines first, then the two `fold` lines", "Interleaved: each item goes through the whole chain before the next item is parsed", "The two `fold` lines first, because `fold` is called last"],
+  ans: 1,
+  why: "Adapters don't make intermediate Vecs. `fold` calls `next()` on `map`, which calls `next()` on `filter_map`, which pulls one item from `iter()`. That one item travels up the whole chain, and only then is the next one pulled.",
+  key: "An iterator chain processes one item at a time, end to end. `fold` keeps one accumulator and replaces it with whatever the closure returns.",
+  explain: `<p>Read the chain from the bottom up. <code>fold</code> is the consumer: it starts with <code>acc = 0</code> and asks <code>map</code> for an item. <code>map</code> asks <code>filter_map</code>, and <code>filter_map</code> takes the next <code>&amp;str</code> from <code>iter()</code>. No step builds a list. At any moment there is at most <b>one</b> item in flight.</p>
+<ul><li><code>filter_map</code> runs its closure and keeps only <code>Some</code> values. For <code>"x"</code>, <code>parse</code> fails, the closure returns <code>None</code>, and <code>filter_map</code> just pulls the next word. <code>map</code> and <code>fold</code> never see it.</li><li><code>map</code> turns each number into a new one: 3 becomes 30.</li><li><code>fold</code> calls its closure with the current <code>acc</code> and the item, and the return value becomes the next <code>acc</code>: 0, then 30, then 80. Watch the <code>fold</code> frame in the Memory view.</li></ul>
+<p>The <b>Broken</b> variant shows a common slip with <code>filter</code>. <code>iter()</code> yields <code>&amp;i32</code>, and <code>filter</code> hands its closure a reference to each item, so <code>x</code> is <code>&amp;&amp;i32</code> and <code>x &gt; 2</code> compares a reference with a number. Write <code>**x &gt; 2</code>, or destructure in the parameter: <code>|&amp;&amp;x| x &gt; 2</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let words = vec!["3", "x", "5"];
+    let total = words
+        .iter()
+        .filter_map(|w| {
+            println!("parse {w}");
+            w.parse::<i32>().ok()
+        })
+        .map(|n| n * 10)
+        .fold(0, |acc, n| {
+            println!("fold {acc} + {n} = {}", acc + n);
+            acc + n
+        });
+    println!("total {total}");
+}`,
+      steps: [
+        S(2, [f("main", [v("words", "Vec<&str>", "own", null, "h1")])], iaH(),
+          { n: "`words` owns a heap buffer of three `&str`. Each one points to static text compiled into the program, so the text itself isn't on the heap." }),
+        S(3, [iaFold(0), iaMain("next: index 0")], iaH(),
+          { n: "`iter`, `filter_map` and `map` only build nested adapter structs (shown as `chain`). `fold` is the consumer: it sets `acc = 0` and starts calling `next()` on the outer `map`." }),
+        S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"3"', "h1")]), iaFold(0), iaMain("next: index 0")], iaH(),
+          { o: "parse 3", n: "`fold` asks `map`, `map` asks `filter_map`, and `filter_map` takes item 0 from `iter()`. Its closure gets `w` pointing at `\"3\"`." }),
+        S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"3"', "h1")]), iaFold(0), iaMain("next: index 1")], iaH(),
+          { n: "`\"3\"` parses, so the closure returns `Some(3)`. `filter_map` unwraps it and hands `3` up to `map`." }),
+        S(9, [f("map closure", [v("n", "i32", "val", "3")]), iaFold(0), iaMain("next: index 1")], iaH(),
+          { n: "`map` turns 3 into 30. Item 1 hasn't been read yet: item 0 is still on its way up." }),
+        S(11, [f("fold closure", [v("acc", "i32", "val", "0"), v("n", "i32", "val", "30")]), iaFold(0), iaMain("next: index 1")], iaH(),
+          { o: "fold 0 + 30 = 30", n: "`fold` calls its closure with the current accumulator (0) and the item (30)." }),
+        S(12, [iaFold(30), iaMain("next: index 1")], iaH(),
+          { n: "The closure returns 30, and `fold` stores it as the new `acc`. Item 0 is finished. Only now does `fold` ask for the next item." }),
+        S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"x"', "h1")]), iaFold(30), iaMain("next: index 1")], iaH(),
+          { o: "parse x" }),
+        S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"x"', "h1")]), iaFold(30), iaMain("next: index 2")], iaH(),
+          { n: "`\"x\"` doesn't parse: `None`. `filter_map` drops it and pulls the next word straight away, inside the same `next()` call. `map` and `fold` never see `\"x\"`." }),
+        S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"5"', "h1")]), iaFold(30), iaMain("next: index 2")], iaH(),
+          { o: "parse 5" }),
+        S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"5"', "h1")]), iaFold(30), iaMain("done")], iaH(),
+          { n: "`Some(5)`, so `5` goes up to `map`." }),
+        S(9, [f("map closure", [v("n", "i32", "val", "5")]), iaFold(30), iaMain("done")], iaH(),
+          { n: "5 becomes 50." }),
+        S(11, [f("fold closure", [v("acc", "i32", "val", "30"), v("n", "i32", "val", "50")]), iaFold(30), iaMain("done")], iaH(),
+          { o: "fold 30 + 50 = 80", n: "This time `acc` is 30, the value the closure returned last time." }),
+        S(12, [iaFold(80), iaMain("done")], iaH(),
+          { n: "`acc` becomes 80. The next `next()` call reaches the end of `words`, so every layer returns `None`." }),
+        S(13, [iaMain(null, "80")], iaH(),
+          { n: "`fold` returns its final `acc`, 80, into `total`. The adapter structs are dropped. No intermediate Vec was ever allocated: the only heap buffer is still `words`." }),
+        S(14, [iaMain(null, "80")], iaH(),
+          { o: "total 80" }),
+        S(15, [f("main", [v("words", "Vec<&str>", "dropped"), v("total", "i32", "val", "80")])], iaH("freed")),
+      ],
+    },
+    {
+      id: "broken", name: "Broken: filter",
+      code: `fn main() {
+    let v = vec![1, 5, 2, 8];
+    let big: Vec<&i32> = v.iter().filter(|x| x > 2).collect();
+    println!("{big:?}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:3:50
+  |
+3 |     let big: Vec<&i32> = v.iter().filter(|x| x > 2).collect();
+  |                                                  ^ expected \`&&_\`, found integer`,
+      },
+      steps: [
+        S(2, [f("main", [v("v", "Vec<i32>", "own", null, "h1")])], [hp("h1", "[i32; 4]", "[1, 5, 2, 8]", "len 4 · cap 4")]),
+        S(3, [f("filter closure", [v("x", "&&i32", "bad", "&(&1)", "h1")]), f("main", [v("v", "Vec<i32>", "own", null, "h1"), v("big", "Vec<&i32>", "uninit")])], [hp("h1", "[i32; 4]", "[1, 5, 2, 8]", "len 4 · cap 4")],
+          { n: "`iter()` yields `&i32`. `filter` only looks at items, so it lends each one to the closure: `x` is a `&&i32`. `x > 2` compares two levels of reference with a plain integer, and Rust won't dereference for you in a comparison. Write `**x > 2` or `|&&x| x > 2`." }),
+      ],
+    },
+  ],
+});
+}

@@ -1126,3 +1126,134 @@ help: consider using a \`let\` binding to create a longer lived value
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ zst */
+const zsM = (vars) => [f("main", vars)];
+const zsBase = (s = "val") => [
+  v("unit", "()", s, "0 bytes"), v("m", "Marker", s, "0 bytes"),
+  v("p", "PhantomData<String>", s, "0 bytes"), v("empty", "[u8; 0]", s, "0 bytes"),
+];
+RF.lab({
+  id: "zst", cat: "hood", title: "Zero-sized types: (), empty structs and PhantomData",
+  q: "You push `()` onto a `Vec<()>` a million times. How many bytes does the `Vec` allocate on the heap?",
+  opts: ["1,000,000: one byte per element", "0: each element is 0 bytes, so there is nothing to allocate", "8,000,000: one pointer per element"],
+  ans: 1,
+  why: "`()` has size 0, so a million of them take 0 bytes. `Vec` never allocates for a zero-sized element type: it uses a dangling pointer, counts the length, and reports a capacity of `usize::MAX`.",
+  key: "Zero-sized types exist only at compile time. They carry type information, but cost no memory and no allocation, and the compiler removes the code that moves them.",
+  explain: `<p>A type with nothing to store has size 0: <code>()</code>, a unit struct like <code>struct Marker;</code>, <code>PhantomData&lt;T&gt;</code> for any <code>T</code>, and empty arrays like <code>[u8; 0]</code>. These are <b>zero-sized types</b> (ZSTs). Values of them still exist for the type checker, but they occupy no bytes, so reading, writing or moving one compiles to nothing.</p>
+<p>Collections take advantage of this. A <code>Vec&lt;()&gt;</code> never allocates: its pointer is a dangling non-null placeholder, <code>len</code> counts the pushes, and <code>capacity()</code> is <code>usize::MAX</code>, which the docs guarantee for ZSTs. It's just a counter with a <code>Vec</code> interface.</p>
+<p>The standard library's <code>HashSet&lt;K&gt;</code> is a wrapper around <code>HashMap&lt;K, ()&gt;</code>. Because the value type is zero-sized, each entry stores only the key. <code>insert</code> on the map returns <code>Option&lt;()&gt;</code>: <code>None</code> for a new key, <code>Some(())</code> for one that was already there, which is the <code>bool</code> that <code>HashSet::insert</code> reports.</p>
+<p>The <b>ZST fields</b> variant puts <code>PhantomData</code> inside a struct (as in <b>PhantomData and typestate</b>) and shows that it adds nothing, while <code>Option&lt;()&gt;</code> is not free.</p>`,
+  variants: [
+    {
+      id: "works", name: "Sizes",
+      code: `use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
+use std::mem::{size_of, size_of_val};
+
+struct Marker;
+
+fn main() {
+    let unit = ();
+    let m = Marker;
+    let p: PhantomData<String> = PhantomData;
+    let empty: [u8; 0] = [];
+    println!("(): {}", size_of_val(&unit));
+    println!("Marker: {}", size_of_val(&m));
+    println!("PhantomData<String>: {}", size_of_val(&p));
+    println!("[u8; 0]: {}", size_of_val(&empty));
+
+    let mut v: Vec<()> = Vec::new();
+    for _ in 0..1_000_000 {
+        v.push(());
+    }
+    println!("len: {}", v.len());
+    println!("capacity is usize::MAX: {}", v.capacity() == usize::MAX);
+
+    let mut seen: HashMap<&str, ()> = HashMap::new();
+    println!("insert ferris: {:?}", seen.insert("ferris", ()));
+    println!("insert ferris again: {:?}", seen.insert("ferris", ()));
+    let set: HashSet<&str> = seen.into_keys().collect();
+    println!("set: {:?}", set);
+    println!("same size: {}", size_of::<HashSet<&str>>() == size_of::<HashMap<&str, ()>>());
+}`,
+      steps: [
+        S(11, zsM(zsBase()), [],
+          { n: "Four local variables, and none of them takes a byte of `main`'s stack frame. They exist for the type checker only." }),
+        S(12, zsM(zsBase()), [], { o: "(): 0", n: "`()`, the unit type, has exactly one value, so there is nothing to record." }),
+        S(13, zsM(zsBase()), [], { o: "Marker: 0", n: "A struct with no fields is the same: one possible value, zero bytes." }),
+        S(14, zsM(zsBase()), [], { o: "PhantomData<String>: 0", n: "`PhantomData<String>` tells the compiler to act as if a `String` were here, without storing one." }),
+        S(15, zsM(zsBase()), [], { o: "[u8; 0]: 0", n: "An array of zero elements of any type is 0 bytes too." }),
+        S(17, zsM([...zsBase(), v("v", "Vec<()>", "own", "ptr dangling · len 0 · cap usize::MAX")]), [],
+          { n: "A new `Vec<()>`. Its capacity is already `usize::MAX`: it can hold that many zero-byte elements in zero bytes." }),
+        S(19, zsM([...zsBase(), v("v", "Vec<()>", "own", "ptr dangling · len 1000000 · cap usize::MAX")]), [],
+          { n: "A million pushes. Each one only increments `len`. There is no element data to copy and never a reason to grow, so the HEAP column stays empty." }),
+        S(21, zsM([...zsBase(), v("v", "Vec<()>", "own", "ptr dangling · len 1000000 · cap usize::MAX")]), [], { o: "len: 1000000" }),
+        S(22, zsM([...zsBase(), v("v", "Vec<()>", "own", "ptr dangling · len 1000000 · cap usize::MAX")]), [],
+          { o: "capacity is usize::MAX: true", n: "Guaranteed by the docs for every zero-sized element type." }),
+        S(25, zsM([...zsBase(), v("v", "Vec<()>", "own", "len 1000000"), v("seen", "HashMap<&str, ()>", "own", "len 1", "h1")]),
+          [hp("h1", "hash table", '["ferris"]', "each slot: a 16-byte &str key, 0-byte value")],
+          { o: "insert ferris: None", n: "Unlike `Vec<()>`, a map has keys to store, so the first insert allocates a table. The `()` values take no space in it. `None` means the key is new." }),
+        S(26, zsM([...zsBase(), v("v", "Vec<()>", "own", "len 1000000"), v("seen", "HashMap<&str, ()>", "own", "len 1", "h1")]),
+          [hp("h1", "hash table", '["ferris"]', "each slot: a 16-byte &str key, 0-byte value")],
+          { o: "insert ferris again: Some(())", n: "`Some(())` means the key was already there. `None`/`Some(())` is a yes/no answer: exactly what a set's `insert` needs." }),
+        S(27, zsM([...zsBase(), v("v", "Vec<()>", "own", "len 1000000"), v("seen", "HashMap<&str, ()>", "moved", "into_keys"), v("set", "HashSet<&str>", "own", "len 1", "h2")]),
+          [hp("h1", "hash table", '["ferris"]', "seen's table", "freed"), hp("h2", "hash table", '["ferris"]', "keys only")],
+          { n: "`into_keys` consumes the map, and `collect` builds a `HashSet` from the keys. The old table is freed once the iterator finishes." }),
+        S(28, zsM([...zsBase(), v("v", "Vec<()>", "own", "len 1000000"), v("set", "HashSet<&str>", "own", "len 1", "h2")]),
+          [hp("h2", "hash table", '["ferris"]', "keys only")], { o: 'set: {"ferris"}' }),
+        S(29, zsM([...zsBase(), v("v", "Vec<()>", "own", "len 1000000"), v("set", "HashSet<&str>", "own", "len 1", "h2")]),
+          [hp("h2", "hash table", '["ferris"]', "keys only")],
+          { o: "same size: true", n: "`HashSet<K>` is a thin wrapper around `HashMap<K, ()>`. The zero-sized `()` is what makes that wrapper free." }),
+        S(30, zsM([...zsBase("dropped"), v("v", "Vec<()>", "dropped"), v("set", "HashSet<&str>", "dropped")]),
+          [hp("h2", "hash table", '["ferris"]', "keys only", "freed")],
+          { n: "Dropping `v` frees nothing, because it never allocated. Only the set's table goes back to the allocator." }),
+      ],
+    },
+    {
+      id: "fields", name: "ZST fields",
+      code: `use std::marker::PhantomData;
+use std::mem::size_of;
+
+struct Km;
+struct Mi;
+
+struct Distance<Unit> {
+    value: f64,
+    unit: PhantomData<Unit>,
+}
+
+fn main() {
+    let a: Distance<Km> = Distance { value: 5.0, unit: PhantomData };
+    let b: Distance<Mi> = Distance { value: 3.1, unit: PhantomData };
+    println!("f64: {}", size_of::<f64>());
+    println!("Distance<Km>: {}", size_of::<Distance<Km>>());
+    println!("[(); 1000]: {}", size_of::<[(); 1000]>());
+    println!("Option<()>: {}", size_of::<Option<()>>());
+    println!("{} km, {} mi", a.value, b.value);
+}`,
+      err: {
+        kind: "note", lines: [9, 18],
+        text: `note: the PhantomData field adds nothing: Distance<Km> is 8 bytes, the same as f64.
+      A thousand () take 0 bytes too. But Option<()> is 1 byte:
+      () has no spare bit pattern to mean None, so Option needs a tag byte.`,
+      },
+      steps: [
+        S(14, [f("main", [v("a", "Distance<Km>", "val", "value: 5.0 (8 bytes) · unit: 0 bytes"), v("b", "Distance<Mi>", "val", "value: 3.1 (8 bytes) · unit: 0 bytes")])], [],
+          { n: "`Distance<Km>` and `Distance<Mi>` are different types, so the compiler won't let you add kilometres to miles. The `unit` field records which one, and stores nothing." }),
+        S(15, [f("main", [v("a", "Distance<Km>", "val", "v v v v v v v v"), v("b", "Distance<Mi>", "val", "v v v v v v v v")])], [], { o: "f64: 8" }),
+        S(16, [f("main", [v("a", "Distance<Km>", "val", "v v v v v v v v"), v("b", "Distance<Mi>", "val", "v v v v v v v v")])], [],
+          { o: "Distance<Km>: 8", n: "Same as a bare `f64`. A zero-sized field takes no space and adds no padding, so the unit tag is free at runtime." }),
+        S(17, [f("main", [v("a", "Distance<Km>", "val", "v v v v v v v v"), v("b", "Distance<Mi>", "val", "v v v v v v v v")])], [],
+          { o: "[(); 1000]: 0", n: "1000 × 0 bytes is still 0." }),
+        S(18, [f("main", [v("a", "Distance<Km>", "val", "v v v v v v v v"), v("b", "Distance<Mi>", "val", "v v v v v v v v")])], [],
+          { o: "Option<()>: 1", n: "Here's the catch. `Option<()>` has two possible values, `None` and `Some(())`, and the `()` has no bits the compiler could reuse to tell them apart. So it adds a 1-byte tag: the same size as a `bool`, and for the same reason." }),
+        S(19, [f("main", [v("a", "Distance<Km>", "val", "v v v v v v v v"), v("b", "Distance<Mi>", "val", "v v v v v v v v")])], [],
+          { o: "5 km, 3.1 mi", n: "Reading `a.value` is a plain 8-byte load. The `PhantomData` field never appears in the compiled code." }),
+        S(20, [f("main", [v("a", "Distance<Km>", "dropped"), v("b", "Distance<Mi>", "dropped")])], []),
+      ],
+    },
+  ],
+});
+}

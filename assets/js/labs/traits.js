@@ -1674,3 +1674,225 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ default methods and supertraits */
+const dsMain = (a = "val", b = "val") => f("main", [v("rex", "Dog", a, a === "dropped" ? null : 'Dog("Rex")'), v("bot", "Bot", b, b === "dropped" ? null : "Bot(7)")]);
+RF.lab({
+  id: "default-supertraits", cat: "traits", title: "Default methods and supertraits",
+  q: "`trait Describe: fmt::Display` has a default `describe` that formats `{self}`. `Dog` implements only `kind`. Does `rex.describe()` work?",
+  opts: ["No: every method must be written in each impl", "Yes: `Dog` gets the default body, and `{self}` works because every `Describe` type must also implement `Display`", "Yes, but only if `describe` is marked `pub`"],
+  ans: 1,
+  why: "A trait method with a body is a default: impls that don't write it get that body. Inside it, `self` can use anything the trait guarantees, which includes its supertraits. `Describe: Display` means no type can implement `Describe` without also implementing `Display`.",
+  key: "Default methods are written once in the trait and built on the required ones. A supertrait (`trait A: B`) lets them use `B`'s methods too, and makes `B` mandatory for implementors.",
+  explain: `<p><code>Describe</code> has one <b>required</b> method, <code>kind</code>, and one <b>default</b> method, <code>describe</code>. An impl must write the required ones and may skip the defaults. <code>Dog</code> skips <code>describe</code>, so at line 39 the trait's body at line 6 runs, with <code>self</code> as <code>&amp;Dog</code>. It calls <code>self.kind()</code>, which lands in <code>Dog</code>'s own code. This is how <code>Iterator</code> works: you write <code>next</code>, and <code>map</code>, <code>filter</code>, <code>fold</code> and dozens more are defaults built on it.</p>
+<p>A default body can only use what the trait promises about <code>Self</code>. Formatting <code>{self}</code> needs <code>Display</code>, so the trait declares it as a <b>supertrait</b>: <code>trait Describe: fmt::Display</code>. That's the same as <code>trait Describe where Self: fmt::Display</code>.</p>
+<p><code>Bot</code> <b>overrides</b> <code>describe</code> with its own body. Its impl replaces the default for <code>Bot</code> only. <code>Dog</code> still uses the default.</p>
+<p>In the <b>Broken</b> variant <code>Dog</code> implements <code>Describe</code> but not <code>Display</code>. The supertrait is a requirement, so the <code>impl</code> line itself is rejected with E0277.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt;
+
+trait Describe: fmt::Display {
+    fn kind(&self) -> &'static str;
+    fn describe(&self) -> String {
+        format!("{self} is a {}", self.kind())
+    }
+}
+
+struct Dog(&'static str);
+struct Bot(u32);
+
+impl fmt::Display for Dog {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Display for Bot {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "unit-{}", self.0)
+    }
+}
+
+impl Describe for Dog {
+    fn kind(&self) -> &'static str { "dog" }
+}
+
+impl Describe for Bot {
+    fn kind(&self) -> &'static str { "robot" }
+    fn describe(&self) -> String {
+        format!("{self}: beep, I am a {}", self.kind())
+    }
+}
+
+fn main() {
+    let rex = Dog("Rex");
+    let bot = Bot(7);
+    println!("{}", rex.describe());
+    println!("{}", bot.describe());
+}`,
+      steps: [
+        S(37, [f("main", [v("rex", "Dog", "val", 'Dog("Rex")')])], [],
+          { n: "`Dog` wraps a `&'static str`, so `rex` lives on the stack and its text is static. Nothing is on the heap yet." }),
+        S(38, [dsMain()], []),
+        S(6, [f("<Dog as Describe>::describe", [v("self", "&Dog", "ref", null, "@main.rex")]), dsMain()], [],
+          { n: "`Dog`'s impl has no `describe`, so this call runs the trait's default body, with `self` as `&Dog`. The compiler makes a copy of this body for `Dog`." }),
+        S(26, [f("<Dog as Describe>::kind", [v("self", "&Dog", "ref", null, "@main.rex")]), f("<Dog as Describe>::describe", [v("self", "&Dog", "ref", null, "@main.rex")]), dsMain()], [],
+          { n: "The default calls the required method. `self.kind()` lands in `Dog`'s own `kind`, which returns `\"dog\"`." }),
+        S(15, [f("<Dog as Display>::fmt", [v("self", "&Dog", "ref", null, "@main.rex"), v("f", "&mut Formatter", "mut", "String being built", "h1")]), f("<Dog as Describe>::describe", [v("self", "&Dog", "ref", null, "@main.rex")]), dsMain()], [hp("h1", "String", '"Rex"', "format! buffer")],
+          { n: "`{self}` calls `Dog`'s `Display::fmt`. The default body may do this only because the supertrait `Describe: fmt::Display` guarantees every `Describe` type has it." }),
+        S(6, [f("<Dog as Describe>::describe", [v("self", "&Dog", "ref", null, "@main.rex")]), dsMain()], [hp("h1", "String", '"Rex is a dog"', "returned String")],
+          { n: "`format!` finishes the `String` on the heap and `describe` returns it." }),
+        S(39, [dsMain()], [hp("h1", "String", '"Rex is a dog"', "temporary", "freed")],
+          { o: "Rex is a dog", n: "The returned `String` is a temporary. It's freed at the end of the `println!` statement." }),
+        S(32, [f("<Bot as Describe>::describe", [v("self", "&Bot", "ref", null, "@main.bot")]), dsMain()], [],
+          { n: "`Bot` wrote its own `describe`, so this body runs instead of the default. It still uses `{self}` (Bot's `Display`) and `self.kind()` (Bot's `kind`)." }),
+        S(32, [f("<Bot as Describe>::describe", [v("self", "&Bot", "ref", null, "@main.bot")]), dsMain()], [hp("h2", "String", '"unit-7: beep, I am a robot"', "returned String")]),
+        S(40, [dsMain()], [hp("h2", "String", '"unit-7: beep, I am a robot"', "temporary", "freed")],
+          { o: "unit-7: beep, I am a robot" }),
+        S(41, [dsMain("dropped", "dropped")], []),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::fmt;
+
+trait Describe: fmt::Display {
+    fn kind(&self) -> &'static str;
+    fn describe(&self) -> String {
+        format!("{self} is a {}", self.kind())
+    }
+}
+
+struct Dog(&'static str);
+
+impl Describe for Dog {
+    fn kind(&self) -> &'static str { "dog" }
+}
+
+fn main() {
+    let rex = Dog("Rex");
+    println!("{}", rex.describe());
+}`,
+      err: {
+        kind: "compile", lines: [12, 18],
+        text: `error[E0277]: \`Dog\` doesn't implement \`std::fmt::Display\`
+  --> src/main.rs:12:19
+   |
+12 | impl Describe for Dog {
+   |                   ^^^ unsatisfied trait bound`,
+      },
+      steps: [
+        S(12, [], [],
+          { n: "`impl Describe for Dog` checks the supertrait first: is `Dog: Display`? No impl exists, so the impl is rejected. Without it, the default `describe` would have no way to format `{self}`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ blanket impls */
+const biMain = (name = "own") => f("main", [v("n", "i32", "val", "42"), v("name", "String", name, null, name === "dropped" ? undefined : "h1")]);
+const biName = (st = "live") => hp("h1", "heap bytes", '"ann"', "len 3 · cap 3", st);
+RF.lab({
+  id: "blanket-impl", cat: "traits", title: "Blanket impls: impl<T: Display> Trait for T",
+  q: "There is one `impl<T: Display> Shout for T` and no other impl. Which of `n.shout()` (`i32`), `name.shout()` (`String`), `\"hey\".shout()` and `'x'.shout()` compile?",
+  opts: ["Only the ones with their own `impl Shout for ...`, so none", "All four: each type implements `Display`, so the one generic impl covers it", "Only `String` and `&str`, because `shout` builds a `String`"],
+  ans: 1,
+  why: "A blanket impl implements the trait for every type `T` that meets the bound. `i32`, `String`, `&str` and `char` all implement `Display`, so each one gets `shout` from the same impl. The compiler makes one copy of `shout` per type you call it on.",
+  key: "`impl<T: Bound> Trait for T` gives the trait to every type that meets the bound, now and in the future. In exchange, no other impl may overlap it.",
+  explain: `<p>Line 7 says: for <b>any</b> type <code>T</code> that implements <code>Display</code>, here is <code>Shout</code>. You never write <code>impl Shout for i32</code>. The call <code>n.shout()</code> finds the blanket impl, checks <code>i32: Display</code>, and uses it with <code>T = i32</code>. The same happens for <code>String</code>, <code>&amp;str</code> and <code>char</code>. A type that doesn't implement <code>Display</code>, like a struct without a <code>Display</code> impl, gets no <code>shout</code>.</p>
+<p>The standard library does this a lot. The <code>self.to_string()</code> on line 9 itself comes from a blanket impl: <code>impl&lt;T: Display + ?Sized&gt; ToString for T</code>. That is why every type you give <code>Display</code> also gets <code>to_string</code> for free.</p>
+<p>The cost is coherence. Rust allows at most one impl of a trait for any given type. In the <b>Broken</b> variant, adding <code>impl Shout for i32</code> gives <code>i32</code> two candidates (the blanket one and the specific one), and rustc rejects it with E0119. Stable Rust has no "more specific impl wins" rule. If <code>i32</code> needs different behaviour, drop the blanket impl and write impls per type, or put the special case in a different trait.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::fmt::Display;
+
+trait Shout {
+    fn shout(&self) -> String;
+}
+
+impl<T: Display> Shout for T {
+    fn shout(&self) -> String {
+        format!("{}!", self.to_string().to_uppercase())
+    }
+}
+
+fn main() {
+    let n: i32 = 42;
+    let name = String::from("ann");
+    println!("{}", n.shout());
+    println!("{}", name.shout());
+    println!("{}", "hey".shout());
+    println!("{}", 'x'.shout());
+}`,
+      steps: [
+        S(14, [f("main", [v("n", "i32", "val", "42")])], []),
+        S(15, [biMain()], [biName()],
+          { n: "`name` is a `String` that owns 3 bytes on the heap." }),
+        S(9, [f("<i32 as Shout>::shout", [v("self", "&i32", "ref", null, "@main.n")]), biMain()], [biName(), hp("h2", "String", '"42!"', "returned String")],
+          { n: "There is no `impl Shout for i32`. The compiler finds the blanket impl, checks `i32: Display` (yes), and uses it with `T = i32`. `to_string` and `to_uppercase` make short-lived Strings, and `format!` builds the result." }),
+        S(16, [biMain()], [biName(), hp("h2", "String", '"42!"', "temporary", "freed")],
+          { o: "42!" }),
+        S(9, [f("<String as Shout>::shout", [v("self", "&String", "ref", null, "@main.name")]), biMain()], [biName(), hp("h3", "String", '"ANN!"', "returned String")],
+          { n: "Same impl, now with `T = String`. This is a separate compiled copy of `shout`, made for `String`." }),
+        S(17, [biMain()], [biName(), hp("h3", "String", '"ANN!"', "temporary", "freed")],
+          { o: "ANN!", n: "`shout` only borrowed `name`, so it's still usable." }),
+        S(9, [f("<&str as Shout>::shout", [v("self", "&&str", "ref", '"hey"')]), biMain()], [biName(), hp("h4", "String", '"HEY!"', "returned String")],
+          { n: "For a string literal, `T = &str` and `self` is a `&&str`. `&str` implements `Display`, so it qualifies." }),
+        S(18, [biMain()], [biName(), hp("h4", "String", '"HEY!"', "temporary", "freed")],
+          { o: "HEY!" }),
+        S(19, [biMain()], [biName()],
+          { o: "X!", n: "`char` implements `Display` too. Four types, one impl, zero impls written per type." }),
+        S(20, [biMain("dropped")], [biName("freed")]),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::fmt::Display;
+
+trait Shout {
+    fn shout(&self) -> String;
+}
+
+impl<T: Display> Shout for T {
+    fn shout(&self) -> String {
+        format!("{}!", self.to_string().to_uppercase())
+    }
+}
+
+impl Shout for i32 {
+    fn shout(&self) -> String {
+        format!("NUMBER {self}!")
+    }
+}
+
+fn main() {
+    let n: i32 = 42;
+    println!("{}", n.shout());
+}`,
+      err: {
+        kind: "compile", lines: [13],
+        text: `error[E0119]: conflicting implementations of trait \`Shout\` for type \`i32\`
+  --> src/main.rs:13:1
+   |
+ 7 | impl<T: Display> Shout for T {
+   | ---------------------------- first implementation here
+...
+13 | impl Shout for i32 {
+   | ^^^^^^^^^^^^^^^^^^ conflicting implementation for \`i32\``,
+      },
+      steps: [
+        S(7, [], [],
+          { n: "The blanket impl already covers every `T: Display`, and `i32` is one of them." }),
+        S(13, [], [],
+          { n: "This impl would be a second `Shout` impl for `i32`. Rust needs exactly one impl per type to pick from, and has no rule that the more specific one wins, so the two overlap and the program is rejected." }),
+      ],
+    },
+  ],
+});
+}

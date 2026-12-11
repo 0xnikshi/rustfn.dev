@@ -1129,3 +1129,113 @@ async fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ timeout */
+const toT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const toLimit = () => v("limit", "Duration", "val", "100 ms");
+RF.lab({
+  id: "timeout", cat: "async", kind: "async", title: "tokio::time::timeout: give up after a deadline",
+  q: "`timeout(100 ms, work(\"slow\", 500))` gives up at 100 ms. What happens to the `work` future at that moment?",
+  opts: ["It keeps running and prints \"slow finished\" at 500 ms", "It's dropped right there, so the code after its `.await` never runs", "`timeout` waits for it to finish, then returns `Err` because it was late"],
+  ans: 1,
+  why: "`timeout` wraps the future and polls it alongside a timer. When the timer fires first, `timeout` returns `Err(Elapsed)` and drops the inner future while it's suspended at its `sleep`. Dropping a future is cancelling it.",
+  key: "`timeout(d, fut).await` gives `Ok(output)` if `fut` finishes within `d`, otherwise `Err(Elapsed)`, and `fut` is dropped at the deadline. A spawned task is different: timing out its `JoinHandle` does not stop the task.",
+  explain: `<p><code>tokio::time::timeout(duration, future)</code> returns a new future. Each time it's polled, it polls the inner future first, then checks a timer. It's a <code>select!</code> between your future and a sleep, packaged as a function (see <b>select! cancels the loser</b>).</p>
+<p>If the inner future finishes in time, you get <code>Ok(value)</code>. If the deadline passes first, you get <code>Err(Elapsed)</code> and the inner future is dropped, so whatever came after its pending <code>.await</code> never runs. In the <b>Future</b> variant, <code>main</code> waits long enough for "slow finished" to have printed. It doesn't print.</p>
+<p>The <b>Spawned task</b> variant wraps a <code>JoinHandle</code> instead. Timing out drops the handle, and dropping a <code>JoinHandle</code> <i>detaches</i> the task; it keeps running. If you want the task stopped, keep the handle (<code>timeout(d, &amp;mut handle)</code>) and call <code>handle.abort()</code> after a timeout.</p>`,
+  variants: [
+    {
+      id: "future", name: "Future",
+      code: `use tokio::time::{sleep, timeout, Duration};
+
+async fn work(name: &str, ms: u64) -> &str {
+    println!("{name} started");
+    sleep(Duration::from_millis(ms)).await;
+    println!("{name} finished");
+    name
+}
+
+#[tokio::main]
+async fn main() {
+    let limit = Duration::from_millis(100);
+    match timeout(limit, work("fast", 10)).await {
+        Ok(name) => println!("{name}: ok"),
+        Err(_) => println!("fast: timed out"),
+    }
+    match timeout(limit, work("slow", 500)).await {
+        Ok(name) => println!("{name}: ok"),
+        Err(_) => println!("slow: timed out"),
+    }
+    sleep(Duration::from_millis(500)).await;
+    println!("done");
+}`,
+      steps: [
+        S(4, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 4), toT('work("slow")', "pending", null)], [],
+          { time: "t = 0 ms", o: "fast started", n: "`timeout` polls the `work` future, which prints and reaches its sleep. The 100 ms deadline timer starts now too." }),
+        S(5, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "sleep", 5), toT('work("slow")', "pending", null)], [],
+          { time: "t = 0 ms", n: "Two timers are armed: the future's own 10 ms sleep and `timeout`'s 100 ms deadline." }),
+        S(6, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 6), toT('work("slow")', "pending", null)], [],
+          { time: "t = 10 ms", o: "fast finished", n: "The 10 ms sleep ends first, and the future runs to completion." }),
+        S(14, [toT("main task", "run", 14, [toLimit(), v("name", "&str", "val", '"fast"')]), toT('work("fast")', "done", null), toT('work("slow")', "pending", null)], [],
+          { time: "t = 10 ms", o: "fast: ok", n: "It finished before the deadline, so `timeout` returns `Ok` with the future's output. The unused deadline timer is dropped." }),
+        S(4, [toT("main task", "wait", 17, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "run", 4)], [],
+          { time: "t = 10 ms", o: "slow started", n: "A fresh `timeout`, with its own deadline 100 ms from now: t = 110 ms." }),
+        S(5, [toT("main task", "wait", 17, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "sleep", 5)], [],
+          { time: "t = 10 ms", n: "This future wants to sleep until t = 510 ms. The deadline comes first." }),
+        S(19, [toT("main task", "run", 19, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "killed", 5)], [],
+          { time: "t = 110 ms", o: "slow: timed out", n: "The deadline fires. `timeout` returns `Err(Elapsed)` and drops the `work` future while it's suspended at line 5. That drop is the cancellation." }),
+        S(21, [toT("main task", "sleep", 21, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "killed", null)], [],
+          { time: "t = 510 ms", n: "This is when the slow future's sleep would have ended. Nothing runs: the future no longer exists." }),
+        S(22, [toT("main task", "run", 22, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "killed", null)], [],
+          { time: "t = 610 ms", o: "done", n: "\"slow finished\" never printed." }),
+        S(23, [toT("main task", "done", null), toT('work("fast")', "done", null), toT('work("slow")', "killed", null)], [], { time: "t = 610 ms" }),
+      ],
+    },
+    {
+      id: "spawned", name: "Spawned task",
+      code: `use tokio::time::{sleep, timeout, Duration};
+
+async fn work(name: &str, ms: u64) -> &str {
+    println!("{name} started");
+    sleep(Duration::from_millis(ms)).await;
+    println!("{name} finished");
+    name
+}
+
+#[tokio::main]
+async fn main() {
+    let handle = tokio::spawn(work("slow", 300));
+    match timeout(Duration::from_millis(100), handle).await {
+        Ok(res) => println!("{}: ok", res.unwrap()),
+        Err(_) => println!("slow: timed out"),
+    }
+    sleep(Duration::from_millis(400)).await;
+    println!("done");
+}`,
+      err: {
+        kind: "note", lines: [12, 13],
+        text: `note: "slow finished" printed after "slow: timed out".
+      timeout dropped the JoinHandle, not the task. Dropping a JoinHandle
+      detaches the task, so it kept running to the end.
+      fix: timeout(d, &mut handle), then handle.abort() on Err.`,
+      },
+      steps: [
+        S(12, [toT("main task", "run", 12, [v("handle", "JoinHandle<&str>", "own", "task slow")]), toT('task "slow"', "ready", null)], [],
+          { time: "t = 0 ms", n: "`tokio::spawn` hands the future to the runtime as its own task. `main` only keeps a `JoinHandle` to it." }),
+        S(4, [toT("main task", "wait", 13, [v("handle", "JoinHandle<&str>", "moved", "inside timeout")]), toT('task "slow"', "run", 4)], [],
+          { time: "t = 0 ms", o: "slow started", n: "This time `timeout` wraps the `JoinHandle`, a future that completes when the task does. The task runs on its own." }),
+        S(5, [toT("main task", "wait", 13, [v("handle", "JoinHandle<&str>", "moved", "inside timeout")]), toT('task "slow"', "sleep", 5)], [],
+          { time: "t = 0 ms" }),
+        S(15, [toT("main task", "run", 15, [v("handle", "JoinHandle<&str>", "dropped", "detached")]), toT('task "slow"', "sleep", 5)], [],
+          { time: "t = 100 ms", o: "slow: timed out", n: "The deadline fires and `timeout` drops what it was waiting on: the `JoinHandle`. Dropping a handle detaches the task. It doesn't cancel it." }),
+        S(6, [toT("main task", "sleep", 17), toT('task "slow"', "run", 6)], [],
+          { time: "t = 300 ms", o: "slow finished", n: "The task is still alive and finishes on schedule. Its result is thrown away, since nobody holds the handle." }),
+        S(18, [toT("main task", "run", 18), toT('task "slow"', "done", null)], [],
+          { time: "t = 500 ms", o: "done", n: "To really stop it, keep the handle with `timeout(d, &mut handle)` and call `handle.abort()` on `Err`." }),
+        S(19, [toT("main task", "done", null), toT('task "slow"', "done", null)], [], { time: "t = 500 ms" }),
+      ],
+    },
+  ],
+});
+}

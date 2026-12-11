@@ -1055,3 +1055,90 @@ note: \`std::option::Option::<T>::map\` takes ownership of the receiver \`self\`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ while let */
+RF.lab({
+  id: "while-let", cat: "patterns", title: "while let and matches!: looping until the pattern fails",
+  q: "`stack` is `vec!['a', '7', 'Z']`. In what order does `while let Some(top) = stack.pop()` visit the items, and when does it stop?",
+  opts: ["`a`, `7`, `Z`, then stops at the end of the Vec", "`Z`, `7`, `a`, then stops when `pop` returns `None`", "`Z`, `7`, `a`, then panics on the empty Vec"],
+  ans: 1,
+  why: "`pop` removes from the end, so the last item comes first. On an empty Vec it returns `None` instead of panicking. `None` doesn't match `Some(top)`, so the loop ends.",
+  key: "`while let PAT = expr` re-evaluates `expr` each time and stops the first time it doesn't match. `matches!(x, PAT)` turns a pattern test into a `bool`.",
+  explain: `<p><code>while let Some(top) = stack.pop() { … }</code> is short for a <code>loop</code> with a <code>match</code>: run the body when <code>pop</code> gives <code>Some(top)</code>, <code>break</code> on anything else. It is the natural way to drain a stack or a queue, and the Vec is borrowed only for the <code>pop</code> call, so the body could push more items.</p>
+<p><code>matches!(value, PATTERN)</code> is a <code>match</code> that returns <code>true</code> or <code>false</code>. It accepts everything a <code>match</code> arm does: ranges like <code>'a'..='z'</code>, alternatives with <code>|</code>, and <code>if</code> guards.</p>
+<p>The catch, shown in the <b>Surprise</b> variant: the second argument is a <b>pattern</b>, not a value. A plain lowercase name in a pattern doesn't compare against a variable, it binds a new one, and it matches everything. To compare with a variable, use <code>==</code> or a guard: <code>matches!(top, c if c == wanted)</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let mut stack = vec!['a', '7', 'Z'];
+    while let Some(top) = stack.pop() {
+        let letter = matches!(top, 'a'..='z' | 'A'..='Z');
+        println!("{top}: letter = {letter}");
+    }
+    println!("stack is empty: {}", stack.is_empty());
+}`,
+      steps: [
+        S(2, [f("main", [v("stack", "Vec<char>", "own", null, "h1")])], [hp("h1", "[char; 3]", "['a', '7', 'Z']", "len 3 · cap 3")],
+          { n: "Three `char`s in a heap buffer. `pop` takes from the end." }),
+        S(3, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'Z'")])], [hp("h1", "[char; 3]", "['a', '7', _]", "len 2 · cap 3")],
+          { n: "`pop` returns `Some('Z')`. It matches `Some(top)`, so `top` is `'Z'` and the body runs." }),
+        S(4, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'Z'"), v("letter", "bool", "val", "true")])], [hp("h1", "[char; 3]", "['a', '7', _]", "len 2 · cap 3")],
+          { n: "`'Z'` is in `'A'..='Z'`, so `matches!` returns `true`." }),
+        S(5, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'Z'"), v("letter", "bool", "val", "true")])], [hp("h1", "[char; 3]", "['a', '7', _]", "len 2 · cap 3")],
+          { o: "Z: letter = true" }),
+        S(4, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'7'"), v("letter", "bool", "val", "false")])], [hp("h1", "[char; 3]", "['a', _, _]", "len 1 · cap 3")],
+          { n: "Next pass: `pop` gives `Some('7')`. A digit is in neither range, so `letter` is `false`." }),
+        S(5, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'7'"), v("letter", "bool", "val", "false")])], [hp("h1", "[char; 3]", "['a', _, _]", "len 1 · cap 3")],
+          { o: "7: letter = false" }),
+        S(5, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'a'"), v("letter", "bool", "val", "true")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3")],
+          { o: "a: letter = true", n: "Third pass: `'a'`. The Vec is now empty, but its buffer is kept: cap is still 3." }),
+        S(3, [f("main", [v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "end", "no match")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3")],
+          { n: "`pop` on an empty Vec returns `None`. `None` doesn't match `Some(top)`, so the loop ends. No panic, no index to get wrong." }),
+        S(7, [f("main", [v("stack", "Vec<char>", "own", null, "h1")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3")],
+          { o: "stack is empty: true" }),
+        S(8, [f("main", [v("stack", "Vec<char>", "dropped")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3", "freed")]),
+      ],
+    },
+    {
+      id: "surprise", name: "Surprise",
+      code: `fn main() {
+    let wanted = '7';
+    let mut stack = vec!['a', '7', 'Z'];
+    while let Some(top) = stack.pop() {
+        let hit = matches!(top, wanted);
+        println!("{top}: hit = {hit}");
+    }
+}`,
+      err: {
+        kind: "warn", lines: [2, 5],
+        text: `warning: unused variable: \`wanted\`
+ --> src/main.rs:2:9
+  |
+2 |     let wanted = '7';
+  |         ^^^^^^ help: if this is intentional, prefix it with an underscore: \`_wanted\`
+
+warning: unused variable: \`wanted\`
+ --> src/main.rs:5:33
+  |
+5 |         let hit = matches!(top, wanted);
+  |                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: \`_wanted\``,
+      },
+      steps: [
+        S(3, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "own", null, "h1")])], [hp("h1", "[char; 3]", "['a', '7', 'Z']", "len 3 · cap 3")],
+          { n: "The intent: report `hit = true` only for `'7'`." }),
+        S(5, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'Z'"), v("hit", "bool", "bad", "true")])], [hp("h1", "[char; 3]", "['a', '7', _]", "len 2 · cap 3")],
+          { n: "`wanted` in a pattern is not the variable from line 2. It is a fresh binding that matches any `char`, so `hit` is `true` for `'Z'` too." }),
+        S(6, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'Z'"), v("hit", "bool", "bad", "true")])], [hp("h1", "[char; 3]", "['a', '7', _]", "len 2 · cap 3")],
+          { o: "Z: hit = true" }),
+        S(6, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'7'"), v("hit", "bool", "val", "true")])], [hp("h1", "[char; 3]", "['a', _, _]", "len 1 · cap 3")],
+          { o: "7: hit = true", n: "This one is right, but only by accident." }),
+        S(6, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "own", null, "h1"), v("top", "char", "val", "'a'"), v("hit", "bool", "bad", "true")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3")],
+          { o: "a: hit = true", n: "Every item is a hit. rustc warns that both `wanted`s are unused, which is the clue. Fix: `top == wanted` or `matches!(top, c if c == wanted)`." }),
+        S(8, [f("main", [v("wanted", "char", "val", "'7'"), v("stack", "Vec<char>", "dropped")])], [hp("h1", "[char; 3]", "[_, _, _]", "len 0 · cap 3", "freed")]),
+      ],
+    },
+  ],
+});
+}

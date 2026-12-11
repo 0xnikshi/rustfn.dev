@@ -793,3 +793,120 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ move out of index */
+RF.lab({
+  id: "move-out-of-index", cat: "ownership", title: "Moving a String out of a Vec by index",
+  q: "`names` is a `Vec<String>`. Does `let first = names[0];` compile?",
+  opts: ["Yes, `first` takes the `String` and `names[0]` becomes empty", "No: E0507, you can't move out of an index", "Yes, it copies the `String`"],
+  ans: 1,
+  why: "`names[0]` is a place inside the Vec's buffer, reached through a borrow of `names`. Moving the `String` out would leave a hole that `names` would still drop later, a double free. Borrow it with `&names[0]`, clone it, or use a method that removes it properly.",
+  key: "Indexing gives you a place you can borrow, not a value you can move. To take ownership, remove the element with a method like `swap_remove`, `remove` or `mem::take`.",
+  explain: `<p><code>names[0]</code> is short for <code>*names.index(0)</code>: it goes through a <code>&amp;</code> borrow of the Vec. For a <code>Copy</code> type like <code>i32</code>, <code>let x = v[0];</code> just copies the bits. A <code>String</code> isn't <code>Copy</code>, so the same line would be a move, and you can't move out of something you only borrowed. That is E0507.</p>
+<p>If the move were allowed, the <code>String</code> header would exist twice: once in <code>first</code> and once still in the Vec's buffer. Both would free <code>"Ferris"</code>.</p>
+<ul><li><code>&amp;names[0]</code>: borrow it. Nothing moves.</li><li><code>names[0].clone()</code>: a second, independent buffer.</li><li><code>names.swap_remove(0)</code> or <code>names.remove(0)</code>: take it out, and the Vec gets shorter.</li><li><code>std::mem::take(&amp;mut names[0])</code>: take it and leave an empty <code>String</code> in its place (see the <b>mem::take and mem::replace</b> lab).</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Borrow or clone",
+      code: `fn main() {
+    let names = vec![String::from("Ferris"), String::from("Corro")];
+    let first = &names[0];
+    let copy = names[1].clone();
+    println!("{first} {copy}");
+    println!("{names:?}");
+}`,
+      steps: [
+        S(2, [f("main", [v("names", "Vec<String>", "own", null, "h1")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "The Vec's buffer holds two `String` headers. Each header owns its own bytes, so there are three allocations." }),
+        S(3, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "&String", "ref", null, "h1")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "`&names[0]` points at the first header inside the Vec's buffer. The Vec still owns it." }),
+        S(4, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "&String", "ref", null, "h1"), v("copy", "String", "own", null, "h4")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "`.clone()` allocates a new buffer and copies the 5 bytes. `copy` owns it, and `names[1]` keeps its own." }),
+        S(5, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "&String", "ref", null, "h1"), v("copy", "String", "own", null, "h4")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { o: "Ferris Corro", n: "Last use of `first`. Its borrow ends here." }),
+        S(6, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "&String", "end", "borrow over"), v("copy", "String", "own", null, "h4")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { o: '["Ferris", "Corro"]', n: "`names` is complete: nothing was moved out of it." }),
+        S(7, [f("main", [v("names", "Vec<String>", "dropped"), v("first", "&String", "end", "borrow over"), v("copy", "String", "dropped")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "freed"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6", "freed"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5", "freed"), hp("h4", "heap bytes", '"Corro"', "len 5 · cap 5", "freed")],
+          { n: "`copy` is dropped first and frees its buffer. Then `names` drops each `String` in it, then its own buffer. Four allocations, four frees." }),
+      ],
+    },
+    {
+      id: "take", name: "Take it out",
+      code: `fn main() {
+    let mut names = vec![
+        String::from("Ferris"),
+        String::from("Corro"),
+        String::from("Rusty"),
+    ];
+    let first = names.swap_remove(0);
+    println!("{first} | {names:?}");
+    let second = std::mem::take(&mut names[0]);
+    println!("{second} | {names:?}");
+}`,
+      steps: [
+        S(2, [f("main", [v("names", "Vec<String>", "own", null, "h1")])],
+          [hp("h1", "[String; 3]", "[●, ●, ●]", "len 3 · cap 3", "live", "h2 h3 h4"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5")],
+          { n: "Three `String` headers in the Vec's buffer, each owning its bytes." }),
+        S(7, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "own", null, "h2")])],
+          [hp("h1", "[String; 3]", "[●, ●, _]", "len 2 · cap 3", "live", "h4 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5")],
+          { n: "`swap_remove(0)` moves the `Ferris` header out to `first`, then moves the last header (`Rusty`) into slot 0 and sets len to 2. No hole is left behind, and no string bytes are copied." }),
+        S(8, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "own", null, "h2")])],
+          [hp("h1", "[String; 3]", "[●, ●, _]", "len 2 · cap 3", "live", "h4 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5")],
+          { o: 'Ferris | ["Rusty", "Corro"]', n: "The order changed: `swap_remove` is O(1) because it doesn't shift. `remove(0)` keeps the order but shifts every element left." }),
+        S(9, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "own", null, "h2"), v("second", "String", "own", null, "h4")])],
+          [hp("h1", "[String; 3]", '["", ●, _]', "len 2 · cap 3", "live", "h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5")],
+          { n: "`mem::take` moves the `Rusty` header out through `&mut names[0]` and writes `String::new()` in its place. An empty `String` doesn't allocate, so slot 0 owns nothing." }),
+        S(10, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "own", null, "h2"), v("second", "String", "own", null, "h4")])],
+          [hp("h1", "[String; 3]", '["", ●, _]', "len 2 · cap 3", "live", "h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5")],
+          { o: 'Rusty | ["", "Corro"]', n: "The Vec still has 2 elements. One of them is now empty." }),
+        S(11, [f("main", [v("names", "Vec<String>", "dropped"), v("first", "String", "dropped"), v("second", "String", "dropped")])],
+          [hp("h1", "[String; 3]", '["", ●, _]', "len 2 · cap 3", "freed"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6", "freed"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5", "freed"), hp("h4", "heap bytes", '"Rusty"', "len 5 · cap 5", "freed")],
+          { n: "`second`, `first` and `names` are dropped in reverse order. Each buffer has exactly one owner, so each is freed once." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `fn main() {
+    let names = vec![String::from("Ferris"), String::from("Corro")];
+    let first = names[0];
+    println!("{first}");
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0507]: cannot move out of index of \`Vec<String>\`
+ --> src/main.rs:3:17
+  |
+3 |     let first = names[0];
+  |                 ^^^^^^^^ move occurs because value has type \`String\`, which does not implement the \`Copy\` trait
+  |
+help: consider borrowing here
+  |
+3 |     let first = &names[0];
+  |                 +
+help: consider cloning the value if the performance cost is acceptable
+  |
+3 |     let first = names[0].clone();
+  |                         ++++++++`,
+      },
+      steps: [
+        S(2, [f("main", [v("names", "Vec<String>", "own", null, "h1")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "`names` owns its buffer, and each `String` in it owns its bytes." }),
+        S(3, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "bad", "same header as names[0]", "h2")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "Hypothetically: the header is copied into `first`, but the Vec has no way to mark slot 0 as moved. Now two owners point at `\"Ferris\"`." }),
+        S(4, [f("main", [v("names", "Vec<String>", "own", null, "h1"), v("first", "String", "bad", "same header as names[0]", "h2")])],
+          [hp("h1", "[String; 2]", "[●, ●]", "len 2 · cap 2", "live", "h2 h3"), hp("h2", "heap bytes", '"Ferris"', "len 6 · cap 6", "zombie"), hp("h3", "heap bytes", '"Corro"', "len 5 · cap 5")],
+          { n: "At the end of `main`, `first` would free `\"Ferris\"` and then `names` would free it again: a double free. rustc rejects line 3 with E0507 and suggests `&names[0]`." }),
+      ],
+    },
+  ],
+});
+}
