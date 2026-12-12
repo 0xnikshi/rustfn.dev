@@ -1434,3 +1434,127 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ flat-map */
+const fmGrid = (s = "own") => s === "own" ? v("grid", "Vec<Vec<i32>>", "own", null, "h1") : v("grid", "Vec<Vec<i32>>", s);
+const fmGridHeap = (s = "live") => [
+  hp("h1", "[Vec<i32>; 3]", "[●, ●, (empty)]", "len 3 · outer Vec", s, s === "live" ? "h2 h3" : undefined),
+  hp("h2", "[i32; 2]", "[1, 2]", "len 2", s),
+  hp("h3", "[i32; 1]", "[3]", "len 1", s),
+];
+const fmFlat = (s = "own") => s === "own" ? v("flat", "Vec<i32>", "own", null, "h4") : v("flat", "Vec<i32>", s);
+const fmFlatHeap = (s = "live") => hp("h4", "[i32; 3]", "[1, 2, 3]", "len 3 · one flat buffer", s);
+const fmWords = () => v("words", "[&str; 2]", "val", '["hi", "yo"]');
+const fmIt = (val) => v("(iter)", "FlatMap<..>", "val", val);
+const fmBase = () => [fmGrid(), fmFlat(), fmWords()];
+const fmBaseHeap = () => [...fmGridHeap(), fmFlatHeap()];
+const fmClo = (w) => f("closure |w|", [v("w", "&&str", "ref", w, "@main.words")]);
+
+RF.lab({
+  id: "flat-map", cat: "closures", title: "flatten and flat_map: one level of nesting gone",
+  q: "`words` is `[\"hi\", \"yo\"]`. The `flat_map` closure prints `open {w}`, and `inspect` prints each char. What prints first?",
+  opts: ["`open hi`, `open yo`, then `got h`, `got i`, `got y`, `got o`", "`open hi`, `got h`, `got i`, then `open yo`, `got y`, `got o`", "`got h`, `got i`, `got y`, `got o`, then both `open` lines"],
+  ans: 1,
+  why: "`flat_map` is lazy like every adapter. It holds one inner iterator at a time. It calls the closure for `\"hi\"` only when it needs an item, drains that `Chars` completely, and only when it returns `None` pulls `\"yo\"` from the outer iterator.",
+  key: "`flatten` removes one level of nesting from an iterator of iterables. `flat_map(f)` is `map(f).flatten()`. Each inner iterator is created when needed and drained before the next.",
+  explain: `<p><code>flatten()</code> works on an iterator whose items are themselves iterable: a <code>Vec&lt;Vec&lt;i32&gt;&gt;</code>, an iterator of <code>&amp;str</code> turned into <code>Chars</code>, an iterator of <code>Option</code>s. It yields the inner items one by one, so nesting goes down one level. <code>flat_map(f)</code> is the same as <code>map(f).flatten()</code>.</p>
+<ul><li>Internally it keeps the outer iterator and at most one <b>front</b> inner iterator. <code>next()</code> asks the front one first. Only when that returns <code>None</code> does it take the next outer item and build a new inner iterator.</li>
+<li>Empty inner collections contribute nothing: <code>vec![]</code> in the grid just disappears.</li>
+<li><code>Option</code> is iterable with zero or one items. So <code>flat_map(|s| s.parse().ok())</code> skips the <code>None</code>s, exactly like <code>filter_map</code>. Prefer <code>filter_map</code> when the closure returns an <code>Option</code>: it says what you mean.</li></ul>
+<p>The items must actually be iterable. The <b>Not nested</b> variant calls <code>flatten()</code> on plain <code>i32</code>s, and the compiler refuses. For laziness in general, see <b>Iterators are lazy</b>. For <code>Option&lt;Option&lt;T&gt;&gt;</code>, see <b>Option&lt;Result&gt; and Result&lt;Option&gt;: transpose and flatten</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let grid = vec![vec![1, 2], vec![3], vec![]];
+    let flat: Vec<i32> = grid.iter().flatten().copied().collect();
+    println!("{:?}", flat);
+
+    let words = ["hi", "yo"];
+    let letters: String = words
+        .iter()
+        .flat_map(|w| {
+            println!("open {w}");
+            w.chars()
+        })
+        .inspect(|c| println!("  got {c}"))
+        .collect();
+    println!("{letters}");
+
+    let raw = ["4", "x", "7"];
+    let a: Vec<i32> = raw.iter().flat_map(|s| s.parse::<i32>().ok()).collect();
+    let b: Vec<i32> = raw.iter().filter_map(|s| s.parse::<i32>().ok()).collect();
+    println!("{:?} {:?}", a, b);
+}`,
+      steps: [
+        S(2, [f("main", [fmGrid()])], fmGridHeap(),
+          { n: "Three allocations: the outer buffer of three `Vec` headers, and the buffers of `[1, 2]` and `[3]`. The empty `vec![]` doesn't allocate." }),
+        S(3, [f("main", [fmGrid(), fmFlat()])], fmBaseHeap(),
+          { n: "`grid.iter()` yields `&Vec<i32>`. A `&Vec<i32>` is iterable, so `flatten()` walks `[1, 2]`, then `[3]`, then nothing. `copied()` turns `&i32` into `i32`, and `collect` builds one flat buffer." }),
+        S(4, [f("main", [fmGrid(), fmFlat()])], fmBaseHeap(), { o: "[1, 2, 3]" }),
+        S(6, [f("main", fmBase())], fmBaseHeap(),
+          { n: "An array of two `&str`, on the stack. The text itself is in static memory." }),
+        S(10, [fmClo('"hi"'), f("main", [...fmBase(), fmIt("outer at \"hi\" · front: none")], { l: 14 })], fmBaseHeap(),
+          { o: "open hi", n: "Nothing ran until `collect` asked for the first item. `FlatMap` has no front iterator yet, so it takes `\"hi\"` from the outer iterator and calls the closure." }),
+        S(11, [fmClo('"hi"'), f("main", [...fmBase(), fmIt("outer at \"hi\" · front: none")], { l: 14 })], fmBaseHeap(),
+          { n: "The closure returns `w.chars()`, an iterator over `\"hi\"`. It becomes the front iterator. No chars have been read yet." }),
+        S(13, [f("main", [...fmBase(), fmIt("front: Chars(\"hi\") · next 'h'")])], fmBaseHeap(),
+          { o: "  got h", n: "`next()` asks the front iterator first. It yields `'h'`, which goes through `inspect` and into the `String`." }),
+        S(13, [f("main", [...fmBase(), fmIt("front: Chars(\"hi\") · next 'i'")])], fmBaseHeap(),
+          { o: "  got i", n: "Still the same front iterator. The outer iterator hasn't moved: `\"yo\"` hasn't been touched." }),
+        S(10, [fmClo('"yo"'), f("main", [...fmBase(), fmIt("front: drained, dropped · outer at \"yo\"")], { l: 14 })], fmBaseHeap(),
+          { o: "open yo", n: "The front `Chars` returned `None`, so it's dropped. Only now does `FlatMap` pull `\"yo\"` and call the closure a second time." }),
+        S(13, [f("main", [...fmBase(), fmIt("front: Chars(\"yo\") · next 'y'")])], fmBaseHeap(), { o: "  got y" }),
+        S(13, [f("main", [...fmBase(), fmIt("front: Chars(\"yo\") · next 'o'")])], fmBaseHeap(), { o: "  got o" }),
+        S(14, [f("main", [...fmBase(), v("letters", "String", "own", null, "h5")])], [...fmBaseHeap(), hp("h5", "heap bytes", '"hiyo"', "len 4")],
+          { n: "The front iterator ran dry and the outer one has nothing left, so `next()` returns `None` and `collect` finishes." }),
+        S(15, [f("main", [...fmBase(), v("letters", "String", "own", null, "h5")])], [...fmBaseHeap(), hp("h5", "heap bytes", '"hiyo"', "len 4")], { o: "hiyo" }),
+        S(18, [f("main", [...fmBase(), v("letters", "String", "own", null, "h5"), v("raw", "[&str; 3]", "val", '["4", "x", "7"]'), v("a", "Vec<i32>", "own", null, "h6")])],
+          [...fmBaseHeap(), hp("h5", "heap bytes", '"hiyo"', "len 4"), hp("h6", "[i32; 2]", "[4, 7]", "len 2")],
+          { n: "The closure returns `Option<i32>`. `Some(4)` is an iterator with one item, `None` (from `\"x\"`) one with zero. Flattening keeps the 4 and the 7 and skips the failure." }),
+        S(19, [f("main", [...fmBase(), v("letters", "String", "own", null, "h5"), v("raw", "[&str; 3]", "val", '["4", "x", "7"]'), v("a", "Vec<i32>", "own", null, "h6"), v("b", "Vec<i32>", "own", null, "h7")])],
+          [...fmBaseHeap(), hp("h5", "heap bytes", '"hiyo"', "len 4"), hp("h6", "[i32; 2]", "[4, 7]", "len 2"), hp("h7", "[i32; 2]", "[4, 7]", "len 2")],
+          { n: "`filter_map` gives the same result. It's the clearer name when the closure returns an `Option`." }),
+        S(20, [f("main", [...fmBase(), v("letters", "String", "own", null, "h5"), v("raw", "[&str; 3]", "val", '["4", "x", "7"]'), v("a", "Vec<i32>", "own", null, "h6"), v("b", "Vec<i32>", "own", null, "h7")])],
+          [...fmBaseHeap(), hp("h5", "heap bytes", '"hiyo"', "len 4"), hp("h6", "[i32; 2]", "[4, 7]", "len 2"), hp("h7", "[i32; 2]", "[4, 7]", "len 2")],
+          { o: "[4, 7] [4, 7]" }),
+        S(21, [f("main", [fmGrid("dropped"), fmFlat("dropped"), v("words", "[&str; 2]", "dropped"), v("letters", "String", "dropped"), v("raw", "[&str; 3]", "dropped"), v("a", "Vec<i32>", "dropped"), v("b", "Vec<i32>", "dropped")])],
+          [...fmGridHeap("freed"), fmFlatHeap("freed"), hp("h5", "heap bytes", '"hiyo"', "len 4", "freed"), hp("h6", "[i32; 2]", "[4, 7]", "len 2", "freed"), hp("h7", "[i32; 2]", "[4, 7]", "len 2", "freed")],
+          { n: "Everything is dropped in reverse order. Dropping `grid` frees the inner buffers and then the outer one." }),
+      ],
+    },
+    {
+      id: "not-nested", name: "Not nested",
+      code: `fn main() {
+    let nums: Vec<i32> = vec![1, 2, 3];
+    let flat: Vec<i32> = nums.into_iter().flatten().collect();
+    println!("{:?}", flat);
+}`,
+      err: {
+        kind: "compile", lines: [3],
+        text: `error[E0277]: \`i32\` is not an iterator
+ --> src/main.rs:3:43
+  |
+3 |     let flat: Vec<i32> = nums.into_iter().flatten().collect();
+  |                                           ^^^^^^^ \`i32\` is not an iterator
+  |
+  = help: the trait \`Iterator\` is not implemented for \`i32\`
+  = note: required for \`i32\` to implement \`IntoIterator\`
+
+error[E0599]: the method \`collect\` exists for struct \`Flatten<std::vec::IntoIter<i32>>\`, but its trait bounds were not satisfied
+ --> src/main.rs:3:53
+  |
+3 |     let flat: Vec<i32> = nums.into_iter().flatten().collect();
+  |                                                     ^^^^^^^ method cannot be called on \`Flatten<std::vec::IntoIter<i32>>\` due to unsatisfied trait bounds`,
+      },
+      steps: [
+        S(2, [f("main", [v("nums", "Vec<i32>", "own", null, "h1")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
+          { n: "A flat `Vec<i32>`. There's no nesting to remove." }),
+        S(3, [f("main", [v("nums", "Vec<i32>", "own", null, "h1"), v("flat", "Vec<i32>", "bad", "flatten() on i32 items")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
+          { n: "`flatten()` requires each item to be `IntoIterator`, so it can turn it into an inner iterator. An `i32` isn't: there is nothing inside a number to iterate. That's E0277. Because `Flatten` is then not an `Iterator`, `collect` doesn't exist on it either, which is E0599. Drop the `flatten()`, or use it on a `Vec<Vec<i32>>`." }),
+      ],
+    },
+  ],
+});
+}

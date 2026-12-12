@@ -1560,3 +1560,137 @@ error[E0308]: mismatched types
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ expr-tree */
+const etCode = (body) => `enum Expr {
+    Num(i64),
+    Add(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+}
+
+use Expr::*;
+
+fn eval(e: &Expr) -> i64 {
+${body}
+}
+
+fn main() {
+    // (2 + 3) * -4
+    let e = Mul(
+        Box::new(Add(Box::new(Num(2)), Box::new(Num(3)))),
+        Box::new(Neg(Box::new(Num(4)))),
+    );
+    println!("result = {}", eval(&e));
+}`;
+const etHeap = (s = "live") => [
+  hp("h1", "Box<Expr>", "Num(2)", "leaf", s),
+  hp("h2", "Box<Expr>", "Num(3)", "leaf", s),
+  hp("h3", "Box<Expr>", "Add(·, ·)", "two boxes", s, "h1 h2"),
+  hp("h4", "Box<Expr>", "Num(4)", "leaf", s),
+  hp("h5", "Box<Expr>", "Neg(·)", "one box", s, "h4"),
+];
+const etE = (s = "own") => v("e", "Expr", s, "Mul(·, ·) · tag + 2 box pointers", s === "own" ? "h3 h5" : undefined);
+const etMain = (l) => f("main", [etE()], { l });
+const etEv = (to, extra = [], l) => f("eval", [v("e", "&Expr", "ref", null, to), ...extra], l ? { l } : {});
+const etMulV = [v("a", "&Box<Expr>", "ref", null, "h3"), v("b", "&Box<Expr>", "ref", null, "h5")];
+const etAddV = [v("a", "&Box<Expr>", "ref", null, "h1"), v("b", "&Box<Expr>", "ref", null, "h2")];
+const etNegV = [v("a", "&Box<Expr>", "ref", null, "h4")];
+
+RF.lab({
+  id: "expr-tree", cat: "patterns", title: "A recursive enum: evaluating an expression tree",
+  q: "`eval` matches on `&Expr` and calls itself for each child. While it evaluates the `Num(4)` inside `(2 + 3) * -4`, how many `eval` frames are on the stack?",
+  opts: ["1: each call returns before the next starts", "3: one per level of the tree, from the root `Mul` down to `Num(4)`", "5: one per node in the tree"],
+  ans: 1,
+  why: "Each `eval` call waits for the calls on its children. Evaluating `Num(4)` happens inside `eval(Neg)`, which is inside `eval(Mul)`. That's 3 frames: one per level on the path from the root. The `Add` subtree's frames already returned, so the stack depth follows the tree's depth, not its size.",
+  key: "Recursive data, recursive function: one `match` arm per variant, one call per child. Matching on `&Expr` borrows the children, so the tree is never taken apart.",
+  explain: `<p>An expression like <code>(2 + 3) * -4</code> is a tree. Each operator node owns its children through a <code>Box</code>, because an <code>Expr</code> can't contain another <code>Expr</code> directly (see <b>Box and recursive types</b>). In the Memory view, <code>e</code> on the stack is the root <code>Mul</code>, and the other five nodes are heap boxes.</p>
+<p><code>eval</code> mirrors the type: one arm per variant, and one recursive call per child. Because <code>e</code> is a <code>&amp;Expr</code>, match ergonomics bind <code>a</code> and <code>b</code> as <code>&amp;Box&lt;Expr&gt;</code>. Passing <code>a</code> to <code>eval</code>, which wants <code>&amp;Expr</code>, works by deref coercion: the compiler writes <code>&amp;**a</code> for you (one <code>*</code> through the reference, one through the <code>Box</code>).</p>
+<p>Watch the call stack: it grows to 4 frames (<code>main</code> plus 3 <code>eval</code>s) at the deepest leaves, then shrinks as results flow back up. A very deep tree can overflow the stack this way; a balanced tree with a million nodes is only about 20 levels deep.</p>
+<p>The <b>Broken</b> variant writes <code>match *e</code>. Now the patterns bind by value, which would move the <code>Box</code>es out of a tree that <code>eval</code> only borrows: error E0507. Matching on <code>e</code> (the reference) is the fix.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: etCode(`    match e {
+        Num(n) => *n,
+        Add(a, b) => eval(a) + eval(b),
+        Mul(a, b) => eval(a) * eval(b),
+        Neg(a) => -eval(a),
+    }`),
+      steps: [
+        S(22, [f("main", [v("e", "Expr", "uninit", "being built")])], etHeap().slice(0, 3),
+          { n: "Arguments are built first, innermost out: `Num(2)` and `Num(3)` are boxed, then the `Add` node that owns both boxes." }),
+        S(23, [f("main", [v("e", "Expr", "uninit", "being built")])], etHeap(),
+          { n: "Then `Num(4)` and the `Neg` node that owns it." }),
+        S(21, [f("main", [etE()])], etHeap(),
+          { n: "The root `Mul` lives in `e` on the stack: a tag plus two box pointers. `e` owns the whole tree." }),
+        S(14, [etEv("@main.e", etMulV), etMain(25)], etHeap(),
+          { n: "`eval(&e)`: `e` is a reference, so `Mul(a, b)` binds `a` and `b` as `&Box<Expr>`. Nothing moves. `eval(a)` turns `&Box<Expr>` into `&Expr` by deref coercion (`&**a`)." }),
+        S(13, [etEv("h3", etAddV), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "A new `eval` frame for the `Add` node. The `Mul` frame waits at line 14 for its left result." }),
+        S(12, [etEv("h1", [v("n", "&i64", "ref", null, "h1")]), etEv("h3", etAddV, 13), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "A leaf: `Num(n)` with `n: &i64`, so `*n` copies out 2. No more recursion: this frame returns 2." }),
+        S(12, [etEv("h2", [v("n", "&i64", "ref", null, "h2")]), etEv("h3", etAddV, 13), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "The first leaf's frame is gone. Now `eval(b)` for `Num(3)` reuses the same depth and returns 3." }),
+        S(13, [etEv("h3", etAddV), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "Back in the `Add` frame: 2 + 3 = 5. It returns 5 to the `Mul` frame." }),
+        S(15, [etEv("h5", etNegV), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "The `Mul` frame now evaluates its right child, the `Neg` node." }),
+        S(12, [etEv("h4", [v("n", "&i64", "ref", null, "h4")]), etEv("h5", etNegV, 15), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "Deepest point: `main` plus 3 `eval` frames, one per level from the root to this leaf. Returns 4." }),
+        S(15, [etEv("h5", etNegV), etEv("@main.e", etMulV, 14), etMain(25)], etHeap(),
+          { n: "`-eval(a)` = -4." }),
+        S(14, [etEv("@main.e", etMulV), etMain(25)], etHeap(),
+          { n: "Both children are done: 5 * -4 = -20. The tree was only borrowed, so it's unchanged." }),
+        S(25, [etMain()], etHeap(), { o: "result = -20" }),
+        S(26, [f("main", [etE("dropped")])], etHeap("freed"),
+          { n: "Dropping `e` drops each `Box` field, and each box drops its own children before freeing itself. All five allocations are freed." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken: match *e",
+      code: etCode(`    match *e {
+        Num(n) => n,
+        Add(a, b) => eval(&a) + eval(&b),
+        Mul(a, b) => eval(&a) * eval(&b),
+        Neg(a) => -eval(&a),
+    }`),
+      err: {
+        kind: "compile", lines: [11, 13],
+        text: `error[E0507]: cannot move out of \`e\` as enum variant \`Add\` which is behind a shared reference
+  --> src/main.rs:11:11
+   |
+11 |     match *e {
+   |           ^^
+12 |         Num(n) => n,
+13 |         Add(a, b) => eval(&a) + eval(&b),
+   |             -  - ...and here
+   |             |
+   |             data moved here
+14 |         Mul(a, b) => eval(&a) * eval(&b),
+   |             -  - ...and here
+   |             |
+   |             ...and here
+15 |         Neg(a) => -eval(&a),
+   |             - ...and here
+   |
+   = note: move occurs because these variables have types that don't implement the \`Copy\` trait
+help: consider removing the dereference here
+   |
+11 -     match *e {
+11 +     match e {
+   |`,
+      },
+      steps: [
+        S(11, [etEv("@main.e"), etMain(25)], etHeap(),
+          { n: "`*e` is the `Expr` itself, a place behind a shared reference. Matching on it with plain patterns makes the bindings by-value." }),
+        S(12, [etEv("@main.e"), etMain(25)], etHeap(),
+          { n: "`Num(n)` is fine: `i64` is `Copy`, so `n` is a copy." }),
+        S(14, [etEv("@main.e", [v("a", "Box<Expr>", "bad", "moved out of *e?", "h3"), v("b", "Box<Expr>", "bad", "moved out of *e?", "h5")]), f("main", [v("e", "Expr", "bad", "boxes taken by eval?", "h3 h5")], { l: 25 })], etHeap(),
+          { n: "For `Mul(a, b)`, `a` and `b` would be `Box<Expr>`: they'd *move* the boxes out of `main`'s `e`. `eval` only borrows `e`, so it may not take anything out of it. rustc reports E0507 once, listing every binding that would move." }),
+      ],
+    },
+  ],
+});
+}

@@ -1001,3 +1001,138 @@ ${igLoop}`,
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ clone-box */
+const cbSq = (id, side, s = "live") => hp(id, "Square", `side ${side}`, id === "h1" ? "a's shape · vtable: Square as Shape" : "b's shape · new allocation", s);
+const cbA = (s = "own") => s === "own" ? v("a", "Holder", "own", "shape: data ptr · vtable ptr", "h1") : v("a", "Holder", s);
+const cbB = (s = "own") => s === "own" ? v("b", "Holder", "own", "shape: data ptr · vtable ptr", "h2") : v("b", "Holder", s);
+const cbBoxClone = () => f("<Box<dyn Shape> as Clone>::clone", [v("self", "&Box<dyn Shape>", "ref", null, "@main.a")], { l: 26 });
+const cbHolderClone = () => f("Holder::clone (derived)", [v("self", "&Holder", "ref", null, "@main.a")], { l: 30 });
+
+RF.lab({
+  id: "clone-box", cat: "smart", title: "Cloning a Box<dyn Trait>",
+  q: "`Holder` has a field `shape: Box<dyn Shape>`. What happens with `#[derive(Clone)]` on `Holder`?",
+  opts: ["It compiles, and `clone()` copies the fat pointer so both share one shape", "A compile error: `Box<dyn Shape>` is only `Clone` if `dyn Shape` is, and it isn't", "It compiles, and `clone()` deep-copies the shape through the vtable"],
+  ans: 1,
+  why: "The derive generates `shape: self.shape.clone()`. `Box<T>` implements `Clone` only when `T: Clone`, and nothing says `dyn Shape` is `Clone`. You can't just add `Clone` as a supertrait either: `clone()` returns `Self`, so it can't go in a vtable.",
+  key: "To clone a `Box<dyn Trait>`, add a `clone_box(&self) -> Box<dyn Trait>` method that each type implements, then `impl Clone for Box<dyn Trait>` by calling it.",
+  explain: `<p><code>Clone::clone</code> returns <code>Self</code>, a value of a known size. Behind <code>dyn Shape</code> the compiler doesn't know the concrete type, so it can't write that signature into a vtable. That makes <code>Clone</code> unusable as <code>dyn</code>, and <code>trait Shape: Clone</code> would make <code>Shape</code> unusable as <code>dyn</code> too. The rules are in <b>Which traits can be dyn? (dyn compatibility)</b>.</p>
+<p>The fix is to ask for something that <i>can</i> go in a vtable: <code>fn clone_box(&amp;self) -&gt; Box&lt;dyn Shape&gt;</code>. It takes a reference and returns a box, both fixed-size. Each type implements it as <code>Box::new(self.clone())</code>, where the concrete type is known.</p>
+<ul><li><code>impl Clone for Box&lt;dyn Shape&gt;</code> calls <code>clone_box()</code>. The orphan rule allows it because <code>dyn Shape</code> is your type.</li>
+<li>Now <code>#[derive(Clone)]</code> on <code>Holder</code> works, and <code>Vec&lt;Box&lt;dyn Shape&gt;&gt;</code> is <code>Clone</code> too.</li>
+<li>Every clone is a <b>new heap allocation</b>: a deep copy. Changing <code>b</code>'s shape leaves <code>a</code>'s alone. If you want shared, not copied, use <code>Rc&lt;dyn Shape&gt;</code>.</li></ul>
+<p>To avoid writing <code>clone_box</code> in every type, crates often use a helper supertrait with a blanket impl: <code>trait ShapeClone { fn clone_box(&amp;self) -&gt; Box&lt;dyn Shape&gt;; }</code> and <code>impl&lt;T: Shape + Clone + 'static&gt; ShapeClone for T</code>, with <code>trait Shape: ShapeClone</code>. The <code>dyn-clone</code> crate packages this.</p>`,
+  variants: [
+    {
+      id: "works", name: "clone_box",
+      code: `trait Shape {
+    fn area(&self) -> f64;
+    fn scale(&mut self, k: f64);
+    fn clone_box(&self) -> Box<dyn Shape>;
+}
+
+#[derive(Clone)]
+struct Square {
+    side: f64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.side * self.side
+    }
+    fn scale(&mut self, k: f64) {
+        self.side *= k;
+    }
+    fn clone_box(&self) -> Box<dyn Shape> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn Shape> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+#[derive(Clone)]
+struct Holder {
+    shape: Box<dyn Shape>,
+}
+
+fn main() {
+    let a = Holder { shape: Box::new(Square { side: 2.0 }) };
+    let mut b = a.clone();
+    b.shape.scale(2.0);
+    println!("a: {}", a.shape.area());
+    println!("b: {}", b.shape.area());
+}`,
+      steps: [
+        S(36, [f("main", [cbA()])], [cbSq("h1", "2.0")],
+          { n: "One `Square` on the heap. `a.shape` holds its address and the vtable for `Square as Shape`, which now has a `clone_box` entry." }),
+        S(30, [cbHolderClone(), f("main", [cbA(), v("b", "Holder", "uninit")], { l: 37 })], [cbSq("h1", "2.0")],
+          { n: "`a.clone()` runs the derived `Holder::clone`, which clones each field. For `shape` it needs `Box<dyn Shape>: Clone`, and our impl on line 24 provides it." }),
+        S(26, [cbBoxClone(), cbHolderClone(), f("main", [cbA(), v("b", "Holder", "uninit")], { l: 37 })], [cbSq("h1", "2.0")],
+          { n: "`self.clone_box()` is a dynamic call: it reads `clone_box` from the vtable and lands in `Square`'s version." }),
+        S(20, [f("Square::clone_box", [v("self", "&Square", "ref", null, "h1")]), cbBoxClone(), cbHolderClone(), f("main", [cbA(), v("b", "Holder", "uninit")], { l: 37 })], [cbSq("h1", "2.0"), cbSq("h2", "2.0")],
+          { n: "Inside `Square::clone_box` the type is known, so `self.clone()` is the derived `Square::clone`. `Box::new` puts the copy in a new heap allocation and returns it as `Box<dyn Shape>`." }),
+        S(37, [f("main", [cbA(), cbB()])], [cbSq("h1", "2.0"), cbSq("h2", "2.0")],
+          { n: "Two separate `Square`s. Both fat pointers use the same vtable, but their data pointers differ." }),
+        S(38, [f("main", [cbA(), cbB()])], [cbSq("h1", "2.0"), cbSq("h2", "4.0")],
+          { n: "`scale` changes `b`'s copy only. A deep copy is independent." }),
+        S(39, [f("main", [cbA(), cbB()])], [cbSq("h1", "2.0"), cbSq("h2", "4.0")], { o: "a: 4" }),
+        S(40, [f("main", [cbA(), cbB()])], [cbSq("h1", "2.0"), cbSq("h2", "4.0")], { o: "b: 16" }),
+        S(41, [f("main", [cbA("dropped"), cbB("dropped")])], [cbSq("h1", "2.0", "freed"), cbSq("h2", "4.0", "freed")],
+          { n: "`b` is dropped first, then `a`. Each `Box` frees its own `Square`, through the drop entry in the vtable." }),
+      ],
+    },
+    {
+      id: "broken", name: "derive fails",
+      code: `trait Shape {
+    fn area(&self) -> f64;
+}
+
+#[derive(Clone)]
+struct Square {
+    side: f64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.side * self.side
+    }
+}
+
+#[derive(Clone)]
+struct Holder {
+    shape: Box<dyn Shape>,
+}
+
+fn main() {
+    let a = Holder { shape: Box::new(Square { side: 2.0 }) };
+    let b = a.clone();
+    println!("{} {}", a.shape.area(), b.shape.area());
+}`,
+      err: {
+        kind: "compile", lines: [16, 18],
+        text: `error[E0277]: the trait bound \`dyn Shape: Clone\` is not satisfied
+  --> src/main.rs:18:5
+   |
+16 | #[derive(Clone)]
+   |          ----- in this derive macro expansion
+17 | struct Holder {
+18 |     shape: Box<dyn Shape>,
+   |     ^^^^^^^^^^^^^^^^^^^^^ the trait \`Clone\` is not implemented for \`dyn Shape\`
+   |
+   = note: required for \`Box<dyn Shape>\` to implement \`Clone\``,
+      },
+      steps: [
+        S(22, [f("main", [cbA()])], [cbSq("h1", "2.0")],
+          { n: "`a.shape` is a fat pointer: one pointer to the `Square` on the heap, one to the vtable for `Square as Shape`." }),
+        S(18, [f("main", [cbA(), v("b", "Holder", "bad", "a.clone()?")], { l: 23 })], [cbSq("h1", "2.0")],
+          { n: "The derive expands to `Holder { shape: self.shape.clone() }`. `Box<T>: Clone` needs `T: Clone`. Here `T` is `dyn Shape`, and the vtable has no clone entry to call. The error points at the field, inside the derive." }),
+      ],
+    },
+  ],
+});
+}

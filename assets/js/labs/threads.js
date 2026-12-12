@@ -2071,3 +2071,131 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ park-unpark */
+const puM = (st, l, vars = []) => f("main", vars, { st, l });
+const puT = (st, l, vars = []) => f("thread #1", vars, { st, l });
+const puFlag = (val, strong, s = "live") => hp("h1", "Arc<AtomicBool>", val, `strong ${strong}`, s);
+const puInner = (token, s = "live") => hp("h2", "Thread (thread #1)", token, "the thread's handle · holds its park token", s);
+const puReady = () => v("ready", "Arc<AtomicBool>", "rc", null, "h1");
+const puWorker = (s = "own") => s === "own" ? v("worker", "JoinHandle<()>", "own", null, "h2") : v("worker", "JoinHandle<()>", s, "joined");
+const puMainVars = (w = "own") => [puReady(), v("flag", "Arc<AtomicBool>", "moved", "moved → thread #1"), puWorker(w)];
+const puTVars = () => [v("flag", "Arc<AtomicBool>", "rc", null, "h1")];
+RF.lab({
+  id: "park-unpark", cat: "threads", kind: "threads", title: "thread::park and unpark: a thread's own wake-up token",
+  q: "`main` calls `worker.thread().unpark()` 50 ms before the worker reaches `thread::park()`. What happens when the worker parks?",
+  opts: ["It sleeps forever: the wake-up came too early and was lost", "`park` returns at once: `unpark` left a token that `park` uses up", "It panics, because you can't unpark a thread that isn't parked"],
+  ans: 1,
+  why: "Every thread has one park token. `unpark` sets it, and `park` consumes it and returns right away if it's set. So a wake-up sent before the thread parks is saved, not lost. The **Unpark first** variant shows it.",
+  key: "`park` sleeps until the thread's token is set; `unpark` sets it. The token is saved, but it can't count, and `park` may wake for no reason, so always park in a loop that rechecks a condition.",
+  explain: `<p><code>thread::park()</code> puts the current thread to sleep. <code>handle.thread().unpark()</code> wakes it. There's no mutex and no data: each thread has a single <b>token</b>, stored in its <code>Thread</code> handle. <code>unpark</code> sets the token. <code>park</code> uses it up and returns at once if it's set, and otherwise sleeps until someone sets it.</p>
+<ul><li>The token is a flag, not a counter. Two <code>unpark</code> calls before a <code>park</code> leave one token, so only one <code>park</code> returns early.</li>
+<li>Because the token is saved, a wake-up can't get lost between "check the flag" and "go to sleep". That's the race <code>Condvar</code> solves with a mutex.</li>
+<li><code>park</code> may also return with no <code>unpark</code> at all (a <b>spurious wake-up</b>). So the token alone says nothing: keep the real condition in a shared variable and park in a <code>while</code> loop that rechecks it.</li></ul>
+<p>Here the condition is an <code>AtomicBool</code> written with <code>Release</code> and read with <code>Acquire</code> (see <b>Acquire and Release</b>). Compare <b>Condvar: sleep until something changes</b>, which wakes "whoever is waiting on this condvar". <code>unpark</code> names one specific thread. It's the low-level tool that channels, <code>Condvar</code> and async executors are built on.</p>`,
+  variants: [
+    {
+      id: "works", name: "Flag + loop",
+      code: `use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let ready = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ready);
+    let worker = thread::spawn(move || {
+        println!("worker: parking");
+        while !flag.load(Ordering::Acquire) {
+            thread::park();
+        }
+        println!("worker: flag is set, done");
+    });
+    thread::sleep(Duration::from_millis(50));
+    ready.store(true, Ordering::Release);
+    println!("main: flag set, unparking");
+    worker.thread().unpark();
+    worker.join().unwrap();
+    println!("main: done");
+}`,
+      steps: [
+        S(7, [puM("run", 7, [puReady()])], [puFlag("false", 1)],
+          { n: "The condition the worker waits for is a plain `AtomicBool` in an `Arc`. `park` and `unpark` don't carry any data, so the flag has to live somewhere both threads can see." }),
+        S(9, [puM("run", 9, puMainVars()), puT("ready", null, puTVars())], [puFlag("false", 2), puInner("token: none")],
+          { n: "`spawn` starts thread #1 and returns a `JoinHandle`. The handle can give you the thread's `Thread`, which is where its park token lives. The token starts unset." }),
+        S(10, [puM("sleep", 16, puMainVars()), puT("run", 10, puTVars())], [puFlag("false", 2), puInner("token: none")],
+          { time: "t = 0 ms", o: "worker: parking", n: "`main` sleeps for 50 ms, so the worker runs first." }),
+        S(11, [puM("sleep", 16, puMainVars()), puT("run", 11, puTVars())], [puFlag("false", 2), puInner("token: none")],
+          { time: "t = 0 ms", n: "The flag is `false`, so the worker enters the loop." }),
+        S(12, [puM("sleep", 16, puMainVars()), puT("wait", 12, puTVars())], [puFlag("false", 2), puInner("token: none · parked")],
+          { time: "t = 0 ms", n: "No token is set, so `park` puts the thread to sleep. It uses no CPU while it waits." }),
+        S(17, [puM("run", 17, puMainVars()), puT("wait", 12, puTVars())], [puFlag("true · Release", 2), puInner("token: none · parked")],
+          { time: "t = 50 ms", n: "`main` wakes up and sets the flag with `Release`. Setting a flag doesn't wake anyone: the worker is still parked." }),
+        S(18, [puM("run", 18, puMainVars()), puT("wait", 12, puTVars())], [puFlag("true · Release", 2), puInner("token: none · parked")],
+          { time: "t = 50 ms", o: "main: flag set, unparking" }),
+        S(19, [puM("run", 19, puMainVars()), puT("ready", 12, puTVars())], [puFlag("true · Release", 2), puInner("token: set → wakes #1")],
+          { time: "t = 50 ms", n: "`unpark` sets thread #1's token and wakes it. It names one exact thread, unlike `notify_one`, which wakes whoever is waiting on a condvar." }),
+        S(11, [puM("block", 20, puMainVars()), puT("run", 11, puTVars())], [puFlag("true · Release", 2), puInner("token: none")],
+          { time: "t = 50 ms", n: "`park` uses up the token and returns. The loop checks the flag again with `Acquire`: it's `true`, so the loop ends. If `park` had returned spuriously before line 17, the flag would still be `false` and the worker would simply park again." }),
+        S(14, [puM("block", 20, puMainVars()), puT("run", 14, puTVars())], [puFlag("true · Release", 2), puInner("token: none")],
+          { o: "worker: flag is set, done" }),
+        S(20, [puM("run", 20, puMainVars("moved")), puT("done", null)], [puFlag("true · Release", 1), puInner("token: none", "freed")],
+          { n: "The worker's closure ends and drops its `Arc`. `join` consumes the handle." }),
+        S(21, [puM("run", 21, puMainVars("moved")), puT("done", null)], [puFlag("true · Release", 1), puInner("token: none", "freed")],
+          { o: "main: done" }),
+        S(22, [puM("done", null, [v("ready", "Arc<AtomicBool>", "dropped"), v("flag", "Arc<AtomicBool>", "moved", "moved → thread #1"), puWorker("moved")]), puT("done", null)], [puFlag("true · Release", 0, "freed"), puInner("token: none", "freed")]),
+      ],
+    },
+    {
+      id: "unpark-first", name: "Unpark first",
+      code: `use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let worker = thread::spawn(|| {
+        thread::sleep(Duration::from_millis(50));
+        println!("worker: parking");
+        thread::park();
+        println!("worker: park returned at once");
+    });
+    worker.thread().unpark();
+    println!("main: unparked before the worker parked");
+    worker.join().unwrap();
+    println!("main: done");
+}`,
+      err: {
+        kind: "note", lines: [8, 11],
+        text: `ℹ the worker doesn't sleep forever, and the program exits normally.
+   main calls unpark on line 11, 50 ms before the worker parks on line 8.
+   nothing is parked yet, so unpark just sets the thread's token.
+   park finds the token, uses it up and returns without sleeping.
+   the token is one flag, not a count: a second park here would sleep.`,
+      },
+      steps: [
+        S(5, [puM("run", 5, [puWorker()]), puT("ready", null)], [puInner("token: none")],
+          { n: "The worker will sleep 50 ms before it parks. `main` keeps the `JoinHandle`, which leads to the worker's `Thread` and its token." }),
+        S(6, [puM("run", 11, [puWorker()]), puT("sleep", 6)], [puInner("token: none")],
+          { time: "t = 0 ms", n: "The worker is in `thread::sleep`, which isn't parking. `main` goes straight on to `unpark`." }),
+        S(11, [puM("run", 11, [puWorker()]), puT("sleep", 6)], [puInner("token: set")],
+          { time: "t = 0 ms", n: "`unpark` on a thread that isn't parked has nothing to wake. It isn't thrown away: it sets the token, and the token stays set until the thread next parks." }),
+        S(12, [puM("run", 12, [puWorker()]), puT("sleep", 6)], [puInner("token: set")],
+          { time: "t = 0 ms", o: "main: unparked before the worker parked" }),
+        S(13, [puM("block", 13, [puWorker()]), puT("sleep", 6)], [puInner("token: set")],
+          { time: "t = 0 ms", n: "`main` waits in `join`." }),
+        S(7, [puM("block", 13, [puWorker()]), puT("run", 7)], [puInner("token: set")],
+          { time: "t = 50 ms", o: "worker: parking" }),
+        S(8, [puM("block", 13, [puWorker()]), puT("run", 8)], [puInner("token: none")],
+          { time: "t = 50 ms", n: "`park` finds the token set, clears it and returns at once. The wake-up sent 50 ms ago wasn't lost. That's what makes `park` safe to use: a thread can't miss an `unpark` that comes between checking a flag and parking." }),
+        S(9, [puM("block", 13, [puWorker()]), puT("run", 9)], [puInner("token: none")],
+          { time: "t = 50 ms", o: "worker: park returned at once", n: "The token is a flag, not a counter. Calling `unpark` twice would still leave one token, so a second `park` here would go to sleep with nobody left to wake it." }),
+        S(14, [puM("run", 14, [puWorker("moved")]), puT("done", null)], [puInner("token: none", "freed")],
+          { o: "main: done" }),
+      ],
+    },
+  ],
+});
+}
+
+{
+}

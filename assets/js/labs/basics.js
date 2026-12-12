@@ -1040,3 +1040,117 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ ranges */
+const rgVec = (n, id) => v(n, "Vec<i32>", "own", null, id);
+const rgA = () => rgVec("a", "h1");
+const rgB = () => rgVec("b", "h2");
+const rgSt = () => rgVec("steps", "h3");
+const rgDn = () => rgVec("down", "h4");
+const rgV = () => rgVec("v", "h5");
+const rgH = {
+  a: hp("h1", "[i32; 5]", "[0, 1, 2, 3, 4]", "len 5 · 5 excluded"),
+  b: hp("h2", "[i32; 6]", "[0, 1, 2, 3, 4, 5]", "len 6 · 5 included"),
+  st: hp("h3", "[i32; 4]", "[0, 3, 6, 9]", "len 4"),
+  dn: hp("h4", "[i32; 5]", "[4, 3, 2, 1, 0]", "len 5"),
+  v: hp("h5", "[i32; 5]", "[10, 20, 30, 40, 50]", "len 5"),
+  s: hp("h6", "heap bytes", '"hello"', "len 5 · cap 5"),
+};
+const rgSl = () => [v("mid", "&[i32]", "ref", "ptr +1 · len 2", "h5"), v("head", "&[i32]", "ref", "ptr +0 · len 2", "h5"), v("tail", "&[i32]", "ref", "ptr +3 · len 2", "h5")];
+
+RF.lab({
+  id: "ranges", cat: "basics", title: "Ranges: .., ..=, rev and step_by",
+  q: "What does `(0..5).collect::<Vec<i32>>()` contain?",
+  opts: ["`[0, 1, 2, 3, 4, 5]`", "`[0, 1, 2, 3, 4]`", "`[1, 2, 3, 4, 5]`"],
+  ans: 1,
+  why: "`a..b` is half-open: it starts at `a` and stops *before* `b`. So `0..5` yields 5 numbers, 0 to 4. To include the end, write `0..=5`. The half-open form fits indexing: `0..v.len()` covers every valid index and `&v[1..3]` has `3 - 1 = 2` elements.",
+  key: "`a..b` excludes `b`, `a..=b` includes it. A range never counts down: use `.rev()`. A slice range with start > end panics.",
+  explain: `<p>A range is a small value on the stack, not a list: <code>1..3</code> is <code>Range { start: 1, end: 3 }</code>, 8 bytes for two <code>i32</code>s. It produces numbers only when you iterate it, so <code>0..1_000_000</code> costs nothing until you loop.</p>
+<ul><li><code>a..b</code> excludes <code>b</code>; <code>a..=b</code> includes it.</li><li><code>.step_by(3)</code> takes every third value; <code>.rev()</code> walks backwards from the last value, so <code>(0..5).rev()</code> starts at 4, not 5.</li><li>As slice indices: <code>&amp;v[1..3]</code>, <code>&amp;v[..2]</code> (from the start), <code>&amp;v[3..]</code> (to the end). The slice is a pointer plus a length into the same buffer: nothing is copied.</li><li><code>(1..3).contains(&amp;3)</code> is <code>false</code>, <code>(1..=3).contains(&amp;3)</code> is <code>true</code>.</li></ul>
+<p>The <b>Backwards</b> variant shows the trap: a range never counts down. <code>for i in 3..1</code> is an empty range and silently runs zero times, but slicing <code>&amp;v[3..1]</code> panics. Write <code>(1..3).rev()</code> to count down, or sort the bounds first.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let a: Vec<i32> = (0..5).collect();
+    let b: Vec<i32> = (0..=5).collect();
+    println!("0..5 = {a:?}, 0..=5 = {b:?}");
+    let steps: Vec<i32> = (0..10).step_by(3).collect();
+    let down: Vec<i32> = (0..5).rev().collect();
+    println!("step_by(3) = {steps:?}, rev = {down:?}");
+    let v = vec![10, 20, 30, 40, 50];
+    let mid = &v[1..3];
+    let head = &v[..2];
+    let tail = &v[3..];
+    println!("{mid:?} {head:?} {tail:?}");
+    let s = String::from("hello");
+    println!("{}", &s[..2]);
+    let r = 1..3;
+    println!("1..3 has 3: {}, 1..=3 has 3: {}", r.contains(&3), (1..=3).contains(&3));
+}`,
+      steps: [
+        S(2, [f("main", [rgA()])], [rgH.a],
+          { n: "`0..5` is a `Range { start: 0, end: 5 }` on the stack. `collect` pulls numbers from it until it reaches `end`, which is never produced: 0 to 4." }),
+        S(3, [f("main", [rgA(), rgB()])], [rgH.a, rgH.b],
+          { n: "`0..=5` is a `RangeInclusive`: the end is part of it. Six numbers." }),
+        S(4, [f("main", [rgA(), rgB()])], [rgH.a, rgH.b], { o: "0..5 = [0, 1, 2, 3, 4], 0..=5 = [0, 1, 2, 3, 4, 5]" }),
+        S(5, [f("main", [rgA(), rgB(), rgSt()])], [rgH.a, rgH.b, rgH.st],
+          { n: "`step_by(3)` yields the first value, then skips 2 each time: 0, 3, 6, 9. The next would be 12, past the end." }),
+        S(6, [f("main", [rgA(), rgB(), rgSt(), rgDn()])], [rgH.a, rgH.b, rgH.st, rgH.dn],
+          { n: "`.rev()` walks the same numbers backwards. It starts at 4, the last value the range yields, not at 5." }),
+        S(7, [f("main", [rgA(), rgB(), rgSt(), rgDn()])], [rgH.a, rgH.b, rgH.st, rgH.dn], { o: "step_by(3) = [0, 3, 6, 9], rev = [4, 3, 2, 1, 0]" }),
+        S(8, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV()])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v]),
+        S(9, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), rgSl()[0]])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v],
+          { n: "`&v[1..3]` is indices 1 and 2: `3 - 1 = 2` elements. The slice is a pointer to element 1 plus a length of 2, pointing into `v`'s buffer." }),
+        S(11, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl()])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v],
+          { n: "Leave out a bound to mean \"from the start\" (`..2`) or \"to the end\" (`3..`). All three slices share the one buffer." }),
+        S(12, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl()])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v], { o: "[20, 30] [10, 20] [40, 50]" }),
+        S(13, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s]),
+        S(14, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+          { o: "he", n: "On a string, the range counts bytes, not characters. Here every character is one byte, so `..2` is `\"he\"`." }),
+        S(15, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+          { n: "A range is an ordinary value you can store: two `i32`s on the stack, no heap." }),
+        S(16, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+          { o: "1..3 has 3: false, 1..=3 has 3: true", n: "`contains` follows the same rule as iteration: `1..3` stops before 3." }),
+        S(17, [f("main", [v("a", "Vec<i32>", "dropped"), v("b", "Vec<i32>", "dropped"), v("steps", "Vec<i32>", "dropped"), v("down", "Vec<i32>", "dropped"), v("v", "Vec<i32>", "dropped"), v("s", "String", "dropped"), v("r", "Range<i32>", "dropped")])],
+          Object.values(rgH).map((h) => ({ ...h, s: "freed" }))),
+      ],
+    },
+    {
+      id: "backwards", name: "Backwards range",
+      code: `fn main() {
+    let v = vec![10, 20, 30, 40, 50];
+    let from = v.iter().position(|&x| x == 40).unwrap();
+    let to = v.iter().position(|&x| x == 20).unwrap();
+    println!("from {from} to {to}");
+    let mut n = 0;
+    for _ in from..to {
+        n += 1;
+    }
+    println!("loop ran {n} times");
+    let part = &v[from..to];
+    println!("{part:?}");
+}`,
+      err: {
+        kind: "panic", lines: [7, 11],
+        text: `thread 'main' panicked at src/main.rs:11:18:
+slice index starts at 3 but ends at 1
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [rgV()])], [rgH.v]),
+        S(4, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1")])], [rgH.v],
+          { n: "The bounds come from runtime searches: 40 is at index 3, 20 at index 1. So `from > to`." }),
+        S(5, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1")])], [rgH.v], { o: "from 3 to 1" }),
+        S(7, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1"), v("n", "i32", "val", "0")])], [rgH.v],
+          { n: "`3..1` doesn't count down. It's an *empty* range: it stops as soon as `start >= end`, which is true immediately. No error, no warning." }),
+        S(10, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1"), v("n", "i32", "val", "0")])], [rgH.v],
+          { o: "loop ran 0 times", n: "The loop body never ran. This is a silent bug: to count down, write `(to..from).rev()`." }),
+        S(11, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1"), v("n", "i32", "val", "0"), v("part", "&[i32]", "bad", "start 3 > end 1", "h5")])], [rgH.v],
+          { n: "Slicing is stricter than looping. A slice needs `start <= end <= len`, and there's no sensible slice from 3 to 1, so indexing panics before `part` exists." }),
+      ],
+    },
+  ],
+});
+}

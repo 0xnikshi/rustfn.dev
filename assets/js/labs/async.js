@@ -1807,3 +1807,119 @@ help: to force the async block to take ownership of \`name\` (and any other refe
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ watch */
+const wtT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const wtChan = (val, meta, s = "live") => hp("h1", "watch<String>", val, meta, s);
+const wtTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "own", null, "h1") : v("tx", "Sender<String>", s);
+const wtRx = (s = "own") => s === "own" ? v("rx", "Receiver<String>", "own", null, "h1") : v("rx", "Receiver<String>", s, s === "moved" ? "moved → reader" : undefined);
+const wtReader = (st, l, vars = [wtRx()]) => wtT("reader task", st, l, st === "done" ? [] : vars);
+const wtIntChan = (val, meta, s = "live") => hp("h1", "watch<i32>", val, meta, s);
+RF.lab({
+  id: "watch", cat: "async", kind: "async", title: "tokio::sync::watch: only the latest value",
+  q: "A `watch` sender sends `\"v2\"`, `\"v3\"` and `\"v4\"` before the receiver looks. Then the receiver calls `rx.changed().await` once and reads the value. What does it see?",
+  opts: ["`\"v2\"`: the oldest unread value, like a queue", "`\"v4\"`: each send overwrites the one before, so only the newest is left", "All three, one per `changed()` call"],
+  ans: 1,
+  why: "A `watch` channel stores exactly one value. `send` replaces it, so `\"v2\"` and `\"v3\"` are gone by the time the receiver reads. `changed()` only says \"there's something newer than what you last saw\", and one wake-up covers all three sends.",
+  key: "`watch` holds one value: senders overwrite it, receivers read the newest one. Use it for state (config, status), not for a stream of events.",
+  explain: `<p><code>watch::channel(initial)</code> makes a <code>Sender</code> and a <code>Receiver</code> around one shared slot. It always holds a value, starting with <code>initial</code>. <code>tx.send(v)</code> replaces it and wakes the receivers. Nothing queues up: a receiver that's slow just misses the in-between values.</p>
+<ul><li><code>rx.changed().await</code> waits until there's a value this receiver hasn't seen yet. If there already is one, it returns at once.</li>
+<li><code>rx.borrow()</code> reads the current value without marking it seen. <code>rx.borrow_and_update()</code> reads it and marks it seen. Both return a guard that holds a read lock: copy or clone what you need and let the guard drop. Never keep it across an <code>.await</code>, because the sender can't write while it's held.</li>
+<li><code>changed()</code> returns <code>Err</code> once the sender is gone and there's nothing new to see. That's how a watcher loop ends.</li></ul>
+<p>Compare <b>tokio::sync::broadcast</b>, where every receiver gets every message in order (and lags if it falls behind), and <b>oneshot</b>, which carries one value once. A typical use of <code>watch</code> is a config or a shutdown flag that many tasks check.</p>`,
+  variants: [
+    {
+      id: "works", name: "Latest only",
+      code: `use tokio::sync::watch;
+
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = watch::channel(String::from("v1"));
+    println!("start: {}", *rx.borrow());
+    for cfg in ["v2", "v3", "v4"] {
+        tx.send(cfg.to_string()).unwrap();
+        println!("sent {cfg}");
+    }
+    let reader = tokio::spawn(async move {
+        rx.changed().await.unwrap();
+        let now = rx.borrow_and_update().clone();
+        println!("reader sees {now}");
+        println!("changed again? {}", rx.has_changed().unwrap());
+    });
+    reader.await.unwrap();
+}`,
+      steps: [
+        S(5, [wtT("main task", "run", 5, [wtTx(), wtRx()])], [wtChan('"v1"', "senders 1 · receivers 1 · rx has seen v1")],
+          { n: "One shared slot on the heap, already holding `\"v1\"`. Unlike other channels, a `watch` is never empty. The receiver counts the initial value as seen." }),
+        S(6, [wtT("main task", "run", 6, [wtTx(), wtRx()])], [wtChan('"v1"', "senders 1 · receivers 1 · rx has seen v1")],
+          { o: "start: v1", n: "`borrow()` takes a read lock and returns a guard that derefs to the `String`. The guard is a temporary, so it's dropped at the end of the statement and the lock is released." }),
+        S(9, [wtT("main task", "run", 9, [wtTx(), wtRx(), v("cfg", "&str", "ref", '"v2"')])], [wtChan('"v2"', "senders 1 · receivers 1 · rx has seen v1")],
+          { o: "sent v2", n: "`send` replaces the value in the slot. The old `\"v1\"` is dropped. Nothing is queued: there is still exactly one value." }),
+        S(9, [wtT("main task", "run", 9, [wtTx(), wtRx(), v("cfg", "&str", "ref", '"v3"')])], [wtChan('"v3"', "senders 1 · receivers 1 · rx has seen v1")],
+          { o: "sent v3", n: "`\"v2\"` is overwritten before anyone read it. `send` doesn't wait for receivers." }),
+        S(9, [wtT("main task", "run", 9, [wtTx(), wtRx(), v("cfg", "&str", "ref", '"v4"')])], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v1")],
+          { o: "sent v4" }),
+        S(11, [wtT("main task", "run", 11, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "own")]), wtReader("ready", null)], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v1")],
+          { n: "Only now does a task start watching. The `async move` block owns `rx`." }),
+        S(12, [wtT("main task", "wait", 17, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "own")]), wtReader("run", 12)], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v4")],
+          { n: "`main` waits on the handle. In the reader, `changed()` sees a value newer than the last one `rx` saw, so it returns `Ok` at once, without suspending, and marks it seen. Three sends, one wake-up." }),
+        S(13, [wtT("main task", "wait", 17, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "own")]), wtReader("run", 13, [wtRx(), v("now", "String", "own", '"v4"')])], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v4")],
+          { n: "`borrow_and_update()` reads the newest value and marks it seen. `.clone()` copies it out, so the guard and its read lock go away at the `;`." }),
+        S(14, [wtT("main task", "wait", 17, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "own")]), wtReader("run", 14, [wtRx(), v("now", "String", "own", '"v4"')])], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v4")],
+          { o: "reader sees v4", n: "`\"v2\"` and `\"v3\"` never reached the reader. With `broadcast` it would have received all three." }),
+        S(15, [wtT("main task", "wait", 17, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "own")]), wtReader("run", 15, [wtRx(), v("now", "String", "own", '"v4"')])], [wtChan('"v4"', "senders 1 · receivers 1 · rx has seen v4")],
+          { o: "changed again? false", n: "`has_changed()` checks without waiting. The newest value is marked seen, so the answer is `false` until the next `send`." }),
+        S(17, [wtT("main task", "run", 17, [wtTx(), wtRx("moved"), v("reader", "JoinHandle<()>", "moved", "awaited")]), wtReader("done", null)], [wtChan('"v4"', "senders 1 · receivers 0")],
+          { n: "The reader task finished and dropped `rx`." }),
+        S(18, [wtT("main task", "done", null, [wtTx("dropped"), wtRx("moved"), v("reader", "JoinHandle<()>", "moved", "awaited")]), wtReader("done", null)], [wtChan('"v4"', "senders 0 · receivers 0", "freed")],
+          { n: "`tx` is dropped at the end of `main`, and the shared slot is freed." }),
+      ],
+    },
+    {
+      id: "closed", name: "Sender gone",
+      code: `use tokio::sync::watch;
+
+#[tokio::main]
+async fn main() {
+    let (tx, mut rx) = watch::channel(0);
+    tx.send(1).unwrap();
+    tx.send(2).unwrap();
+    drop(tx);
+    while rx.changed().await.is_ok() {
+        println!("got {}", *rx.borrow_and_update());
+    }
+    println!("sender gone, last value {}", *rx.borrow());
+}`,
+      err: {
+        kind: "note", lines: [8, 9],
+        text: `note: prints "got 2" once, then "sender gone, last value 2".
+      the two sends overwrite each other, so 1 is never seen.
+      tx is dropped on line 8, but rx hasn't seen 2 yet, so the first
+      changed() still returns Ok. the second has nothing new and no
+      sender left, so it returns Err and the loop ends.`,
+      },
+      steps: [
+        S(5, [wtT("main task", "run", 5, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("0", "senders 1 · rx has seen 0")],
+          { n: "A watch of `i32`, starting at 0." }),
+        S(7, [wtT("main task", "run", 7, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 1 · rx has seen 0")],
+          { n: "Two sends. The second overwrites the first, so 1 is gone before anyone could read it." }),
+        S(8, [wtT("main task", "run", 8, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 0")],
+          { n: "The only sender is dropped, which closes the channel. The value 2 stays in the slot." }),
+        S(9, [wtT("main task", "run", 9, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 2")],
+          { n: "`rx` hasn't seen 2 yet, so `changed()` returns `Ok` even though the sender is gone, and marks 2 seen." }),
+        S(10, [wtT("main task", "run", 10, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 2")],
+          { o: "got 2" }),
+        S(9, [wtT("main task", "run", 9, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 2")],
+          { n: "Now there's nothing new and no sender that could ever send again. Instead of waiting forever, `changed()` returns `Err(RecvError)`, and `is_ok()` ends the loop." }),
+        S(12, [wtT("main task", "run", 12, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 2")],
+          { o: "sender gone, last value 2", n: "The channel is closed, but the last value is still there: `borrow()` keeps working. A watcher loop that ends this way can still read the final state." }),
+        S(13, [wtT("main task", "done", null, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "dropped")])], [wtIntChan("2", "senders 0 · receivers 0", "freed")]),
+      ],
+    },
+  ],
+});
+}
+
+{
+}

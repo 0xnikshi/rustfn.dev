@@ -865,3 +865,113 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ static-mut */
+const smuM = (st, l, vars = []) => f("main", vars, { st, l });
+const smuT = (st, l, vars = []) => f("thread #1", vars, { st, l });
+const smuCount = (n) => hp("s1", "static COUNT: AtomicU32", `${n}`, "static memory · never freed");
+const smuNames = (val, len) => len
+  ? hp("s2", "static NAMES: Mutex<Vec<String>>", val, "static memory · never freed", "live", "h1")
+  : hp("s2", "static NAMES: Mutex<Vec<String>>", val, "static memory · empty Vec, no buffer yet");
+const smuBuf = (val, len) => hp("h1", "Vec<String> buffer", val, `len ${len} · each String has its own buffer`);
+const smuName = (s) => v("name", "&str", "ref", s);
+const smuCounter = (n) => hp("s1", "static mut COUNTER: u32", `${n}`, "static memory · anyone can write it inside unsafe");
+RF.lab({
+  id: "static-mut", cat: "unsafe", kind: "threads", title: "static mut: why it's discouraged, and what to use instead",
+  q: "Every access to a `static mut` needs `unsafe`. Why does `static COUNT: AtomicU32` let you change a global counter with no `unsafe` at all?",
+  opts: ["Atomics are exempt from the borrow checker", "Its methods take `&self` and are thread-safe, so a shared reference to the static is enough to change it", "`static` without `mut` is copied into each thread"],
+  ans: 1,
+  why: "Any code in any thread can name a static, so the compiler can only hand out shared `&` references to it. `AtomicU32::fetch_add` and `Mutex::lock` take `&self` and synchronise internally, so changing them through `&` is safe. A plain `u32` behind `static mut` has no such protection, so the compiler makes you promise in `unsafe` that no other access overlaps.",
+  key: "Don't use `static mut`. Use a `static` of an atomic, a `Mutex`, or `OnceLock`/`LazyLock`: they change through `&self` and need no `unsafe`.",
+  explain: `<p>A <code>static</code> lives at one fixed address for the whole program (see <b>const vs static</b>), and every function in every thread can name it. That's why a plain <code>static</code> is read-only: the compiler can't track who else holds a reference to it. To change one safely, put a type in it that changes through <code>&amp;self</code> and synchronises: <code>AtomicU32</code>, <code>Mutex&lt;T&gt;</code>, <code>RwLock&lt;T&gt;</code>, <code>OnceLock&lt;T&gt;</code>. <code>Mutex::new</code> and <code>Vec::new</code> are <code>const fn</code>, so <code>static NAMES: Mutex&lt;Vec&lt;String&gt;&gt; = Mutex::new(Vec::new())</code> needs no lazy wrapper.</p>
+<p><code>static mut</code> is the escape hatch: a global you can write directly, with every access in <code>unsafe</code>. The promise you make there is that no two accesses ever overlap where one is a write. With two threads doing <code>COUNTER += 1</code>, that's a <b>data race</b>, and a data race is undefined behaviour: not just a lost update, the compiler is allowed to assume it never happens and optimise on that basis.</p>
+<p>References make it worse. <code>&amp;COUNTER</code> promises the value won't change while the reference lives, and <code>&amp;mut COUNTER</code> promises nobody else looks at it. Any other code can break that promise just by naming the static. So rustc warns on any reference to a <code>static mut</code> (lint <code>static_mut_refs</code>), and in edition 2024 that lint is an error by default. If you really need the address, <code>&amp;raw const COUNTER</code> makes a raw pointer without creating a reference.</p>`,
+  variants: [
+    {
+      id: "works", name: "Atomic + Mutex",
+      code: `use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::thread;
+
+static COUNT: AtomicU32 = AtomicU32::new(0);
+static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn register(name: &str) {
+    COUNT.fetch_add(1, Ordering::Relaxed);
+    NAMES.lock().unwrap().push(name.to_string());
+}
+
+fn main() {
+    register("main");
+    thread::spawn(|| register("worker")).join().unwrap();
+    println!("count = {}", COUNT.load(Ordering::Relaxed));
+    println!("names = {:?}", *NAMES.lock().unwrap());
+}`,
+      steps: [
+        S(14, [smuM("run", 14)], [smuCount(0), smuNames("unlocked · []", 0)],
+          { n: "Both statics exist before `main` starts, in static memory. Their initialisers are `const fn` calls, so the compiler built them into the binary. The empty `Vec` hasn't allocated anything yet." }),
+        S(9, [smuM("run", 9, [smuName('"main"')])], [smuCount(1), smuNames("unlocked · []", 0)],
+          { n: "`fetch_add` takes `&self`. A shared reference to the static is all it needs, and the atomic makes the add safe even if another thread does the same at the same time. No `unsafe`." }),
+        S(10, [smuM("run", 10, [smuName('"main"')])], [smuCount(1), smuNames("unlocked · [\"main\"]", 1), smuBuf('["main"]', 1)],
+          { n: "`lock()` also takes `&self`. The guard gives `&mut Vec` only while the lock is held, and it's dropped at the `;`. The `Vec` allocates its buffer on the heap; the static points at it." }),
+        S(9, [smuM("block", 15), smuT("run", 9, [smuName('"worker"')])], [smuCount(2), smuNames("unlocked · [\"main\"]", 1), smuBuf('["main"]', 1)],
+          { n: "The worker thread calls the same function. The closure borrows nothing from `main`: the statics are `'static` and `Sync`, so any thread may use them." }),
+        S(10, [smuM("block", 15), smuT("run", 10, [smuName('"worker"')])], [smuCount(2), smuNames("unlocked · [\"main\", \"worker\"]", 2), smuBuf('["main", "worker"]', 2)],
+          { n: "If both threads called `register` at once, one would wait on the lock. The `Vec` can't be changed by two threads at the same time." }),
+        S(16, [smuM("run", 16), smuT("done", null)], [smuCount(2), smuNames("unlocked · [\"main\", \"worker\"]", 2), smuBuf('["main", "worker"]', 2)],
+          { o: "count = 2", n: "`join` waited for the worker, so its writes are visible here, even with `Relaxed`." }),
+        S(17, [smuM("run", 17), smuT("done", null)], [smuCount(2), smuNames("unlocked · [\"main\", \"worker\"]", 2), smuBuf('["main", "worker"]', 2)],
+          { o: 'names = ["main", "worker"]' }),
+        S(18, [smuM("done", null), smuT("done", null)], [smuCount(2), smuNames("unlocked · [\"main\", \"worker\"]", 2), smuBuf('["main", "worker"]', 2)],
+          { n: "Statics are never dropped, so the `Vec`'s buffer stays until the process exits." }),
+      ],
+    },
+    {
+      id: "static-mut", name: "static mut",
+      code: `static mut COUNTER: u32 = 0;
+
+fn bump() {
+    // SAFETY: only main's thread ever touches COUNTER.
+    unsafe { COUNTER += 1 }
+}
+
+fn main() {
+    bump();
+    bump();
+    // SAFETY: one thread, and nothing writes COUNTER while r is alive.
+    let r = unsafe { &COUNTER };
+    println!("COUNTER = {r}");
+}`,
+      err: {
+        kind: "warn", lines: [12],
+        text: `warning: creating a shared reference to mutable static
+  --> src/main.rs:12:22
+   |
+12 |     let r = unsafe { &COUNTER };
+   |                      ^^^^^^^^ shared reference to mutable static
+   |
+   = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use \`&raw const\` instead to create a raw pointer
+   |
+12 |     let r = unsafe { &raw const COUNTER };
+   |                       +++++++++`,
+      },
+      steps: [
+        S(9, [smuM("run", 9)], [smuCounter(0)],
+          { n: "`COUNTER` sits in static memory like any static, but `mut` lets anyone write it directly. The price: every read or write must be inside `unsafe`." }),
+        S(5, [smuM("run", 5)], [smuCounter(1)],
+          { n: "`bump` reads, adds and writes back, as three separate steps. Here only one thread exists, so nothing can interrupt it. With a second thread calling `bump`, both could read 0 and both write 1. That's a data race, which is undefined behaviour, and the `// SAFETY:` comment would be false." }),
+        S(10, [smuM("run", 10)], [smuCounter(2)],
+          { n: "The second call. Compare `COUNT.fetch_add(1, ..)` in the other variant: one indivisible step, and no `unsafe` needed." }),
+        S(12, [smuM("run", 12, [v("r", "&u32", "ref", null, "s1")])], [smuCounter(2)],
+          { n: "`&COUNTER` creates a real shared reference. It promises the value won't change while `r` lives, but any function anywhere can write `COUNTER` without the borrow checker knowing. rustc can't check the promise, so it warns: `static_mut_refs`. In edition 2024 this is an error by default." }),
+        S(13, [smuM("run", 13, [v("r", "&u32", "ref", null, "s1")])], [smuCounter(2)],
+          { o: "COUNTER = 2", n: "It prints 2 and nothing goes wrong here: one thread, and no write while `r` is alive. The program is correct only because it's tiny. The fix isn't more care, it's a different type: `static COUNTER: AtomicU32`." }),
+        S(14, [smuM("done", null, [v("r", "&u32", "end")])], [smuCounter(2)]),
+      ],
+    },
+  ],
+});
+}

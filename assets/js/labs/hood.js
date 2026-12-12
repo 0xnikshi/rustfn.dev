@@ -1779,3 +1779,122 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ rc-layout */
+const rlBox = (strong, weak, s = "live") => hp("h1", "RcBox<u64>", `strong ${strong} · weak ${weak} · 7`, "24 bytes: strong (8) · weak (8) · value (8)", s);
+const rlA = () => v("a", "Rc<u64>", "rc", "8 bytes · ptr", "h1");
+const rlW = () => v("w", "Weak<u64>", "rc", "8 bytes · ptr", "~h1");
+const rlLoud = (strong, weak, val, s = "live") => hp("h1", "RcBox<Loud>", `strong ${strong} · weak ${weak} · ${val}`, "24 bytes: strong (8) · weak (8) · Loud (8)", s);
+
+RF.lab({
+  id: "rc-layout", cat: "hood", title: "Inside an Rc: the counts live next to the value",
+  q: "An `Rc<u64>` can be cloned and downgraded, and it tracks a strong and a weak count. How big is the `Rc<u64>` handle itself?",
+  opts: ["8 bytes: one pointer, the counts are on the heap", "24 bytes: a pointer and two counts", "16 bytes: a pointer and one count"],
+  ans: 0,
+  why: "Every clone has to see the same counts, so they can't live in the handles. `Rc::new` makes one heap block holding the strong count, the weak count and the value. The handle is a single pointer to it: 8 bytes, and `Option<Rc<u64>>` is 8 too because the pointer is never null.",
+  key: "An `Rc<T>` is one pointer to a heap block of strong count, weak count and `T`. Clones and `Weak`s all point to that same block.",
+  explain: `<p><code>Rc::new(7u64)</code> allocates one block, called <code>RcBox</code> (renamed <code>RcInner</code> in newer std). It holds two <code>usize</code> counts and the value: 8 + 8 + 8 = 24 bytes for a <code>u64</code>. That's an implementation detail you can't print on stable, but the parts you <i>can</i> observe follow from it:</p>
+<ul><li><code>size_of::&lt;Rc&lt;u64&gt;&gt;()</code> is 8: one non-null pointer. <code>Option&lt;Rc&lt;u64&gt;&gt;</code> uses null for <code>None</code>, so it's also 8 (see <b>Option&lt;Box&lt;T&gt;&gt; costs nothing</b>).</li>
+<li><code>Rc&lt;str&gt;</code> and <code>Rc&lt;[u64]&gt;</code> are 16: the pointer is fat and carries the length, like <code>&amp;str</code>. The counts are still on the heap, in front of the bytes.</li>
+<li><code>Rc::clone</code> adds 1 to the strong count. <code>Rc::downgrade</code> adds 1 to the weak count. Neither copies the value.</li></ul>
+<p>The two counts decide two different things. When <b>strong</b> reaches 0, the value is dropped. When <b>weak</b> also reaches 0, the block itself is freed. The <b>Weak outlives</b> variant shows the gap between them. (Internally the stored weak field is one higher while any strong handle exists, which is why <code>Rc::weak_count</code> subtracts it. The counts shown here are the ones the API reports.)</p>
+<p>For what <code>Rc</code> is for, see <b>Rc: shared ownership</b>. For why <code>Weak</code> exists, see <b>Reference cycles and Weak</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Sizes and counts",
+      code: `use std::mem::size_of;
+use std::rc::Rc;
+
+fn main() {
+    println!("Rc<u64>: {}", size_of::<Rc<u64>>());
+    println!("Option<Rc<u64>>: {}", size_of::<Option<Rc<u64>>>());
+    println!("Rc<str>: {}", size_of::<Rc<str>>());
+    println!("Rc<[u64]>: {}", size_of::<Rc<[u64]>>());
+
+    let a = Rc::new(7u64);
+    println!("strong {} weak {}", Rc::strong_count(&a), Rc::weak_count(&a));
+    let b = Rc::clone(&a);
+    let w = Rc::downgrade(&a);
+    println!("strong {} weak {}", Rc::strong_count(&a), Rc::weak_count(&a));
+    drop(b);
+    println!("strong {} weak {}", Rc::strong_count(&a), Rc::weak_count(&a));
+    if let Some(r) = w.upgrade() {
+        println!("value {r}, strong {}", Rc::strong_count(&r));
+    }
+}`,
+      steps: [
+        S(5, [f("main", [])], [], { o: "Rc<u64>: 8", n: "One pointer. No counts in the handle." }),
+        S(6, [f("main", [])], [], { o: "Option<Rc<u64>>: 8", n: "The pointer is never null, so `None` can be stored as null. No extra tag byte." }),
+        S(7, [f("main", [])], [], { o: "Rc<str>: 16", n: "`str` is unsized, so the pointer is fat: address and length." }),
+        S(8, [f("main", [])], [], { o: "Rc<[u64]>: 16", n: "Same for a slice: address and element count. The strong and weak counts are on the heap, as for every `Rc`." }),
+        S(10, [f("main", [rlA()])], [rlBox(1, 0)],
+          { n: "`Rc::new` allocates one 24-byte block: strong count, weak count, then the `7`. `a` points at it." }),
+        S(11, [f("main", [rlA()])], [rlBox(1, 0)], { o: "strong 1 weak 0" }),
+        S(12, [f("main", [rlA(), v("b", "Rc<u64>", "rc", "8 bytes · ptr", "h1")])], [rlBox(2, 0)],
+          { n: "`Rc::clone` copies the 8-byte pointer and adds 1 to the strong count in the block. The value isn't copied." }),
+        S(13, [f("main", [rlA(), v("b", "Rc<u64>", "rc", "8 bytes · ptr", "h1"), rlW()])], [rlBox(2, 1)],
+          { n: "`Rc::downgrade` also copies the pointer, but adds to the weak count. A `Weak` doesn't keep the value alive." }),
+        S(14, [f("main", [rlA(), v("b", "Rc<u64>", "rc", "8 bytes · ptr", "h1"), rlW()])], [rlBox(2, 1)], { o: "strong 2 weak 1" }),
+        S(15, [f("main", [rlA(), v("b", "Rc<u64>", "moved", "moved → drop()"), rlW()])], [rlBox(1, 1)],
+          { n: "Dropping `b` subtracts 1 from strong. Still above 0, so nothing else happens." }),
+        S(16, [f("main", [rlA(), v("b", "Rc<u64>", "moved", "moved → drop()"), rlW()])], [rlBox(1, 1)], { o: "strong 1 weak 1" }),
+        S(18, [f("main", [rlA(), v("b", "Rc<u64>", "moved", "moved → drop()"), rlW(), v("r", "Rc<u64>", "rc", "8 bytes · ptr", "h1")])], [rlBox(2, 1)],
+          { o: "value 7, strong 2", n: "`upgrade` reads the strong count. It's not 0, so it adds 1 and hands back a new `Rc`. While `r` lives, strong is 2." }),
+        S(19, [f("main", [rlA(), v("b", "Rc<u64>", "moved", "moved → drop()"), rlW(), v("r", "Rc<u64>", "dropped")])], [rlBox(1, 1)],
+          { n: "`r` is dropped at the end of the `if let` block. Strong goes back to 1." }),
+        S(20, [f("main", [v("a", "Rc<u64>", "dropped"), v("b", "Rc<u64>", "moved", "moved → drop()"), v("w", "Weak<u64>", "dropped")])], [rlBox(0, 0, "freed")],
+          { n: "`w` is dropped first (weak 0), then `a` (strong 0). Both counts are 0, so the value is dropped and the 24-byte block is freed." }),
+      ],
+    },
+    {
+      id: "weak-outlives", name: "Weak outlives",
+      code: `use std::rc::Rc;
+
+struct Loud(u64);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop Loud({})", self.0);
+    }
+}
+
+fn main() {
+    let a = Rc::new(Loud(7));
+    let w = Rc::downgrade(&a);
+    println!("strong {} weak {}", Rc::strong_count(&a), Rc::weak_count(&a));
+    drop(a);
+    println!("strong {}", w.strong_count());
+    println!("upgrade: {}", w.upgrade().is_some());
+    drop(w);
+    println!("end");
+}`,
+      err: {
+        kind: "note", lines: [15, 18],
+        text: `note: "drop Loud(7)" prints at line 15, while w still points at the block.
+      The last strong handle drops the value right away. The 24-byte block
+      stays allocated until the last Weak goes at line 18, so w can still
+      read the count and see 0. upgrade() returns None.`,
+      },
+      steps: [
+        S(12, [f("main", [v("a", "Rc<Loud>", "rc", null, "h1")])], [rlLoud(1, 0, "Loud(7)")],
+          { n: "One block: strong count, weak count, then the `Loud`." }),
+        S(13, [f("main", [v("a", "Rc<Loud>", "rc", null, "h1"), v("w", "Weak<Loud>", "rc", null, "~h1")])], [rlLoud(1, 1, "Loud(7)")],
+          { n: "`w` points at the same block and counts toward weak only." }),
+        S(14, [f("main", [v("a", "Rc<Loud>", "rc", null, "h1"), v("w", "Weak<Loud>", "rc", null, "~h1")])], [rlLoud(1, 1, "Loud(7)")], { o: "strong 1 weak 1" }),
+        S(7, [f("Loud::drop", [v("self", "&mut Loud", "mut", null, "h1")]), f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "rc", null, "~h1")], { l: 15 })], [rlLoud(0, 1, "Loud(7)")],
+          { o: "drop Loud(7)", n: "`drop(a)` takes strong from 1 to 0. That's the last owner, so `Rc` drops the value in place: `Loud::drop` runs now, while `w` still exists." }),
+        S(15, [f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "rc", null, "~h1")])], [rlLoud(0, 1, "(value dropped)", "zombie")],
+          { n: "But weak is still 1, so the block isn't freed. `w` must be able to read the strong count safely, so the counts have to stay. The 8 bytes where `Loud` was are dead space." }),
+        S(16, [f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "rc", null, "~h1")])], [rlLoud(0, 1, "(value dropped)", "zombie")],
+          { o: "strong 0", n: "`w.strong_count()` reads the count from the block that's still allocated." }),
+        S(17, [f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "rc", null, "~h1")])], [rlLoud(0, 1, "(value dropped)", "zombie")],
+          { o: "upgrade: false", n: "`upgrade` sees strong 0 and returns `None`. It never hands out an `Rc` to a dropped value." }),
+        S(18, [f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "moved", "moved → drop()")])], [rlLoud(0, 0, "(value dropped)", "freed")],
+          { n: "The last `Weak` is gone, so weak reaches 0 and the block is freed. No second drop of `Loud`: it already ran." }),
+        S(19, [f("main", [v("a", "Rc<Loud>", "moved", "moved → drop()"), v("w", "Weak<Loud>", "moved", "moved → drop()")])], [rlLoud(0, 0, "(value dropped)", "freed")], { o: "end" }),
+      ],
+    },
+  ],
+});
+}
