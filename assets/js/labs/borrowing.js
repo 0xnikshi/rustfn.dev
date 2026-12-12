@@ -1598,3 +1598,123 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ aliasing */
+const AL_FNS = `fn add_into(dst: &mut i32, src: &i32) {
+    *dst += *src;
+}
+
+fn double_into(dst: &mut i32, src: &i32) {
+    *dst = 0;
+    *dst += *src * 2;
+}
+`;
+
+RF.lab({
+  id: "aliasing", cat: "borrowing", title: "No aliasing &mut: why swap(&mut x, &mut x) won't compile",
+  q: "`fn add_into(dst: &mut i32, src: &i32)` works fine with two different variables. What happens with `add_into(&mut n, &n)`?",
+  opts: ["It compiles and adds `n` to itself", "It fails with E0502: `n` can't be borrowed as `&` while it is already borrowed as `&mut`", "It compiles, but panics at runtime because the two references overlap"],
+  ans: 1,
+  why: "`&mut n` is live for the whole call, and `&n` is created while it is live. A `&mut` must be the only way to reach `n`, so the shared borrow is rejected with E0502. The checker looks only at the call and the signature, not at what the function body does.",
+  key: "A `&mut T` parameter promises the function that nothing else points at that value during the call. That promise is what lets the compiler optimise and what keeps the code correct.",
+  explain: `<p>In <b>Works</b>, <code>dst</code> and <code>src</code> point at two different variables. Because a <code>&amp;mut</code> can never overlap another live reference, the compiler may assume inside <code>double_into</code> that writing <code>*dst = 0</code> leaves <code>*src</code> unchanged. It can read <code>*src</code> once into a register and reuse it.</p>
+<p>In <b>Same variable</b>, both parameters would point at <code>n</code>. Then <code>*dst = 0</code> also sets <code>*src</code> to 0, and <code>double_into</code> returns 0 instead of double. Worse, the answer would depend on whether the optimiser kept <code>*src</code> in a register. C has this problem (it is why C has the <code>restrict</code> keyword); Rust rules it out at every call site.</p>
+<p><code>std::mem::swap(&amp;mut a, &amp;mut a)</code> is the same rule with two <code>&amp;mut</code>: error E0499. Swapping a value with itself would be harmless, but <code>swap</code> is written assuming its two arguments are different places. See <b>Shared borrows</b> and <b>Reborrowing &amp;mut</b> for the basic rules.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: AL_FNS + `
+fn main() {
+    let mut total = 10;
+    let step = 7;
+    add_into(&mut total, &step);
+    println!("total = {total}");
+    let mut out = 1;
+    double_into(&mut out, &step);
+    println!("out = {out}");
+}`,
+      steps: [
+        S(11, [f("main", [v("total", "i32", "val", "10")])], []),
+        S(12, [f("main", [v("total", "i32", "val", "10"), v("step", "i32", "val", "7")])], []),
+        S(2, [f("add_into", [v("dst", "&mut i32", "mut", null, "@main.total"), v("src", "&i32", "ref", null, "@main.step")]), f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7")])], [],
+          { n: "`dst` points at `total`, `src` at `step`: two different places. `10 + 7 = 17` is written into `total`." }),
+        S(14, [f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7")])], [],
+          { o: "total = 17", n: "The call is over, so both borrows ended and `total` can be read again." }),
+        S(15, [f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7"), v("out", "i32", "val", "1")])], []),
+        S(6, [f("double_into", [v("dst", "&mut i32", "mut", null, "@main.out"), v("src", "&i32", "ref", null, "@main.step")]), f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7"), v("out", "i32", "val", "0")])], [],
+          { n: "`*dst = 0` clears `out`. Since `dst` is a `&mut`, no other reference can point at `out`, so `*src` is still 7. The compiler may even have loaded it into a register already." }),
+        S(7, [f("double_into", [v("dst", "&mut i32", "mut", null, "@main.out"), v("src", "&i32", "ref", null, "@main.step")]), f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7"), v("out", "i32", "val", "14")])], [],
+          { n: "`0 + 7 * 2 = 14`. Exactly what the function's name says." }),
+        S(17, [f("main", [v("total", "i32", "val", "17"), v("step", "i32", "val", "7"), v("out", "i32", "val", "14")])], [],
+          { o: "out = 14" }),
+        S(18, [f("main", [v("total", "i32", "dropped"), v("step", "i32", "dropped"), v("out", "i32", "dropped")])], []),
+      ],
+    },
+    {
+      id: "same", name: "Same variable",
+      code: AL_FNS + `
+fn main() {
+    let mut n = 7;
+    add_into(&mut n, &n);
+    double_into(&mut n, &n);
+    println!("n = {n}");
+}`,
+      err: {
+        kind: "compile", lines: [12, 13],
+        text: `error[E0502]: cannot borrow \`n\` as immutable because it is also borrowed as mutable
+  --> src/main.rs:12:22
+   |
+12 |     add_into(&mut n, &n);
+   |     -------- ------  ^^ immutable borrow occurs here
+   |     |        |
+   |     |        mutable borrow occurs here
+   |     mutable borrow later used by call
+
+error[E0502]: cannot borrow \`n\` as immutable because it is also borrowed as mutable
+  --> src/main.rs:13:25`,
+      },
+      steps: [
+        S(11, [f("main", [v("n", "i32", "val", "7")])], []),
+        S(12, [f("main", [v("n", "i32", "val", "7"), v("(arg 1)", "&mut i32", "mut", null, "@n"), v("(arg 2)", "&i32", "bad", null, "@n")])], [],
+          { n: "Arguments are evaluated left to right. `&mut n` comes first and must stay live until the call returns, so creating `&n` next to it is E0502." }),
+        S(2, [f("add_into", [v("dst", "&mut i32", "bad", null, "@main.n"), v("src", "&i32", "bad", null, "@main.n")]), f("main", [v("n", "i32", "val", "14")])], [],
+          { n: "Hypothetically: for `add_into` the overlap happens to be harmless, `7 + 7 = 14`. rustc doesn't read the body to find that out. It only checks the call against the signature." }),
+        S(6, [f("double_into", [v("dst", "&mut i32", "bad", null, "@main.n"), v("src", "&i32", "bad", null, "@main.n")]), f("main", [v("n", "i32", "val", "0")])], [],
+          { n: "Here is why the rule exists. `*dst = 0` also zeroes `*src`, because they are the same `i32`." }),
+        S(7, [f("double_into", [v("dst", "&mut i32", "bad", null, "@main.n"), v("src", "&i32", "bad", null, "@main.n")]), f("main", [v("n", "i32", "bad", "0 or 28?")])], [],
+          { n: "Reading `*src` now gives `0 + 0 * 2 = 0`. If the optimiser had kept the old `*src` (14) in a register, you'd get 28. Same program, two answers. Rust's no-aliasing rule makes this situation impossible to write." }),
+      ],
+    },
+    {
+      id: "swap", name: "swap(&mut a, &mut a)",
+      code: `fn main() {
+    let mut a = 1;
+    let mut b = 2;
+    std::mem::swap(&mut a, &mut b);
+    println!("a = {a}, b = {b}");
+    std::mem::swap(&mut a, &mut a);
+    println!("a = {a}");
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0499]: cannot borrow \`a\` as mutable more than once at a time
+ --> src/main.rs:6:28
+  |
+6 |     std::mem::swap(&mut a, &mut a);
+  |     -------------- ------  ^^^^^^ second mutable borrow occurs here
+  |     |              |
+  |     |              first mutable borrow occurs here
+  |     first borrow later used by call`,
+      },
+      steps: [
+        S(3, [f("main", [v("a", "i32", "val", "1"), v("b", "i32", "val", "2")])], []),
+        S(4, [f("std::mem::swap", [v("x", "&mut i32", "mut", null, "@main.a"), v("y", "&mut i32", "mut", null, "@main.b")]), f("main", [v("a", "i32", "val", "2"), v("b", "i32", "val", "1")])], [],
+          { n: "Two `&mut` into two different variables. `swap` exchanges the values: `a = 2`, `b = 1`." }),
+        S(6, [f("main", [v("a", "i32", "val", "2"), v("b", "i32", "val", "1"), v("(arg 1)", "&mut i32", "mut", null, "@a"), v("(arg 2)", "&mut i32", "bad", null, "@a")])], [],
+          { n: "The second `&mut a` is created while the first is still waiting to be passed in. Two live `&mut` to one place is E0499, even though swapping `a` with itself would change nothing." }),
+      ],
+    },
+  ],
+});
+}

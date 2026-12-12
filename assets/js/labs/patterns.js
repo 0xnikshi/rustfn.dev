@@ -1309,7 +1309,7 @@ RF.lab({
       id: "err", name: "Second parse fails",
       code: MR_CODE("80x1"),
       err: {
-        kind: "note", lines: [11],
+        kind: "note", status: "EXITED 1 · main returned Err", lines: [11],
         text: `stderr: Error: ParseIntError { kind: InvalidDigit }
 exit status: 1
 note: no panic. main returned Err(..), and the runtime printed it with {:?}, not {}.`,
@@ -1442,6 +1442,119 @@ The default source() returns None, so "invalid digit found in string" never reac
           { n: "`impl Error for ConfigError {}` uses the default `source()`, which returns `None`. The loop body never runs. The inner error sits in `err`, but `dyn Error` offers no way to reach it." }),
         S(32, [f("main", [esErr("dropped"), esCur("● → err", "end")])], [],
           { n: "The report ends after one line, and the useful detail (the digit was invalid) is dropped unseen. rustc's only hint is the warning that field `0` is never read." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ transpose */
+const TP_ORT = "Option<Result<u16, ParseIntError>>";
+const tpMain = (vars = []) => f("main", vars);
+const tpPort = (raw, vars = []) => f("port", [v("raw", "Option<&str>", "val", raw), ...vars]);
+const tpA = v("a", "Result<Option<u16>, _>", "val", "Ok(Some(8080))");
+const tpB = v("b", "Result<Option<u16>, _>", "val", "Ok(None)");
+
+RF.lab({
+  id: "transpose", cat: "patterns", title: "Option<Result> and Result<Option>: transpose and flatten",
+  q: "`raw.map(str::parse::<u16>)` gives an `Option<Result<u16, ParseIntError>>`. Inside a function that returns `Result<Option<u16>, ParseIntError>`, what does `.transpose()?` do with `raw = None`?",
+  opts: ["It returns early with an error, because there is no number", "It gives `None`: `transpose` turns `None` into `Ok(None)`, and `?` unwraps the `Ok`", "It panics, because `?` can't handle a missing value"],
+  ans: 1,
+  why: "`transpose` swaps the two layers: `None` becomes `Ok(None)`, `Some(Ok(x))` becomes `Ok(Some(x))` and `Some(Err(e))` becomes `Err(e)`. Now the outer type is a `Result`, so `?` works: it returns early only for the `Err` case and hands back the `Option` otherwise.",
+  key: "`transpose` swaps `Option<Result<T, E>>` and `Result<Option<T>, E>`, so `?` can deal with the error while the `Option` stays. `flatten` turns `Option<Option<T>>` into `Option<T>`.",
+  explain: `<p>An optional setting that has to be parsed gives you two layers at once: the setting may be missing (<code>Option</code>) and, if it is there, the parse may fail (<code>Result</code>). <code>raw.map(str::parse::&lt;u16&gt;)</code> produces <code>Option&lt;Result&lt;u16, ParseIntError&gt;&gt;</code>, and <code>?</code> can't see through the outer <code>Option</code> to the error inside.</p>
+<p><code>transpose()</code> swaps the layers without losing anything:</p>
+<ul><li><code>None</code> becomes <code>Ok(None)</code>: missing is fine.</li><li><code>Some(Ok(8080))</code> becomes <code>Ok(Some(8080))</code>.</li><li><code>Some(Err(e))</code> becomes <code>Err(e)</code>: a bad value is an error.</li></ul>
+<p>After that, <code>?</code> returns the error early and leaves you an <code>Option&lt;u16&gt;</code>. <code>Result::transpose</code> goes the other way. For two <code>Option</code> layers, <code>flatten()</code> merges them: <code>Some(Some(x))</code> is <code>Some(x)</code>, and both <code>Some(None)</code> and <code>None</code> are <code>None</code>. (For chaining single-layer steps, see Option and Result combinators.)</p>
+<p>The <b>? on Option</b> variant tries <code>?</code> straight on the <code>Option&lt;Result&lt;..&gt;&gt;</code>. In a function that returns <code>Result</code>, <code>?</code> only accepts a <code>Result</code>, so rustc stops with E0277.</p>`,
+  variants: [
+    {
+      id: "works", name: "transpose",
+      code: `use std::num::ParseIntError;
+
+fn port(raw: Option<&str>) -> Result<Option<u16>, ParseIntError> {
+    let parsed = raw.map(str::parse::<u16>);
+    let port = parsed.transpose()?;
+    Ok(port)
+}
+
+fn main() {
+    let a = port(Some("8080"));
+    println!("Some(\\"8080\\") -> {a:?}");
+    let b = port(None);
+    println!("None -> {b:?}");
+    match port(Some("http")) {
+        Ok(p) => println!("port {p:?}"),
+        Err(e) => println!("Some(\\"http\\") -> error: {e}"),
+    }
+    let nested: Option<Option<u16>> = Some(None);
+    println!("Some(None).flatten() = {:?}", nested.flatten());
+    let both: Option<Option<u16>> = Some(Some(443));
+    println!("Some(Some(443)).flatten() = {:?}", both.flatten());
+}`,
+      steps: [
+        S(10, [tpMain(), tpPort("Some(\"8080\")")], [],
+          { n: "First call: the setting is there and is a valid number." }),
+        S(4, [tpMain(), tpPort("Some(\"8080\")", [v("parsed", TP_ORT, "val", "Some(Ok(8080))")])], [],
+          { n: "`map` runs the parse inside the `Some`. Two layers now: `Option` outside, `Result` inside. A `?` here would see the `Option`, not the error." }),
+        S(5, [tpMain(), tpPort("Some(\"8080\")", [v("parsed", TP_ORT, "moved", "moved into transpose"), v("port", "Option<u16>", "val", "Some(8080)")])], [],
+          { n: "`transpose` swaps the layers: `Some(Ok(8080))` becomes `Ok(Some(8080))`. `?` takes the `Ok` off and leaves `Some(8080)`." }),
+        S(11, [tpMain([tpA])], [], { o: "Some(\"8080\") -> Ok(Some(8080))" }),
+        S(4, [tpMain([tpA]), tpPort("None", [v("parsed", TP_ORT, "val", "None")])], [],
+          { n: "Second call: no setting. `map` on `None` doesn't call the parser, so `parsed` is plain `None`." }),
+        S(5, [tpMain([tpA]), tpPort("None", [v("parsed", TP_ORT, "moved", "moved into transpose"), v("port", "Option<u16>", "val", "None")])], [],
+          { n: "`None` becomes `Ok(None)`. Missing is not an error, so `?` passes and `port` is `None`." }),
+        S(13, [tpMain([tpA, tpB])], [], { o: "None -> Ok(None)" }),
+        S(4, [tpMain([tpA, tpB]), tpPort("Some(\"http\")", [v("parsed", TP_ORT, "val", "Some(Err(InvalidDigit))")])], [],
+          { n: "Third call: the setting is there but `\"http\"` isn't a number. The error sits inside the `Some`." }),
+        S(5, [tpMain([tpA, tpB]), tpPort("Some(\"http\")", [v("parsed", TP_ORT, "moved", "moved into transpose"), v("port", "Option<u16>", "uninit", "never assigned")])], [],
+          { n: "`Some(Err(e))` becomes `Err(e)`. `?` returns it from `port` right away: line 6 never runs." }),
+        S(16, [tpMain([tpA, tpB, v("e", "ParseIntError", "own", "InvalidDigit")])], [],
+          { o: "Some(\"http\") -> error: invalid digit found in string", n: "The caller gets the parse error, not a silent `None`." }),
+        S(18, [tpMain([tpA, tpB, v("nested", "Option<Option<u16>>", "val", "Some(None)")])], [],
+          { n: "Two `Option` layers. The outer one says \"there is an entry\", the inner one says \"but it has no value\"." }),
+        S(19, [tpMain([tpA, tpB, v("nested", "Option<Option<u16>>", "moved", "moved into flatten")])], [],
+          { o: "Some(None).flatten() = None", n: "`flatten` keeps a value only when both layers are `Some`. `Some(None)` collapses to `None`." }),
+        S(20, [tpMain([tpA, tpB, v("both", "Option<Option<u16>>", "val", "Some(Some(443))")])], []),
+        S(21, [tpMain([tpA, tpB, v("both", "Option<Option<u16>>", "moved", "moved into flatten")])], [],
+          { o: "Some(Some(443)).flatten() = Some(443)" }),
+        S(22, [tpMain([v("a", "Result<Option<u16>, _>", "dropped"), v("b", "Result<Option<u16>, _>", "dropped")])], []),
+      ],
+    },
+    {
+      id: "question", name: "? on Option",
+      code: `use std::num::ParseIntError;
+
+fn port(raw: Option<&str>) -> Result<Option<u16>, ParseIntError> {
+    let port = raw.map(str::parse::<u16>)?;
+    Ok(port)
+}
+
+fn main() {
+    println!("{:?}", port(Some("8080")));
+}`,
+      err: {
+        kind: "compile", lines: [4, 5],
+        text: `error[E0277]: the \`?\` operator can only be used on \`Result\`s, not \`Option\`s, in a function that returns \`Result\`
+ --> src/main.rs:4:42
+  |
+3 | fn port(raw: Option<&str>) -> Result<Option<u16>, ParseIntError> {
+  | ---------------------------------------------------------------- this function returns a \`Result\`
+4 |     let port = raw.map(str::parse::<u16>)?;
+  |                                          ^ use \`.ok_or(...)?\` to provide an error compatible with \`Result<Option<u16>, ParseIntError>\`
+
+error[E0308]: mismatched types
+ --> src/main.rs:5:8
+  |
+5 |     Ok(port)
+  |     -- ^^^^ expected \`Option<u16>\`, found \`Result<u16, ParseIntError>\`
+  |     |
+  |     arguments to this enum variant are incorrect`,
+      },
+      steps: [
+        S(4, [f("main", []), tpPort("Some(\"8080\")", [v("port", "?", "bad", "? on Option<Result<u16, _>>")])], [],
+          { n: "`?` looks at the outer type, `Option`. In a function returning `Result`, `?` on an `Option` has no error to return: E0277. rustc suggests `ok_or`, but that would turn a missing setting into an error. Here `.transpose()?` is what you want." }),
       ],
     },
   ],

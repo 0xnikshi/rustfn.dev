@@ -583,7 +583,8 @@
       } else {
         html += `<span class="cmd">$ cargo run</span>\n`;
         if (err && err.kind === "compile") {
-          html += `<span class="cmd">   Compiling rustfn v0.1.0</span>\n${this.diag(err.text)}\n<span class="d-err">error</span>: could not compile \`rustfn\` (bin "rustfn") due to 1 previous error\n`;
+          const nErr = Math.max(1, (err.text.match(/^error(\[E\d+\])?:/gm) || []).length);
+          html += `<span class="cmd">   Compiling rustfn v0.1.0</span>\n${this.diag(err.text)}\n<span class="d-err">error</span>: could not compile \`rustfn\` (bin "rustfn") due to ${nErr} previous error${nErr === 1 ? "" : "s"}\n`;
           st = ["COMPILE ERROR", "err"];
         } else {
           if (err && err.kind === "warn") html += `<span class="cmd">   Compiling rustfn v0.1.0</span>\n${this.diag(err.text)}\n`;
@@ -599,8 +600,11 @@
           else if (this.atEnd) {
             if (err && err.kind === "panic") st = ["PANICKED · exit 101", "err"];
             else if (err && err.kind === "hang") st = ["NEVER EXITS", "warn"];
-            else if (err && err.kind === "note") st = ["EXITED 0 · threads cut off", "warn"];
-            else if (err && err.kind === "warn") st = ["EXITED 0 · 1 warning", "warn"];
+            else if (err && err.kind === "note") st = [err.status || "EXITED 0", "warn"];
+            else if (err && err.kind === "warn") {
+              const nW = Math.max(1, (err.text.match(/^warning(\[\w+\])?:/gm) || []).length);
+              st = [err.status || `EXITED 0 · ${nW} warning${nW === 1 ? "" : "s"}`, "warn"];
+            }
             else st = ["EXITED 0", "ok"];
           } else st = [`PAUSED · ${this.idx + 1}/${n}`, "run"];
         }

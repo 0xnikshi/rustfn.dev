@@ -2424,3 +2424,244 @@ error[E0277]: the size for values of type \`[{integer}]\` cannot be known at com
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ builder */
+const BD_TYPES = (derive) => `#[derive(${derive})]
+struct RequestBuilder {
+    url: String,
+    retries: u32,
+}
+
+struct Request {
+    url: String,
+    retries: u32,
+}
+`;
+const BD_MUT_IMPL = `
+impl RequestBuilder {
+    fn url(&mut self, url: &str) -> &mut Self {
+        self.url = url.to_string();
+        self
+    }
+    fn retries(&mut self, n: u32) -> &mut Self {
+        self.retries = n;
+        self
+    }
+    fn build(&self) -> Request {
+        Request { url: self.url.clone(), retries: self.retries }
+    }
+}
+`;
+const BD_LIT = hp("s1", "static str", '"/users"', "static memory · string literal");
+const BD_URL = (st = "live") => hp("h1", "heap bytes", '"/users"', "len 6 · cap 6 · the url", st);
+const BD_EMPTY = '{ url: "", retries: 0 }';
+const BD_SET = '{ url: "/users", retries: 0 }';
+const BD_DONE = '{ url: "/users", retries: 3 }';
+
+RF.lab({
+  id: "builder", cat: "traits", title: "The builder pattern: self by value vs &mut self",
+  q: "With setters `fn url(&mut self, ..) -> &mut Self`, does `let b = RequestBuilder::default().url(\"/users\");` followed by `b.retries(3);` compile?",
+  opts: ["Yes, `b` is a `&mut RequestBuilder` and can be used", "No: the builder is a temporary that is dropped at the end of the `let`, so `b` would point at freed stack memory (E0716)", "No: you can't call a `&mut self` method on a value you don't own (E0596)"],
+  ans: 1,
+  why: "`RequestBuilder::default()` creates a temporary with no name. `.url(..)` borrows it and returns that borrow, but the temporary is dropped at the `;`. Using `b` on the next line would be a dangling reference, so rustc reports E0716. Binding the builder to a variable first fixes it.",
+  key: "Setters that take `mut self` and return `Self` chain from a temporary and finish with `build(self)`. Setters that take `&mut self` need the builder in a variable when you split the chain across statements.",
+  explain: `<p>A builder collects optional settings step by step, then produces the real value. <code>#[derive(Default)]</code> gives the starting state for free: <code>String::new()</code> (no heap allocation) and <code>0</code>.</p>
+<ul><li><b>By value</b> (<code>mut self</code> → <code>Self</code>): each setter takes the builder, changes it and hands it back. It's a move, so only the builder's stack bytes are copied. The <code>"/users"</code> buffer on the heap is allocated once and ends up inside the <code>Request</code>. <code>build(self)</code> can move fields out with no <code>clone</code>.</li><li><b>By reference</b> (<code>&amp;mut self</code> → <code>&amp;mut Self</code>): setters return a borrow of the builder. Handy in loops and <code>if</code>s, but the builder must live somewhere, and <code>build(&amp;self)</code> has to clone what it keeps.</li></ul>
+<p>A temporary lives until the end of its statement. So <code>RequestBuilder::default().url("/users").retries(3).build()</code> in one expression works with both styles. It's only storing the returned <code>&amp;mut</code> in a <code>let</code> that breaks.</p>`,
+  variants: [
+    {
+      id: "works", name: "By value",
+      code: BD_TYPES("Default") + `
+impl RequestBuilder {
+    fn url(mut self, url: &str) -> Self {
+        self.url = url.to_string();
+        self
+    }
+    fn retries(mut self, n: u32) -> Self {
+        self.retries = n;
+        self
+    }
+    fn build(self) -> Request {
+        Request { url: self.url, retries: self.retries }
+    }
+}
+
+fn main() {
+    let req = RequestBuilder::default()
+        .url("/users")
+        .retries(3)
+        .build();
+    println!("{} (retries: {})", req.url, req.retries);
+}`,
+      steps: [
+        S(27, [f("main", [v("(temp)", "RequestBuilder", "own", BD_EMPTY), v("req", "Request", "uninit")])], [],
+          { n: "`default()` fills every field with its own default: an empty `String` (no heap buffer yet) and `0`. The builder is a temporary with no name." }),
+        S(14, [f("RequestBuilder::url", [v("self", "RequestBuilder", "own", BD_SET, "h1"), v("url", "&str", "ref", null, "s1")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → url"), v("req", "Request", "uninit")])], [BD_LIT, BD_URL()],
+          { n: "The builder moved into `url` as `self`. `to_string()` allocates the one and only `\"/users\"` buffer on the heap." }),
+        S(15, [f("RequestBuilder::url", [v("self", "RequestBuilder", "own", BD_SET, "h1"), v("url", "&str", "ref", null, "s1")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → url"), v("req", "Request", "uninit")])], [BD_LIT, BD_URL()],
+          { n: "Returning `self` moves it back out. Only the builder's stack bytes (the `String`'s pointer, length, capacity and the `u32`) are copied. The heap buffer stays where it is." }),
+        S(18, [f("RequestBuilder::retries", [v("self", "RequestBuilder", "own", BD_DONE, "h1"), v("n", "u32", "val", "3")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → retries"), v("req", "Request", "uninit")])], [BD_LIT, BD_URL()],
+          { n: "Same builder, moved into `retries`. The arrow still points at the same buffer: nothing was cloned." }),
+        S(22, [f("RequestBuilder::build", [v("self", "RequestBuilder", "moved", "fields moved into Request")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → build"), v("req", "Request", "own", BD_DONE, "h1")])], [BD_LIT, BD_URL()],
+          { n: "`build(self)` owns the builder, so it can move `self.url` straight into the `Request`. No `clone` needed. The builder is used up." }),
+        S(31, [f("main", [v("req", "Request", "own", BD_DONE, "h1")])], [BD_LIT, BD_URL()],
+          { o: "/users (retries: 3)", n: "One heap allocation from start to finish, now owned by `req`." }),
+        S(32, [f("main", [v("req", "Request", "dropped")])], [BD_LIT, BD_URL("freed")],
+          { n: "`req` drops and frees the buffer. The literal stays in static memory." }),
+      ],
+    },
+    {
+      id: "broken", name: "&mut self, temporary",
+      code: BD_TYPES("Default") + BD_MUT_IMPL + `
+fn main() {
+    let b = RequestBuilder::default().url("/users");
+    b.retries(3);
+    let req = b.build();
+    println!("{} (retries: {})", req.url, req.retries);
+}`,
+      err: {
+        kind: "compile", lines: [27, 28],
+        text: `error[E0716]: temporary value dropped while borrowed
+  --> src/main.rs:27:13
+   |
+27 |     let b = RequestBuilder::default().url("/users");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^              - temporary value is freed at the end of this statement
+   |             |
+   |             creates a temporary value which is freed while still in use
+28 |     b.retries(3);
+   |     - borrow later used here`,
+      },
+      steps: [
+        S(14, [f("RequestBuilder::url", [v("self", "&mut RequestBuilder", "mut", null, "@main.(temp)"), v("url", "&str", "ref", null, "s1")]), f("main", [v("(temp)", "RequestBuilder", "own", BD_SET, "h1")])], [BD_LIT, BD_URL()],
+          { n: "`default()` makes a temporary in `main`'s frame. `url(&mut self)` borrows it in place: no move this time." }),
+        S(27, [f("main", [v("(temp)", "RequestBuilder", "own", BD_SET, "h1"), v("b", "&mut RequestBuilder", "mut", null, "@(temp)")])], [BD_LIT, BD_URL()],
+          { n: "`url` returns that same `&mut`, and it's stored in `b`. But the temporary has no name, so it lives only until the `;` of this `let`." }),
+        S(28, [f("main", [v("(temp)", "RequestBuilder", "dropped"), v("b", "&mut RequestBuilder", "bad", "dangling", "@(temp)")])], [BD_LIT, BD_URL("freed")],
+          { n: "Hypothetically: the builder was dropped at the end of line 27 (freeing `\"/users\"`), and `b` points at it. rustc rejects the program with E0716 and suggests a `let` binding." }),
+      ],
+    },
+    {
+      id: "fix", name: "&mut self, bound first",
+      code: BD_TYPES("Default") + BD_MUT_IMPL + `
+fn main() {
+    let mut b = RequestBuilder::default();
+    b.url("/users").retries(3);
+    let req = b.build();
+    println!("{} (retries: {})", req.url, req.retries);
+}`,
+      steps: [
+        S(27, [f("main", [v("b", "RequestBuilder", "own", BD_EMPTY)])], [],
+          { n: "Now the builder has a name, so it lives until the end of `main`." }),
+        S(14, [f("RequestBuilder::url", [v("self", "&mut RequestBuilder", "mut", null, "@main.b"), v("url", "&str", "ref", null, "s1")]), f("main", [v("b", "RequestBuilder", "own", BD_SET, "h1")])], [BD_LIT, BD_URL()],
+          { n: "`b.url(..)` borrows `b` and writes the url into it." }),
+        S(18, [f("RequestBuilder::retries", [v("self", "&mut RequestBuilder", "mut", null, "@main.b"), v("n", "u32", "val", "3")]), f("main", [v("b", "RequestBuilder", "own", BD_DONE, "h1")])], [BD_LIT, BD_URL()],
+          { n: "`.retries(3)` is called on the `&mut` that `url` returned: still the same `b`. The chain ends at the `;`, and so does the borrow." }),
+        S(22, [f("RequestBuilder::build", [v("self", "&RequestBuilder", "ref", null, "@main.b")]), f("main", [v("b", "RequestBuilder", "own", BD_DONE, "h1"), v("req", "Request", "own", BD_DONE, "h2")])], [BD_LIT, BD_URL(), hp("h2", "heap bytes", '"/users"', "len 6 · cap 6 · the clone")],
+          { n: "`build(&self)` only borrows, so it can't move the `String` out. It clones it: a second heap allocation, owned by `req`." }),
+        S(30, [f("main", [v("b", "RequestBuilder", "own", BD_DONE, "h1"), v("req", "Request", "own", BD_DONE, "h2")])], [BD_LIT, BD_URL(), hp("h2", "heap bytes", '"/users"', "len 6 · cap 6 · the clone")],
+          { o: "/users (retries: 3)", n: "Same output as the by-value builder. `b` is still usable here: you could change a setting and build again." }),
+        S(31, [f("main", [v("b", "RequestBuilder", "dropped"), v("req", "Request", "dropped")])], [BD_LIT, BD_URL("freed"), hp("h2", "heap bytes", '"/users"', "len 6 · cap 6 · the clone", "freed")],
+          { n: "Two values, two buffers to free: `req` drops first, then `b`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ derive-ord */
+const DO_CODE = (fields) => `#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Task {
+${fields}
+}
+
+fn main() {
+    let mut tasks = vec![
+        Task { priority: 2, name: String::from("write") },
+        Task { priority: 1, name: String::from("test") },
+        Task { priority: 2, name: String::from("deploy") },
+    ];
+    println!("test vs deploy: {:?}", tasks[1].cmp(&tasks[2]));
+    println!("write vs deploy: {:?}", tasks[0].cmp(&tasks[2]));
+    tasks.sort();
+    for t in &tasks {
+        println!("{} {}", t.priority, t.name);
+    }
+}`;
+const DO_HEAP = (order, st = "live") => [
+  hp("h0", "[Task; 3]", order, "len 3 · cap 3 · the Vec buffer", st, "h1 h2 h3"),
+  hp("h1", "heap bytes", '"write"', "len 5", st),
+  hp("h2", "heap bytes", '"test"', "len 4", st),
+  hp("h3", "heap bytes", '"deploy"', "len 6", st),
+];
+const DO_BEFORE = "[write, test, deploy]";
+const DO_TASKS = () => v("tasks", "Vec<Task>", "own", "len 3 · cap 3", "h0");
+const DO_CMP = (a, b, field, verdict) => f("<Task as Ord>::cmp", [
+  v("self", "&Task", "ref", a, "h0"),
+  v("other", "&Task", "ref", b, "h0"),
+  v(field, "compare", "val", verdict),
+]);
+
+RF.lab({
+  id: "derive-ord", cat: "traits", title: "derive(PartialOrd, Ord): fields compare in order",
+  q: "`Task { priority: u8, name: String }` derives `Ord`. How does `tasks.sort()` order `(2, \"write\")`, `(1, \"test\")`, `(2, \"deploy\")`?",
+  opts: ["By `name` only: deploy, test, write", "By `priority`, then by `name` for ties: test, deploy, write", "Derived `Ord` compares the whole struct as bytes, so the order isn't specified"],
+  ans: 1,
+  why: "Derived `Ord` is lexicographic in declaration order. It compares `priority` first. Only when the priorities are equal does it go on to `name`. So `1 test` comes first, and the two priority-2 tasks are ordered by name: `deploy` before `write`.",
+  key: "Derived `Ord` compares fields top to bottom and stops at the first difference. For enums, earlier variants are smaller. The order you write things in is the sort order.",
+  explain: `<p><code>#[derive(PartialOrd, Ord)]</code> writes a <code>cmp</code> that works like comparing words in a dictionary: compare the first field; if it differs, that's the answer; if it's equal, move on to the next field. Two tasks are <code>Equal</code> only if every field is equal. <code>Ord</code> needs <code>Eq</code> and <code>PartialOrd</code>, and <code>Eq</code> needs <code>PartialEq</code>, hence the four derives.</p>
+<p>Field order in the struct is normally just layout and style. With a derived <code>Ord</code>, it becomes the sort key. In <b>Fields swapped</b>, putting <code>name</code> first compiles cleanly and silently sorts by name instead.</p>
+<ul><li>Enums compare by variant order first: in <code>enum Level { High, Low }</code>, <code>High &lt; Low</code> because it is declared first, so sorting puts <code>High</code> first. Fields inside a variant are compared only when the variants match.</li><li>If you want a different order without moving fields, implement <code>Ord</code> by hand, or use <code>sort_by_key</code> (see <b>sort_by_key and borrowed keys</b>).</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "priority first",
+      code: DO_CODE("    priority: u8,\n    name: String,"),
+      steps: [
+        S(8, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "Three tasks in a heap buffer. Each `Task` holds its `u8` and a `String` whose bytes have their own allocation." }),
+        S(13, [DO_CMP('(1, "test")', '(2, "deploy")', "priority", "1 vs 2 → Less"), f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "`cmp` starts with the first field, `priority`. `1 < 2`, so the answer is `Less` and `name` is never looked at." }),
+        S(13, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { o: "test vs deploy: Less" }),
+        S(14, [DO_CMP('(2, "write")', '(2, "deploy")', "priority, name", "2 = 2, then \"write\" vs \"deploy\" → Greater"), f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "Priorities tie at 2, so `cmp` moves to the next field. Strings compare byte by byte: `'w' > 'd'`, so `Greater`." }),
+        S(14, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { o: "write vs deploy: Greater" }),
+        S(15, [f("main", [DO_TASKS()])], DO_HEAP("[test, deploy, write]"),
+          { n: "`sort` calls `cmp` on pairs and moves the `Task` structs around inside the buffer. The name bytes don't move: each `String` still points at its own allocation." }),
+        S(17, [f("main", [DO_TASKS(), v("t", "&Task", "ref", null, "h0")])], DO_HEAP("[test, deploy, write]"),
+          { o: "1 test\n2 deploy\n2 write", n: "Priority 1 first, then the two priority-2 tasks by name." }),
+        S(19, [f("main", [v("tasks", "Vec<Task>", "dropped")])], DO_HEAP("[test, deploy, write]", "freed")),
+      ],
+    },
+    {
+      id: "swapped", name: "Fields swapped",
+      code: DO_CODE("    name: String,\n    priority: u8,"),
+      err: {
+        kind: "note", lines: [3, 4],
+        text: `note: the only change is the order of the two fields, and the program still compiles.
+      Derived Ord now compares name first, so priority only breaks ties between equal names.
+      The output is sorted alphabetically: deploy, test, write.`,
+      },
+      steps: [
+        S(8, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "Same tasks, same literals. Only the struct definition changed: `name` is now declared before `priority`." }),
+        S(13, [DO_CMP('("test", 1)', '("deploy", 2)', "name", "\"test\" vs \"deploy\" → Greater"), f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "`cmp` now starts with `name`. `'t' > 'd'`, so `Greater`, even though `test` has the more urgent priority. `priority` is never compared." }),
+        S(13, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { o: "test vs deploy: Greater" }),
+        S(14, [DO_CMP('("write", 2)', '("deploy", 2)', "name", "\"write\" vs \"deploy\" → Greater"), f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { n: "Decided by the names again. Same answer as before, but for a different reason." }),
+        S(14, [f("main", [DO_TASKS()])], DO_HEAP(DO_BEFORE),
+          { o: "write vs deploy: Greater" }),
+        S(15, [f("main", [DO_TASKS()])], DO_HEAP("[deploy, test, write]"),
+          { n: "The sort is alphabetical now. `priority` would only matter for two tasks with the same name." }),
+        S(17, [f("main", [DO_TASKS(), v("t", "&Task", "ref", null, "h0")])], DO_HEAP("[deploy, test, write]"),
+          { o: "2 deploy\n1 test\n2 write", n: "The priority-1 task is no longer first. No warning, no error: just a different order." }),
+        S(19, [f("main", [v("tasks", "Vec<Task>", "dropped")])], DO_HEAP("[deploy, test, write]", "freed")),
+      ],
+    },
+  ],
+});
+}

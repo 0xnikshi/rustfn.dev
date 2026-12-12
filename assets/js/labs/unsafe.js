@@ -748,3 +748,120 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ transmute */
+const tmMain = (vars) => [f("main", vars)];
+const tmX = () => v("x", "f32", "val", "1.0 · bytes 3f 80 00 00");
+RF.lab({
+  id: "transmute", cat: "unsafe", title: "transmute: reinterpreting bits, and the safe ways to do it",
+  q: "What does `unsafe { mem::transmute::<f32, u32>(1.0) }` return?",
+  opts: ["`1`: it converts the number like `as` does", "`0x3f800000`: the same 32 bits read as an integer, exactly what `1.0f32.to_bits()` returns", "Nothing: transmuting a float is undefined behaviour"],
+  ans: 1,
+  why: "`transmute` converts nothing. It takes the bytes of the value and declares them to be a different type of the same size. The IEEE 754 bits of `1.0` are `0x3f800000`. `f32::to_bits` does the same thing safely, which is why rustc now warns that this transmute is unnecessary.",
+  key: "`transmute` copies bits and changes the type. For numbers there's almost always a safe method: `to_bits`/`from_bits`, `to_le_bytes`/`from_le_bytes`, or `as`.",
+  explain: `<p><code>mem::transmute::&lt;A, B&gt;(a)</code> reinterprets the bits of an <code>A</code> as a <code>B</code>. The compiler checks one thing: both types have the same size. Everything else is your promise, and it's easy to break: transmuting <code>3u8</code> into a <code>bool</code>, or an integer into a reference, is undefined behaviour because those bit patterns aren't valid values of the target type.</p>
+<p>Most uses have a safe replacement that says what you mean:</p>
+<ul><li>float ↔ integer bits: <code>f32::to_bits</code>, <code>f32::from_bits</code></li><li>integer ↔ bytes: <code>to_le_bytes</code>/<code>from_le_bytes</code> (or <code>_be_</code>). The <code>_ne_</code> (native-endian) versions give different bytes on different machines.</li><li>numeric conversion, not reinterpretation: <code>as</code> (see <b>as casts</b>)</li></ul>
+<p>The <b>Different sizes</b> variant shows the one check transmute does: <code>u32</code> is 4 bytes and <code>u64</code> is 8, so there'd be 4 bytes with nothing in them. It's a compile error, E0512, not a runtime surprise.</p>`,
+  variants: [
+    {
+      id: "transmute", name: "transmute",
+      code: `use std::mem;
+
+fn main() {
+    let x: f32 = 1.0;
+    // SAFETY: f32 and u32 are both 4 bytes, and any 32 bits are a valid u32.
+    let bits = unsafe { mem::transmute::<f32, u32>(x) };
+    println!("transmute: {bits:#010x}");
+    println!("to_bits:   {:#010x}", x.to_bits());
+}`,
+      err: {
+        kind: "warn", lines: [6],
+        text: `warning: unnecessary transmute
+ --> src/main.rs:6:25
+  |
+6 |     let bits = unsafe { mem::transmute::<f32, u32>(x) };
+  |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: \`#[warn(unnecessary_transmutes)]\` on by default
+help: replace this with
+  |
+6 -     let bits = unsafe { mem::transmute::<f32, u32>(x) };
+6 +     let bits = unsafe { f32::to_bits(x) };
+  |`,
+      },
+      steps: [
+        S(4, tmMain([tmX()]), [],
+          { n: "`1.0` as an IEEE 754 `f32`: sign 0, exponent 127, fraction 0. Written as 32 bits that's `0x3f800000`." }),
+        S(6, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+          { n: "`transmute` copies the 4 bytes unchanged and calls them a `u32`. No arithmetic happens. It's sound here because every 32-bit pattern is a valid `u32`. rustc warns anyway: there's a safe method for exactly this." }),
+        S(7, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+          { o: "transmute: 0x3f800000", n: "`{:#010x}` prints hex with `0x` and pads to 10 characters." }),
+        S(8, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+          { o: "to_bits:   0x3f800000", n: "`to_bits` gives the same answer with no `unsafe`. The warning suggests this call. Once it replaces the transmute, the `unsafe` block can go too." }),
+        S(9, tmMain([v("x", "f32", "dropped"), v("bits", "u32", "dropped")]), []),
+      ],
+    },
+    {
+      id: "safe", name: "Safe methods",
+      code: `fn main() {
+    let x: f32 = 1.0;
+    let bits = x.to_bits();
+    println!("to_bits:    {bits:#010x}");
+    println!("from_bits:  {}", f32::from_bits(bits));
+    let bytes = bits.to_le_bytes();
+    println!("le bytes:   {bytes:?}");
+    println!("round trip: {:#010x}", u32::from_le_bytes(bytes));
+    let n: i32 = -1;
+    println!("-1 as u32:  {}", n as u32);
+}`,
+      steps: [
+        S(2, tmMain([tmX()]), []),
+        S(3, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000")]), [],
+          { n: "`to_bits` is the safe version of the transmute: same bits, now typed as `u32`." }),
+        S(4, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000")]), [],
+          { o: "to_bits:    0x3f800000" }),
+        S(5, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000")]), [],
+          { o: "from_bits:  1", n: "`f32::from_bits` goes back the other way. Every `u32` is some `f32` (possibly NaN), so this is safe too." }),
+        S(6, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000"), v("bytes", "[u8; 4]", "val", "[0x00, 0x00, 0x80, 0x3f]")]), [],
+          { n: "`to_le_bytes` splits the integer into bytes, least significant first. It gives the same array on every machine. `to_ne_bytes` would depend on the CPU's byte order." }),
+        S(7, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000"), v("bytes", "[u8; 4]", "val", "[0x00, 0x00, 0x80, 0x3f]")]), [],
+          { o: "le bytes:   [0, 0, 128, 63]", n: "`{:?}` prints the bytes in decimal: 0x80 is 128, 0x3f is 63." }),
+        S(8, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000"), v("bytes", "[u8; 4]", "val", "[0x00, 0x00, 0x80, 0x3f]")]), [],
+          { o: "round trip: 0x3f800000", n: "`from_le_bytes` puts them back together." }),
+        S(10, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000"), v("bytes", "[u8; 4]", "val", "[0x00, 0x00, 0x80, 0x3f]"), v("n", "i32", "val", "-1 · bytes ff ff ff ff")]), [],
+          { o: "-1 as u32:  4294967295", n: "Between integers of the same size, `as` keeps the bits too: `-1i32` is `0xffffffff`, which as a `u32` is 4294967295. No `unsafe` needed." }),
+        S(11, tmMain([v("x", "f32", "dropped"), v("bits", "u32", "dropped"), v("bytes", "[u8; 4]", "dropped"), v("n", "i32", "dropped")]), []),
+      ],
+    },
+    {
+      id: "broken", name: "Different sizes",
+      code: `use std::mem;
+
+fn main() {
+    let x: u32 = 7;
+    // SAFETY: wrong on purpose: u32 is 4 bytes, u64 is 8.
+    let y = unsafe { mem::transmute::<u32, u64>(x) };
+    println!("{y}");
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0512]: cannot transmute between types of different sizes, or dependently-sized types
+ --> src/main.rs:6:22
+  |
+6 |     let y = unsafe { mem::transmute::<u32, u64>(x) };
+  |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: source type: \`u32\` (32 bits)
+  = note: target type: \`u64\` (64 bits)`,
+      },
+      steps: [
+        S(4, tmMain([v("x", "u32", "val", "7 · bytes 07 00 00 00")]), []),
+        S(6, tmMain([v("x", "u32", "val", "7 · bytes 07 00 00 00"), v("y", "u64", "bad", "07 00 00 00 ?? ?? ?? ??")]), [],
+          { n: "A `u64` needs 8 bytes, but `x` only has 4. The other 4 would be whatever happened to be next to it. `transmute` refuses at compile time. To widen a number, use `u64::from(x)` or `x as u64`." }),
+      ],
+    },
+  ],
+});
+}

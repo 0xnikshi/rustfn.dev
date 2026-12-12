@@ -1289,3 +1289,148 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ take-while */
+const TW_TEXT = hp("s1", "str (static)", "\"# notes\\n# v2\\nalpha\\nbeta\\n\\ngamma\"", "static memory · 30 bytes");
+const twText = v("text", "&str", "ref", null, "s1");
+const twBody = v("body", "Vec<&str>", "own", null, "h1");
+const twBodyHeap = (val, s) => hp("h1", "[&str]", val, "slices into text", s);
+const twSizes = v("sizes", "[i32; 3]", "val", "[3, 5, 2]");
+const twSkip = (l) => f("skip_while |l|", [v("l", "&&str", "ref", l)]);
+const twTake = (l) => f("take_while |l|", [v("l", "&&str", "ref", l)]);
+const twBuilt = (val) => hp("h1", "[&str]", val, "collect's buffer · slices into text");
+const twScan = (sum, x) => f("scan |sum, &x|", [v("sum", "&mut i32", "mut", sum), v("x", "i32", "val", x)]);
+const twNums = v("nums", "[i32; 6]", "val", "[1, 2, 3, 10, 4, 5]");
+const twIt = (at) => v("it", "slice::Iter<i32>", "mut", at, "@nums");
+
+RF.lab({
+  id: "take-while", cat: "closures", title: "take_while, skip_while and scan: stopping early",
+  q: "`text.lines().take_while(|l| !l.is_empty())` runs on `\"alpha\", \"beta\", \"\", \"gamma\"`. How many times is the closure called?",
+  opts: ["4 times: once per line, then the results are filtered", "3 times: it stops at the blank line and never looks at `\"gamma\"`", "2 times: only for the lines it keeps"],
+  ans: 1,
+  why: "`take_while` pulls one item at a time. It calls the closure for `\"alpha\"` and `\"beta\"` (true), then for `\"\"` (false). On the first `false` it returns `None` for good and stops pulling, so `\"gamma\"` is never read. Unlike `filter`, it doesn't skip and carry on.",
+  key: "`take_while` stops at the first `false`, `skip_while` drops items until the first `false` and then passes everything, `scan` carries state from item to item.",
+  explain: `<p>Iterators are pulled one item at a time (see Iterators are lazy), and these three adapters decide what to do with each pull:</p>
+<ul><li><code>skip_while(p)</code>: throws items away while <code>p</code> is true. After the first <code>false</code> it lets everything through and <b>never calls <code>p</code> again</b>, even if a later line starts with <code>#</code>. Good for skipping a header.</li><li><code>take_while(p)</code>: passes items while <code>p</code> is true. At the first <code>false</code> it ends the iteration. Nothing after that is read: the <code>println!</code> inside each closure proves <code>"gamma"</code> is never looked at.</li><li><code>scan(init, f)</code>: like <code>fold</code>, but it yields after every item. <code>f</code> gets <code>&amp;mut</code> to the running state, so a running total is <code>*sum += x; Some(*sum)</code>. Returning <code>None</code> would stop the iteration.</li></ul>
+<p>The catch, in the <b>Lost item</b> variant: to decide that it should stop, <code>take_while</code> has to take the failing item out of the iterator first. If you keep using the same iterator through <code>by_ref()</code>, that item is gone. It isn't in the first half or the second. When you need it, use <code>peekable()</code> with <code>next_if</code>, which only takes an item if it matches.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let text = "# notes\\n# v2\\nalpha\\nbeta\\n\\ngamma";
+    let body: Vec<&str> = text
+        .lines()
+        .skip_while(|l| {
+            println!("skip? {l:?}");
+            l.starts_with('#')
+        })
+        .take_while(|l| {
+            println!("take? {l:?}");
+            !l.is_empty()
+        })
+        .collect();
+    println!("body = {body:?}");
+    let sizes = [3, 5, 2];
+    let totals: Vec<i32> = sizes
+        .iter()
+        .scan(0, |sum, &x| {
+            *sum += x;
+            Some(*sum)
+        })
+        .collect();
+    println!("totals = {totals:?}");
+}`,
+      steps: [
+        S(2, [f("main", [twText])], [TW_TEXT],
+          { n: "Six lines in one string literal: two header lines, two body lines, a blank line, then `gamma`." }),
+        S(3, [f("main", [twText])], [TW_TEXT],
+          { n: "`lines`, `skip_while` and `take_while` only build adapter structs. No closure has run yet. `collect` on line 13 starts pulling." }),
+        S(6, [f("main", [twText]), twSkip("\"# notes\"")], [TW_TEXT],
+          { o: "skip? \"# notes\"", n: "`collect` asks `take_while` for an item, which asks `skip_while`, which asks `lines`. The first line reaches the `skip_while` closure." }),
+        S(7, [f("main", [twText]), twSkip("\"# notes\"")], [TW_TEXT],
+          { n: "It starts with `#`: `true`, so `skip_while` drops it and pulls the next line." }),
+        S(6, [f("main", [twText]), twSkip("\"# v2\"")], [TW_TEXT],
+          { o: "skip? \"# v2\"", n: "Also a header: dropped." }),
+        S(6, [f("main", [twText]), twSkip("\"alpha\"")], [TW_TEXT],
+          { o: "skip? \"alpha\"" }),
+        S(7, [f("main", [twText]), twSkip("\"alpha\"")], [TW_TEXT],
+          { n: "`false`: skipping is over. `skip_while` passes `\"alpha\"` up and will never call this closure again." }),
+        S(10, [f("main", [twText]), twTake("\"alpha\"")], [TW_TEXT],
+          { o: "take? \"alpha\"", n: "Now the same item goes through the `take_while` closure." }),
+        S(11, [f("main", [twText]), twTake("\"alpha\"")], [TW_TEXT, twBuilt("[\"alpha\"]")],
+          { n: "Not empty: `true`. `collect` stores the slice. It points into the literal, no text is copied." }),
+        S(10, [f("main", [twText]), twTake("\"beta\"")], [TW_TEXT, twBuilt("[\"alpha\", \"beta\"]")],
+          { o: "take? \"beta\"", n: "`skip_while` passes `\"beta\"` straight through without a `skip?` line." }),
+        S(10, [f("main", [twText]), twTake("\"\"")], [TW_TEXT, twBuilt("[\"alpha\", \"beta\"]")],
+          { o: "take? \"\"" }),
+        S(11, [f("main", [twText]), twTake("\"\"")], [TW_TEXT, twBuilt("[\"alpha\", \"beta\"]")],
+          { n: "The blank line gives `false`. `take_while` returns `None` and stops for good. `\"gamma\"` is never read: no `take?` line will ever print it." }),
+        S(14, [f("main", [twText, twBody])], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]")],
+          { o: "body = [\"alpha\", \"beta\"]" }),
+        S(15, [f("main", [twText, twBody, twSizes])], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]")],
+          { n: "Now a running total. `scan` starts with state `0` and hands the closure `&mut` to it." }),
+        S(20, [f("main", [twText, twBody, twSizes]), twScan("0 → 3", "3")], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]")],
+          { n: "`*sum += 3` changes the state inside the `Scan` adapter, then `Some(3)` is yielded." }),
+        S(20, [f("main", [twText, twBody, twSizes]), twScan("3 → 8", "5")], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]")],
+          { n: "The state survives between calls: 3 + 5 = 8." }),
+        S(20, [f("main", [twText, twBody, twSizes]), twScan("8 → 10", "2")], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]")],
+          { n: "8 + 2 = 10. `fold` would only give you this last number, `scan` gives every step." }),
+        S(23, [f("main", [twText, twBody, twSizes, v("totals", "Vec<i32>", "own", null, "h2")])], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]"), hp("h2", "[i32]", "[3, 8, 10]", "len 3")],
+          { o: "totals = [3, 8, 10]" }),
+        S(24, [f("main", [twText, v("body", "Vec<&str>", "dropped"), twSizes, v("totals", "Vec<i32>", "dropped")])], [TW_TEXT, twBodyHeap("[\"alpha\", \"beta\"]", "freed"), hp("h2", "[i32]", "[3, 8, 10]", "len 3", "freed")],
+          { n: "Both Vecs free their buffers. The literal stays in static memory." }),
+      ],
+    },
+    {
+      id: "lost", name: "Lost item",
+      code: `fn main() {
+    let nums = [1, 2, 3, 10, 4, 5];
+    let mut it = nums.iter();
+    let small: Vec<i32> = it
+        .by_ref()
+        .take_while(|&&n| {
+            println!("take? {n}");
+            n < 5
+        })
+        .copied()
+        .collect();
+    println!("small = {small:?}");
+    let rest: Vec<i32> = it.copied().collect();
+    println!("rest = {rest:?}");
+}`,
+      err: {
+        kind: "note", lines: [6, 13],
+        text: `note: "rest = [4, 5]": the 10 is in neither Vec.
+      take_while had to call next() to get the 10 before it could test it.
+      When the test fails, take_while drops that item: it can't put it back.`,
+      },
+      steps: [
+        S(2, [f("main", [twNums])], [],
+          { n: "Six `i32`s in an array on the stack. The plan: take the small numbers first, then handle the rest." }),
+        S(3, [f("main", [twNums, twIt("→ nums[0]")])], [],
+          { n: "`it` is a slice iterator: a pointer to the next item and one to the end." }),
+        S(5, [f("main", [twNums, twIt("→ nums[0] · lent out")])], [],
+          { n: "`by_ref()` lends `&mut it` to the chain, so `it` can be used again after `collect`." }),
+        S(7, [f("main", [twNums, twIt("→ nums[1]")]), f("take_while |&&n|", [v("n", "i32", "val", "1")])], [],
+          { o: "take? 1", n: "`take_while` calls `it.next()`, which moves `it` past the 1, then tests it." }),
+        S(7, [f("main", [twNums, twIt("→ nums[2]")]), f("take_while |&&n|", [v("n", "i32", "val", "2")])], [],
+          { o: "take? 2" }),
+        S(7, [f("main", [twNums, twIt("→ nums[3]")]), f("take_while |&&n|", [v("n", "i32", "val", "3")])], [],
+          { o: "take? 3" }),
+        S(7, [f("main", [twNums, twIt("→ nums[4]")]), f("take_while |&&n|", [v("n", "i32", "val", "10")])], [],
+          { o: "take? 10", n: "To test the 10, `take_while` had to pull it out first. `it` already points past it, at the 4." }),
+        S(8, [f("main", [twNums, twIt("→ nums[4]")]), f("take_while |&&n|", [v("n", "i32", "bad", "10 (dropped)")])], [],
+          { n: "`10 < 5` is `false`. `take_while` ends the iteration and throws the 10 away. There's no way to push it back into `it`." }),
+        S(12, [f("main", [twNums, twIt("→ nums[4]"), v("small", "Vec<i32>", "own", null, "h1")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3")],
+          { o: "small = [1, 2, 3]" }),
+        S(13, [f("main", [twNums, twIt("→ end"), v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
+          { n: "`it` carries on from where it is: the 4. The 10 was consumed by the first chain and is in neither Vec." }),
+        S(14, [f("main", [twNums, twIt("→ end"), v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
+          { o: "rest = [4, 5]", n: "Fix: `let mut it = nums.iter().peekable();` then `while let Some(n) = it.next_if(|&&n| n < 5)`. `next_if` only takes an item when the test passes, so the 10 stays for later." }),
+        S(15, [f("main", [twNums, v("it", "slice::Iter<i32>", "dropped"), v("small", "Vec<i32>", "dropped"), v("rest", "Vec<i32>", "dropped")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3", "freed"), hp("h2", "[i32]", "[4, 5]", "len 2", "freed")]),
+      ],
+    },
+  ],
+});
+}

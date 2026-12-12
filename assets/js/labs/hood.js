@@ -1689,3 +1689,93 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ byte-order */
+const boX = v("x", "u32", "val", "0x12345678 (one number, 4 bytes)");
+const boLe = v("le", "[u8; 4]", "val", "78 56 34 12");
+const boBe = v("be", "[u8; 4]", "val", "12 34 56 78");
+const boPacket = v("packet", "[u8; 7]", "val", "00 05 68 65 6c 6c 6f");
+
+RF.lab({
+  id: "byte-order", cat: "hood", title: "Byte order: to_le_bytes, to_be_bytes and from_be_bytes",
+  q: "What does `0x12345678u32.to_le_bytes()` return?",
+  opts: ["`[0x12, 0x34, 0x56, 0x78]`: the bytes as you read the number", "`[0x78, 0x56, 0x34, 0x12]`: lowest byte first", "It depends on the CPU the program runs on"],
+  ans: 1,
+  why: "`le` means little-endian: least significant byte first. The lowest byte of `0x12345678` is `0x78`, so it comes first. `to_be_bytes` gives the reading order, `[0x12, 0x34, 0x56, 0x78]`. Both are fixed by their names, on every machine. Only `to_ne_bytes` (native endian) depends on the CPU.",
+  key: "A number has no byte order until you turn it into bytes. Pick it explicitly with `to_le_bytes`/`to_be_bytes`, and read with the matching `from_le_bytes`/`from_be_bytes`.",
+  explain: `<p>A <code>u32</code> is 4 bytes, and something has to decide which one goes first. <b>Big-endian</b> puts the most significant byte first, the order you write the number: <code>12 34 56 78</code>. <b>Little-endian</b> puts the least significant byte first: <code>78 56 34 12</code>. x86 and most ARM CPUs store numbers little-endian in memory. Network protocols and many file formats use big-endian.</p>
+<ul><li><code>x.to_le_bytes()</code> / <code>x.to_be_bytes()</code> give a <code>[u8; N]</code> in the order the name says, whatever the CPU.</li><li><code>u32::from_le_bytes(arr)</code> / <code>from_be_bytes(arr)</code> go back. The array must have exactly the right length: <code>[u8; 4]</code> for <code>u32</code>, <code>[u8; 2]</code> for <code>u16</code>.</li><li><code>to_ne_bytes</code> uses the CPU's own order. Its output differs between machines, so avoid it for anything you send or save.</li></ul>
+<p>A common use: a packet starts with a 2-byte big-endian length, then the body. <code>u16::from_be_bytes([b[0], b[1]])</code> reads it. Everything here lives in stack arrays: no heap involved. The <b>Wrong order</b> variant reads the same two bytes as little-endian and gets 1280 instead of 5.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let x: u32 = 0x12345678;
+    let le = x.to_le_bytes();
+    let be = x.to_be_bytes();
+    println!("le = {le:02x?}");
+    println!("be = {be:02x?}");
+    let back = u32::from_be_bytes(be);
+    println!("back = {back:#x}, same: {}", back == x);
+    let packet = [0x00, 0x05, b'h', b'e', b'l', b'l', b'o'];
+    let len = u16::from_be_bytes([packet[0], packet[1]]) as usize;
+    let body = &packet[2..2 + len];
+    println!("len = {len}, body = {}", std::str::from_utf8(body).unwrap());
+}`,
+      steps: [
+        S(2, [f("main", [boX])], [],
+          { n: "Four bytes: `12`, `34`, `56`, `78`, with `12` the most significant. How they sit in RAM is up to the CPU (x86 and ARM store `78` first), and Rust lets you ignore that." }),
+        S(3, [f("main", [boX, boLe])], [],
+          { n: "`to_le_bytes`: least significant byte first. `0x78` is the lowest byte, so the array starts with it." }),
+        S(4, [f("main", [boX, boLe, boBe])], [],
+          { n: "`to_be_bytes`: most significant byte first, the same order you read `0x12345678`." }),
+        S(5, [f("main", [boX, boLe, boBe])], [], { o: "le = [78, 56, 34, 12]", n: "`{:02x?}` prints each byte in hex, padded to two digits." }),
+        S(6, [f("main", [boX, boLe, boBe])], [], { o: "be = [12, 34, 56, 78]" }),
+        S(7, [f("main", [boX, boLe, boBe, v("back", "u32", "val", "0x12345678")])], [],
+          { n: "`from_be_bytes` reads the array back with the same rule, so the round trip gives the original number." }),
+        S(8, [f("main", [boX, boLe, boBe, v("back", "u32", "val", "0x12345678")])], [], { o: "back = 0x12345678, same: true" }),
+        S(9, [f("main", [boX, boLe, boBe, boPacket])], [],
+          { n: "A tiny packet: 2 bytes of length, then the body. `00 05` is the length 5, big-endian. `68 65 6c 6c 6f` is `hello` in ASCII." }),
+        S(10, [f("main", [boX, boLe, boBe, boPacket, v("len", "usize", "val", "5 (from 00 05)")])], [],
+          { n: "`from_be_bytes` needs a `[u8; 2]`, so we build one from the first two bytes. `0x00 * 256 + 0x05` = 5." }),
+        S(11, [f("main", [boX, boLe, boBe, boPacket, v("len", "usize", "val", "5 (from 00 05)"), v("body", "&[u8]", "ref", "68 65 6c 6c 6f", "@packet")])], [],
+          { n: "`body` borrows bytes 2 to 6 of `packet`. Nothing is copied." }),
+        S(12, [f("main", [boX, boLe, boBe, boPacket, v("len", "usize", "val", "5 (from 00 05)"), v("body", "&[u8]", "ref", "68 65 6c 6c 6f", "@packet")])], [],
+          { o: "len = 5, body = hello" }),
+      ],
+    },
+    {
+      id: "wrong", name: "Wrong order",
+      code: `fn main() {
+    let packet = [0x00, 0x05, b'h', b'e', b'l', b'l', b'o'];
+    println!("prefix = {:02x?}", &packet[..2]);
+    let right = u16::from_be_bytes([packet[0], packet[1]]);
+    let wrong = u16::from_le_bytes([packet[0], packet[1]]);
+    println!("from_be_bytes: {right}");
+    println!("from_le_bytes: {wrong} = {wrong:#06x}");
+    println!("body has {} bytes, fits: {}", packet.len() - 2, (wrong as usize) <= packet.len() - 2);
+}`,
+      err: {
+        kind: "note", lines: [5, 7],
+        text: `note: "from_le_bytes: 1280": the same two bytes 00 05, read in the other order.
+      Little-endian treats 05 as the high byte: 0x0500 = 5 * 256 = 1280.
+      Nothing fails: both orders are valid u16s. Only the protocol says which one is right.`,
+      },
+      steps: [
+        S(2, [f("main", [boPacket])], [],
+          { n: "The same packet: length `00 05`, big-endian, then `hello`." }),
+        S(3, [f("main", [boPacket])], [], { o: "prefix = [00, 05]" }),
+        S(4, [f("main", [boPacket, v("right", "u16", "val", "5 = 0x0005")])], [],
+          { n: "Big-endian: the first byte is the high byte. 0 * 256 + 5 = 5." }),
+        S(5, [f("main", [boPacket, v("right", "u16", "val", "5 = 0x0005"), v("wrong", "u16", "bad", "1280 = 0x0500")])], [],
+          { n: "Little-endian: the first byte is the *low* byte. `00` is low, `05` is high: 5 * 256 + 0 = 1280. Same bytes, different number." }),
+        S(6, [f("main", [boPacket, v("right", "u16", "val", "5 = 0x0005"), v("wrong", "u16", "bad", "1280 = 0x0500")])], [], { o: "from_be_bytes: 5" }),
+        S(7, [f("main", [boPacket, v("right", "u16", "val", "5 = 0x0005"), v("wrong", "u16", "bad", "1280 = 0x0500")])], [], { o: "from_le_bytes: 1280 = 0x0500" }),
+        S(8, [f("main", [boPacket, v("right", "u16", "val", "5 = 0x0005"), v("wrong", "u16", "bad", "1280 = 0x0500")])], [],
+          { o: "body has 5 bytes, fits: false", n: "The compiler can't catch this: both calls are fine. With the wrong order, `&packet[2..2 + wrong]` would panic, or with a bigger buffer, quietly read 1280 bytes of the wrong data. Match the order the format specifies." }),
+      ],
+    },
+  ],
+});
+}

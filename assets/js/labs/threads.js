@@ -60,7 +60,7 @@ fn main() {
     println!("main done");
 }`,
       err: {
-        kind: "note", lines: [5],
+        kind: "note", status: "EXITED 0 · threads cut off", lines: [5],
         text: `note: the process exited while thread #1 was still running.
       "worker 2" and "worker 3" were never printed in this run.
       Output varies between runs; nothing guarantees the thread gets to run at all.`,
@@ -1968,6 +1968,104 @@ fn main() {
           { n: "Indexing `data[..3]` inside the closure means it captures `&mut data`: the whole `Vec`, not just three elements. The scope keeps that borrow alive until the thread is joined." }),
         S(9, [pcM("run", 9, [pcData("mut")]), pcT(1, "ready", null, [v("data", "&mut Vec<i32>", "mut", null, "@main.data")]), pcT(2, "ready", null, [v("data", "&mut Vec<i32>", "bad", "second &mut", "@main.data")])], [pcHeap("[1, 2, 3, 4, 5, 6]")],
           { n: "The second closure also needs `&mut data`. The borrow checker doesn't compare `..3` with `3..`: it only sees two `&mut` to the same `Vec` at once, so it rejects the program (E0499)." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ acquire-release */
+const arM = (st, l, vars = []) => f("main", vars, { st, l });
+const arT = (st, l, vars = []) => f("thread #1", vars, { st, l });
+const arH = () => v("consumer", "JoinHandle<()>", "own", "thread #1");
+const arStatics = (data, ready) => [
+  hp("s1", "static DATA: AtomicU64", data, "static memory · never freed"),
+  hp("s2", "static READY: AtomicBool", ready, "static memory · never freed"),
+];
+const arCode = (store, load) => `use std::hint;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+
+static DATA: AtomicU64 = AtomicU64::new(0);
+static READY: AtomicBool = AtomicBool::new(false);
+
+fn main() {
+    let consumer = thread::spawn(|| {
+        while !READY.load(Ordering::${load}) {
+            hint::spin_loop();
+        }
+        let d = DATA.load(Ordering::Relaxed);
+        println!("consumer sees DATA = {d}");
+    });
+    DATA.store(42, Ordering::Relaxed);
+    READY.store(true, Ordering::${store});
+    consumer.join().unwrap();
+    println!("main: done");
+}`;
+RF.lab({
+  id: "acquire-release", cat: "threads", kind: "threads", title: "Acquire and Release: publishing data with an atomic flag",
+  q: "`main` stores 42 in `DATA`, then `READY.store(true, Release)`. A thread loops until `READY.load(Acquire)` is `true`, then reads `DATA`. What can it see?",
+  opts: ["0 or 42, depending on timing", "Always 42: the Acquire load that sees `true` also sees everything written before the Release store", "Always 42, but only because `DATA` is an atomic too"],
+  ans: 1,
+  why: "A Release store and an Acquire load that reads its value pair up. Everything `main` wrote before the Release store happens-before everything the consumer does after the Acquire load, so `DATA = 42` is guaranteed to be visible. `DATA` being atomic only means the read isn't a data race: on its own, a Relaxed atomic promises nothing about order.",
+  key: "Publish with `store(.., Release)`, read with `load(Acquire)`. Once the load sees the flag, it also sees every write made before the store.",
+  explain: `<p>The <b>Atomics without a lock</b> lab used <code>Ordering::Relaxed</code> for a counter, which is fine when you only read it after <code>join()</code>. Here an atomic <i>guards other data</i>: <code>READY</code> says "<code>DATA</code> is filled in". That needs ordering, because both the compiler and the CPU may reorder independent memory operations.</p>
+<ul><li><b>Release</b> on a store: no read or write before it in this thread may be moved after it. The store "publishes" those earlier writes.</li><li><b>Acquire</b> on a load: no read or write after it may be moved before it. If it reads the value a Release store wrote, the two <i>synchronise</i>.</li></ul>
+<p>Synchronising creates a <b>happens-before</b> edge: line 16 happens before line 17 (same thread), 17 synchronises with the load on line 10, and 10 happens before 13. So line 13 must see 42. That's the same guarantee a <code>Mutex</code> gives you: <code>unlock</code> is a Release, <code>lock</code> is an Acquire.</p>
+<p>The <b>All Relaxed</b> variant prints the same thing, but only by luck. A checker can't show a missing ordering: the bug appears on some runs, some compilers and some CPUs, which is why you have to get it right on paper. <code>hint::spin_loop()</code> just tells the CPU it's in a busy-wait. Real code that waits longer should block instead (<code>Condvar</code>, channels, <code>thread::park</code>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Release / Acquire",
+      code: arCode("Release", "Acquire"),
+      steps: [
+        S(9, [arM("run", 9, [arH()]), arT("ready", null)], arStatics("0", "false"),
+          { n: "Two statics in static memory, both starting empty. `main` spawns the consumer. The closure uses only statics, so it borrows nothing from `main`." }),
+        S(10, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("0", "false"),
+          { n: "The consumer spins: `READY.load(Acquire)` keeps reading `false`, and `hint::spin_loop()` tells the CPU it's in a busy-wait." }),
+        S(16, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("42", "false"),
+          { n: "`main` writes 42 into `DATA` with `Relaxed`. On its own, that store promises nothing about when another thread sees it, or in what order with other stores." }),
+        S(17, [arM("run", 17, [arH()]), arT("run", 10)], arStatics("42", "true · Release"),
+          { n: "The Release store sets the flag. Release means: every write this thread made before this line (`DATA = 42`) is published together with `READY = true`. Nothing earlier may be moved after it." }),
+        S(10, [arM("block", 18, [arH()]), arT("run", 10)], arStatics("42", "true · Release"),
+          { n: "The consumer's Acquire load reads `true`, the value the Release store wrote. The two synchronise: line 16 happens-before line 17, which happens-before everything after this load." }),
+        S(13, [arM("block", 18, [arH()]), arT("run", 13, [v("d", "u64", "val", "42")])], arStatics("42", "true · Release"),
+          { n: "So this read must see 42. It can't see the old 0: Acquire stops the CPU and compiler from moving the `DATA` load above the `READY` load." }),
+        S(14, [arM("block", 18, [arH()]), arT("run", 14, [v("d", "u64", "val", "42")])], arStatics("42", "true · Release"),
+          { o: "consumer sees DATA = 42" }),
+        S(18, [arM("run", 18, [v("consumer", "JoinHandle<()>", "moved", "joined")]), arT("done", null)], arStatics("42", "true · Release"),
+          { n: "`join()` waits for the thread. It also synchronises, so `main` could read `DATA` here with `Relaxed` and see 42 too." }),
+        S(19, [arM("run", 19, [v("consumer", "JoinHandle<()>", "moved", "joined")]), arT("done", null)], arStatics("42", "true · Release"),
+          { o: "main: done" }),
+      ],
+    },
+    {
+      id: "relaxed", name: "All Relaxed",
+      code: arCode("Relaxed", "Relaxed"),
+      err: {
+        kind: "note", lines: [10, 17],
+        text: `ℹ compiles, runs and prints 42 here, but nothing guarantees it.
+   with Relaxed on both sides of READY, seeing true says nothing about DATA.
+   the compiler or the CPU may make DATA = 42 visible after READY = true,
+   so another run, compiler or CPU (ARM, for example) may print DATA = 0.
+   fix: READY.store(true, Release) on line 17 and READY.load(Acquire) on line 10.`,
+      },
+      steps: [
+        S(9, [arM("run", 9, [arH()]), arT("ready", null)], arStatics("0", "false"),
+          { n: "Same program, but every ordering is `Relaxed`. It compiles: orderings are a promise about other threads, and the compiler can't check them." }),
+        S(10, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("0", "false"),
+          { n: "The consumer spins on a Relaxed load. Relaxed still guarantees it eventually sees `true`, but nothing about other memory." }),
+        S(16, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("42", "false"),
+          { n: "`DATA = 42`, Relaxed." }),
+        S(17, [arM("run", 17, [arH()]), arT("run", 10)], arStatics("42", "true · Relaxed"),
+          { n: "`READY = true`, also Relaxed. Without Release, the compiler or CPU is allowed to make this store visible to other threads before the `DATA` store. The two lines are independent as far as they know." }),
+        S(13, [arM("block", 18, [arH()]), arT("run", 13, [v("d", "u64", "bad", "42 this run · 0 allowed")])], arStatics("42", "true · Relaxed"),
+          { n: "The consumer saw `READY == true`, but with no Acquire/Release pair there is no happens-before edge to line 16. Reading 0 here is a legal outcome. On x86 the hardware happens to keep stores in order, and here the store landed long before the read, so we got 42." }),
+        S(14, [arM("block", 18, [arH()]), arT("run", 14, [v("d", "u64", "bad", "42 this run · 0 allowed")])], arStatics("42", "true · Relaxed"),
+          { o: "consumer sees DATA = 42", n: "Correct output, wrong program. Tests can pass for years and then fail on a different CPU or after a compiler upgrade." }),
+        S(18, [arM("run", 18, [v("consumer", "JoinHandle<()>", "moved", "joined")]), arT("done", null)], arStatics("42", "true · Relaxed")),
+        S(19, [arM("run", 19, [v("consumer", "JoinHandle<()>", "moved", "joined")]), arT("done", null)], arStatics("42", "true · Relaxed"),
+          { o: "main: done" }),
       ],
     },
   ],

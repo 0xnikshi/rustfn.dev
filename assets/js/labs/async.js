@@ -936,7 +936,7 @@ async fn main() {
     println!("main done");
 }`,
       err: {
-        kind: "note", lines: [18],
+        kind: "note", status: "EXITED 0 · tasks cancelled", lines: [18],
         text: `note: "task 1 woke up" and "task 3 woke up" never print.
       drop(set) aborts every task still in the set. They were sleeping at line 5,
       and they are cancelled right there. main waits 50 ms afterwards: nothing wakes.`,
@@ -1700,6 +1700,108 @@ async fn main() {
           { n: "Job 3 finds 0 permits, so `acquire().await` returns `Pending` and `main` is queued as a waiter." }),
         S(8, [smMain("wait", 8, [v("sem", "Semaphore", "own", "0 free · 1 waiting"), v("held", "Vec<SemaphorePermit>", "bad", "[job 1, job 2]", "@sem"), v("permit", "SemaphorePermit", "uninit", "waiting")])], [],
           { n: "Only dropping a permit in `held` would wake it, and `held` belongs to the very task that is waiting. Nothing else is running, so the runtime sits idle and line 12 never runs." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ async-move */
+const amT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const amName = (s = "own") => v("name", "String", s, s === "moved" ? "moved → name_len" : null, s === "moved" ? undefined : "h1");
+const amBuf = (s = "live") => hp("h1", "heap bytes", '"ferris"', "len 6 · cap 6", s);
+const amBorrow = () => v("name", "&String", "ref", null, "@name");
+const amHead = `use std::future::Future;
+
+fn name_len(name: String) -> impl Future<Output = usize> {
+`;
+const amTail = `}
+
+#[tokio::main]
+async fn main() {
+    let name = String::from("ferris");
+    let greet = async {
+        println!("hello, {name}");
+    };
+    let bye = async {
+        println!("bye, {name}");
+    };
+    tokio::join!(greet, bye);
+    println!("main still owns {name}");
+    let fut = name_len(name);
+    println!("len = {}", fut.await);
+}`;
+RF.lab({
+  id: "async-move", cat: "async", kind: "async", title: "async blocks: borrowing vs async move",
+  q: "`fn name_len(name: String) -> impl Future<Output = usize>` returns `async { name.len() }`. Does it compile?",
+  opts: ["Yes: the future runs right away, while `name` is still alive", "No: the block borrows `name`, but the future outlives the function that owns it. `async move` fixes it", "Yes, `async` blocks always take ownership of what they use"],
+  ans: 1,
+  why: "An `async` block doesn't run when it's created. It captures what it uses, like a closure: by reference unless you write `move`. `name` is dropped when `name_len` returns, but the future it returns is polled later, so a borrow of `name` would dangle.",
+  key: "A future that only lives inside the current function (`join!`, a direct `.await`) can borrow locals. A future that leaves the function needs `async move` so it owns them.",
+  explain: `<p>An <code>async { }</code> block is a value: a future that holds whatever it captured. Without <code>move</code> it captures by reference, so <code>greet</code> and <code>bye</code> each hold a <code>&amp;String</code> pointing at <code>main</code>'s <code>name</code>. That's fine, because <code>tokio::join!</code> polls them right there in <code>main</code> and finishes before the next line. The borrows end before <code>name</code> is used again.</p>
+<p><code>name_len</code> is different. It owns <code>name</code>, and the future it returns is awaited <i>after</i> it returns. With <code>async move</code> the future takes the <code>String</code> itself and drops it when it completes. Without <code>move</code> (the <b>Borrows</b> variant), rustc reports E0373, the same error as a closure returned by reference.</p>
+<p>This is the cousin of <b>tokio::spawn needs 'static</b>: there the runtime decides when the future runs, here the caller does. Either way, if the future can outlive the function, it must own its data. <code>async fn name_len(name: String) -&gt; usize</code> would also work: an <code>async fn</code> always moves its arguments into its future.</p>`,
+  variants: [
+    {
+      id: "works", name: "Borrow + async move",
+      code: amHead + `    async move { name.len() }
+` + amTail,
+      steps: [
+        S(9, [amT("main task", "run", 9, [amName()])], [amBuf()]),
+        S(10, [amT("main task", "run", 10, [amName(), v("greet", "impl Future", "own", "not started")]), amT("greet", "pending", null, [amBorrow()])], [amBuf()],
+          { n: "Creating `greet` runs nothing. The block captures `&name`, because it only needs to read it and there's no `move`." }),
+        S(13, [amT("main task", "run", 13, [amName(), v("greet", "impl Future", "own", "not started"), v("bye", "impl Future", "own", "not started")]),
+          amT("greet", "pending", null, [amBorrow()]), amT("bye", "pending", null, [amBorrow()])], [amBuf()],
+          { n: "A second future, a second shared borrow. Two `&String` at once is fine." }),
+        S(11, [amT("main task", "wait", 16, [amName(), v("greet", "impl Future", "moved", "→ join!"), v("bye", "impl Future", "moved", "→ join!")]),
+          amT("greet", "run", 11, [amBorrow()]), amT("bye", "pending", null, [amBorrow()])], [amBuf()],
+          { o: "hello, ferris", n: "`join!` polls `greet` first, inside `main`'s own task. `main` can't move past line 16 until both futures are done, so `name` outlives the borrows." }),
+        S(14, [amT("main task", "wait", 16, [amName(), v("greet", "impl Future", "moved", "→ join!"), v("bye", "impl Future", "moved", "→ join!")]),
+          amT("greet", "ready", null), amT("bye", "run", 14, [amBorrow()])], [amBuf()],
+          { o: "bye, ferris" }),
+        S(17, [amT("main task", "run", 17, [amName()]), amT("greet", "ready", null), amT("bye", "ready", null)], [amBuf()],
+          { o: "main still owns ferris", n: "`join!` consumed both futures, and their borrows ended with them. `main` still owns `name`." }),
+        S(4, [amT("main task", "run", 18, [amName("moved"), v("fut", "impl Future", "own", "not started")]), amT("name_len future", "pending", null, [v("name", "String", "own", null, "h1")])], [amBuf()],
+          { n: "`name` moves into `name_len`, and `async move` moves it on into the future. `name_len` returns at once: its body only built the future. The `String` now lives inside `fut`, so nothing dangles." }),
+        S(4, [amT("main task", "wait", 19, [amName("moved"), v("fut", "impl Future", "moved", "awaited")]), amT("name_len future", "run", 4, [v("name", "String", "own", null, "h1")])], [amBuf()],
+          { n: "Only at `.await` does the block run and compute `name.len()`, which is 6." }),
+        S(19, [amT("main task", "run", 19, [amName("moved"), v("fut", "impl Future", "moved", "awaited")]), amT("name_len future", "ready", null, [v("name", "String", "dropped")])], [amBuf("freed")],
+          { o: "len = 6", n: "The future finished and dropped the `String` it owned, freeing the heap buffer." }),
+        S(20, [amT("main task", "done", null, [amName("moved")]), amT("name_len future", "ready", null)], []),
+      ],
+    },
+    {
+      id: "broken", name: "Borrows",
+      code: amHead + `    async { name.len() }
+` + amTail,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0373]: async block may outlive the current function, but it borrows \`name\`, which is owned by the current function
+ --> src/main.rs:4:5
+  |
+4 |     async { name.len() }
+  |     ^^^^^   ---- \`name\` is borrowed here
+  |     |
+  |     may outlive borrowed value \`name\`
+  |
+note: async block is returned here
+ --> src/main.rs:4:5
+  |
+4 |     async { name.len() }
+  |     ^^^^^^^^^^^^^^^^^^^^
+help: to force the async block to take ownership of \`name\` (and any other referenced variables), use the \`move\` keyword
+  |
+4 |     async move { name.len() }
+  |           ++++`,
+      },
+      steps: [
+        S(4, [amT("main task", "wait", 18, [amName("moved")]), f("name_len", [v("name", "String", "own", null, "h1")]),
+          amT("name_len future", "pending", null, [v("name", "&String", "ref", null, "@name_len.name")])], [amBuf()],
+          { n: "Without `move`, the block captures `&name`: a borrow of `name_len`'s own parameter. Then the function returns the future." }),
+        S(5, [amT("main task", "wait", 18, [amName("moved"), v("fut", "impl Future", "bad", "not started")]), f("name_len", [v("name", "String", "dropped")]),
+          amT("name_len future", "pending", null, [v("name", "&String", "bad", "dangling", "@name_len.name")])], [amBuf("freed")],
+          { n: "When `name_len` returns, `name` is dropped and its buffer freed. The future hasn't run yet, and its `&String` would point at nothing. rustc rejects it and suggests `async move`." }),
       ],
     },
   ],
