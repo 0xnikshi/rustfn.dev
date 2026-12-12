@@ -330,11 +330,11 @@ fn main() {
           { n: "`n.get()` copies 5 out, and `n.set(6)` copies 6 in. Both take `&self`, and no reference to the inner `i32` ever exists." }),
         S(11, [f("main", [v("n", "Cell<i32>", "own", "Cell(6)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
           { n: "`bump` returns. The change is visible through `n`, `a` and `b`, because they all point at the same cell." }),
-        S(12, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
-          { n: "Same thing through `b`: copy 6 out, multiply, copy 60 in. Nothing is checked at runtime, because there's nothing that could conflict." }),
-        S(13, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "ref", null, "@n"), v("b", "&Cell<i32>", "ref", null, "@n")])], [], { o: "60" }),
+        S(12, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "end", "borrow over"), v("b", "&Cell<i32>", "ref", null, "@n")])], [],
+          { n: "`a` isn't used again, so its borrow is over. Same thing through `b`: copy 6 out, multiply, copy 60 in. Nothing is checked at runtime, because there's nothing that could conflict." }),
+        S(13, [f("main", [v("n", "Cell<i32>", "own", "Cell(60)"), v("a", "&Cell<i32>", "end", "borrow over"), v("b", "&Cell<i32>", "end", "borrow over")])], [], { o: "60" }),
         S(14, [f("main", [v("n", "Cell<i32>", "dropped"), v("a", "&Cell<i32>", "end"), v("b", "&Cell<i32>", "end")])], [],
-          { n: "The references end and `n` is popped off the stack." }),
+          { n: "`n` is popped off the stack. Both references were already finished." }),
       ],
     },
     {
@@ -544,11 +544,11 @@ fn main() {
           { n: "`pop` takes the head box. Inside `map`, `n` owns node 2." }),
         S(18, [f("main", [LL_S("h1")]), f("pop", [LL_SELF(), v("n", "Box<Node>", "own", "{ val: 2, next: <moved> }", "h2")])], [LL_N1(), hp("h2", "Node", "{ val: 2, next: <moved> }", "16 bytes")],
           { n: "`self.head = n.next` moves the link to node 1 back into the stack. Moving a field out of a `Box` you own is allowed." }),
-        S(28, [f("main", [LL_S("h1")])], [LL_N1(), LL_N2("freed")],
+        S(28, [f("main", [LL_S("h1")])], [LL_N1(), hp("h2", "Node", "{ val: 2, next: <moved> }", "16 bytes", "freed")],
           { o: "Some(2)", n: "The closure returned `n.val`, then dropped `n`, freeing node 2." }),
         S(18, [f("main", [LL_S()]), f("pop", [LL_SELF(), v("n", "Box<Node>", "own", "{ val: 1, next: <moved> }", "h1")])], [hp("h1", "Node", "{ val: 1, next: <moved> }", "16 bytes")],
           { n: "Node 1's `next` is `None`, so `s.head` becomes `None` again." }),
-        S(29, [f("main", [LL_S()])], [LL_N1("freed")],
+        S(29, [f("main", [LL_S()])], [hp("h1", "Node", "{ val: 1, next: <moved> }", "16 bytes", "freed")],
           { o: "Some(1)" }),
         S(17, [f("main", [LL_S()]), f("pop", [LL_SELF()])], [],
           { n: "`take()` returns `None`, so `map` never calls the closure and `pop` returns `None`." }),
@@ -758,9 +758,9 @@ const CB_VT1 = hp("vt1", "vtable", "closure#1 as FnMut", "static · call_mut, dr
 const CB_VT2 = hp("vt2", "vtable", "closure#2 as FnMut", "static · call_mut, drop, size 8");
 const CB_C1 = (count, st = "live") => hp("c1", "closure#1 env", `{ count: ${count} }`, "4 bytes · a copy of count, moved in", st);
 const CB_C2 = (st = "live") => hp("c2", "closure#2 env", "{ sink: ● }", "8 bytes · an Rc moved in", st, "r1");
-const CB_HB = (n, st = "live") => hp("hb", `[Box<dyn FnMut(&str)>; ${n}]`, n === 1 ? "[(●, ●)]" : "[(●, ●), (●, ●)]", `len ${n} · 16 bytes per fat pointer`, st, n === 1 ? "c1 vt1" : "c1 vt1 c2 vt2");
+const CB_HB = (n, st = "live") => hp("hb", "[Box<dyn FnMut(&str)>; 4]", n === 1 ? "[(●, ●), _, _, _]" : "[(●, ●), (●, ●), _, _]", `len ${n} · cap 4 · 16 bytes per fat pointer`, st, n === 1 ? "c1 vt1" : "c1 vt1 c2 vt2");
 const CB_R1 = (strong, items, st = "live") => hp("r1", "RcBox<RefCell<Vec<String>>>", items ? `Vec { len ${items} }` : "Vec { len 0 } · no buffer yet", `strong ${strong} · weak 0`, st, items ? "l1" : undefined);
-const CB_L1 = (n, st = "live") => hp("l1", `[String; ${n}]`, n === 1 ? "[●]" : "[●, ●]", `len ${n} · Vec<String> buffer`, st, n === 1 ? "t1" : "t1 t2");
+const CB_L1 = (n, st = "live") => hp("l1", "[String; 4]", n === 1 ? "[●, _, _, _]" : "[●, ●, _, _]", `len ${n} · cap 4 · Vec<String> buffer`, st, n === 1 ? "t1" : "t1 t2");
 const CB_T1 = (st = "live") => hp("t1", "heap bytes", '"start"', "len 5 · cap 5", st);
 const CB_T2 = (st = "live") => hp("t2", "heap bytes", '"stop"', "len 4 · cap 4", st);
 const CB_MAIN = (bus, count, sink, extra = []) => f("main", [
@@ -812,7 +812,7 @@ fn main() {
         S(10, [f("Bus::on", [v("self", "&mut Bus", "mut", null, "@main.bus"), v("h", "Box<dyn FnMut(&str)>", "own", "(env ●, vtable ●)", "c1 vt1")]), CB_MAIN("handlers: len 0", "0")], [CB_C1(0), CB_VT1, CB_R1(1, 0)],
           { n: "`move` copies `count` into the closure. `Box::new` puts that 4-byte environment on the heap, and the coercion to `dyn FnMut` pairs it with a vtable for this closure type." }),
         S(26, [CB_MAIN("handlers: len 1", "0")], [CB_HB(1), CB_C1(0), CB_VT1, CB_R1(1, 0)],
-          { n: "The box now sits in the `Vec`. `main`'s own `count` is still 0: the closure has its own copy." }),
+          { n: "The box now sits in the `Vec`. The first push allocates room for 4 handlers. `main`'s own `count` is still 0: the closure has its own copy." }),
         S(27, [CB_MAIN("handlers: len 1", "0", "rc")], [CB_HB(1), CB_C1(0), CB_VT1, CB_R1(2, 0)],
           { n: "`sink` is a second handle to the same log: strong count 2." }),
         S(28, [CB_MAIN("handlers: len 2", "0", "moved")], CB_FULL(0, 2, 0),
@@ -956,13 +956,13 @@ ${igLoop}`,
           { n: "`a` gets its first child, so its children list allocates. This is `a_node`'s last use: the exclusive borrow ends here." }),
         S(26, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("a_node", "&mut Node", "end", "borrow over")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
           { n: "With `a_node` finished, writing `nodes[b]` is fine. `b`'s parent is now 1." }),
-        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[0]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+        S(28, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("n", "&Node", "ref", "● → nodes[0]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
           { o: "root: parent None, children [1]" }),
-        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[1]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+        S(28, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("n", "&Node", "ref", "● → nodes[1]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
           { o: "a: parent Some(0), children [2]" }),
-        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[2]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+        S(28, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("n", "&Node", "ref", "● → nodes[2]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
           { o: "b: parent Some(1), children []", n: "The tree is now root → a → b, and the parent links agree." }),
-        S(30, [f("main", [v("nodes", "Vec<Node>", "dropped"), ...igIds(3)])], [igBuf(igV6, "freed"), igKids("h2", "[1]", "freed"), igKids("h3", "[2]", "freed")],
+        S(30, [f("main", [v("nodes", "Vec<Node>", "dropped"), ...igIds(3), v("old", "usize", "val", "0")])], [igBuf(igV6, "freed"), igKids("h2", "[1]", "freed"), igKids("h3", "[2]", "freed")],
           { n: "Dropping `nodes` drops each `Node` (freeing its children list) and then the one buffer. The links are only numbers, so a cycle couldn't keep anything alive." }),
       ],
     },

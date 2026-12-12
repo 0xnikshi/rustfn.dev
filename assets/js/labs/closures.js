@@ -233,7 +233,7 @@ RF.lab({
           { o: "visit 3" }),
         S(5, [f("closure", [v("x", "&i32", "ref", null, "h1")]), f("main", [v("v", "Vec<i32>", "own", null, "h1"), v("doubled", "Vec<i32>", "uninit")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3"), hp("h2", "[i32; 3]", "[2, 4, 6]", "len 3 · cap 3")]),
         S(6, [f("main", [v("v", "Vec<i32>", "own", null, "h1"), v("doubled", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3"), hp("h2", "[i32; 3]", "[2, 4, 6]", "len 3 · cap 3")],
-          { n: "The next `next()` returns `None`, so `collect` stops and hands the new Vec to `doubled`. `v` is untouched: `iter()` only borrowed it." }),
+          { n: "The iterator has run out, so `collect` stops and hands the new Vec to `doubled`. `v` is untouched: `iter()` only borrowed it." }),
         S(7, [f("main", [v("v", "Vec<i32>", "own", null, "h1"), v("doubled", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3"), hp("h2", "[i32; 3]", "[2, 4, 6]", "len 3 · cap 3")],
           { o: "[2, 4, 6]" }),
         S(8, [f("main", [v("v", "Vec<i32>", "dropped"), v("doubled", "Vec<i32>", "dropped")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3", "freed"), hp("h2", "[i32; 3]", "[2, 4, 6]", "len 3 · cap 3", "freed")],
@@ -351,7 +351,7 @@ RF.lab({
         S(4, [f("main", [v("v", "Vec<i32>", "own", null, "h2"), v("iter", "slice::Iter<i32>", "bad", "dangling", "h1"), v("x", "&i32", "bad", "dangling", "h1")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "old buffer", "freed"), hp("h2", "[i32; 6]", "[1, 2, 3, 10, _, _]", "len 4 · cap 6")],
           { n: "Hypothetically: the buffer is full, so `push` moves the data to a new allocation. The iterator still points to the freed one." }),
         S(3, [f("main", [v("v", "Vec<i32>", "own", null, "h2"), v("iter", "slice::Iter<i32>", "bad", "dangling", "h1")])], [hp("h1", "[i32; 3]", "[1, 2, 3]", "old buffer", "freed"), hp("h2", "[i32; 6]", "[1, 2, 3, 10, _, _]", "len 4 · cap 6")],
-          { n: "The next iteration would read freed memory. Even without reallocation, the loop would never end, since every pass adds an element. Fix: push into a second Vec and `extend` after the loop." }),
+          { n: "The next iteration would read freed memory. Without a reallocation, the iterator would still only visit the original 3 items, since it fixed its end pointer when it was created. But any `push` might reallocate, so the borrow checker forbids it. Fix: push into a second Vec and `extend` after the loop." }),
       ],
     },
   ],
@@ -747,8 +747,8 @@ const skSort = (fn) => f(fn, [v("self", "&mut [Person]", "mut", null, "@main.peo
 const skHead = () => [
   S(7, [skMain()], skHeap("ab"),
     { n: "The `Vec` buffer holds two `Person` values side by side. Each `name` field is a `String` header pointing to its own bytes." }),
-  S(11, [f("key closure", [v("p", "&Person", "ref", null, "h1"), v("key", "u32", "val", "41")]), skSort("sort_by_key"), skMain()], skHeap("ab"),
-    { n: "`sort_by_key` calls the closure with `&Person` and keeps what it returns. `p.age` is a `u32`, copied out of the element, so the key borrows nothing." }),
+  S(11, [f("key closure", [v("p", "&Person", "ref", null, "h1"), v("key", "u32", "val", "29")]), skSort("sort_by_key"), skMain()], skHeap("ab"),
+    { n: "`sort_by_key` calls the closure with `&Person` and keeps what it returns. The standard sort happens to start with the second element, Bo. `p.age` is a `u32`, copied out of the element, so the key borrows nothing." }),
   S(11, [skMain()], skHeap("ba"),
     { n: "29 sorts before 41, so the two `Person` structs swap places in the buffer. Only the headers move: the name bytes stay where they are, and the arrows follow." }),
   S(12, [skMain()], skHeap("ba"), { o: "Bo Al" }),
@@ -786,8 +786,8 @@ fn main() {
 }`,
       steps: [
         ...skHead(),
-        S(13, [f("compare closure", [v("a", "&Person", "ref", null, "h1"), v("b", "&Person", "ref", null, "h1"), v("result", "Ordering", "val", "Greater")]), skSort("sort_by"), skMain()], skHeap("ba"),
-          { n: "`sort_by` lends the closure two elements at once and only asks for an `Ordering` back. `\"Bo\" > \"Al\"`, so `Greater`. Nothing borrowed leaves the call, so comparing the `String`s in place is fine." }),
+        S(13, [f("compare closure", [v("a", "&Person", "ref", null, "h1"), v("b", "&Person", "ref", null, "h1"), v("result", "Ordering", "val", "Less")]), skSort("sort_by"), skMain()], skHeap("ba"),
+          { n: "`sort_by` lends the closure two elements at once and only asks for an `Ordering` back. Here `a` is Al and `b` is Bo. `\"Al\" < \"Bo\"`, so `Less`. Nothing borrowed leaves the call, so comparing the `String`s in place is fine." }),
         S(13, [skMain()], skHeap("ab"),
           { n: "The structs swap back. No key was stored and nothing was allocated." }),
         S(14, [skMain()], skHeap("ab"), { o: "Al Bo" }),
@@ -826,7 +826,7 @@ fn main() {
       steps: [
         ...skHead().slice(0, 3),
         S(12, [skMain()], skHeap("ba")),
-        S(13, [f("key closure", [v("p", "&'1 Person", "ref", "borrow for this call", "h1"), v("key", "&'2 String", "bad", "outlives p", "h3")]), skSort("sort_by_key"), skMain()], skHeap("ba"),
+        S(13, [f("key closure", [v("p", "&'1 Person", "ref", "borrow for this call", "h1"), v("key", "&'2 String", "bad", "outlives p", "h2")]), skSort("sort_by_key"), skMain()], skHeap("ba"),
           { n: "`'1` is the borrow of one element, for this call only. `'2` is the lifetime inside `K`, fixed for the whole sort. Returning `&p.name` would need `'1` to last as long as `'2`, and it doesn't. There's no error code: this is a plain lifetime error." }),
       ],
     },
@@ -906,7 +906,7 @@ RF.lab({
         S(2, [f("main", [v("words", "Vec<&str>", "own", null, "h1")])], iaH(),
           { n: "`words` owns a heap buffer of three `&str`. Each one points to static text compiled into the program, so the text itself isn't on the heap." }),
         S(3, [iaFold(0), iaMain("next: index 0")], iaH(),
-          { n: "`iter`, `filter_map` and `map` only build nested adapter structs (shown as `chain`). `fold` is the consumer: it sets `acc = 0` and starts calling `next()` on the outer `map`." }),
+          { n: "`iter`, `filter_map` and `map` only build nested adapter structs (shown as `chain`). `fold` is the consumer: it sets `acc = 0` and starts pulling items from the outer `map`. Think of it as calling `next()` again and again, which is what the default `fold` does. The standard library runs these loops internally for speed, but the order is the same." }),
         S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"3"', "h1")]), iaFold(0), iaMain("next: index 0")], iaH(),
           { o: "parse 3", n: "`fold` asks `map`, `map` asks `filter_map`, and `filter_map` takes item 0 from `iter()`. Its closure gets `w` pointing at `\"3\"`." }),
         S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"3"', "h1")]), iaFold(0), iaMain("next: index 1")], iaH(),
@@ -920,7 +920,7 @@ RF.lab({
         S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"x"', "h1")]), iaFold(30), iaMain("next: index 1")], iaH(),
           { o: "parse x" }),
         S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"x"', "h1")]), iaFold(30), iaMain("next: index 2")], iaH(),
-          { n: "`\"x\"` doesn't parse: `None`. `filter_map` drops it and pulls the next word straight away, inside the same `next()` call. `map` and `fold` never see `\"x\"`." }),
+          { n: "`\"x\"` doesn't parse: `None`. `filter_map` drops it and pulls the next word straight away, before anything goes up to `map`. `map` and `fold` never see `\"x\"`." }),
         S(6, [f("filter_map closure", [v("w", "&&str", "ref", '"5"', "h1")]), iaFold(30), iaMain("next: index 2")], iaH(),
           { o: "parse 5" }),
         S(7, [f("filter_map closure", [v("w", "&&str", "ref", '"5"', "h1")]), iaFold(30), iaMain("done")], iaH(),
@@ -930,7 +930,7 @@ RF.lab({
         S(11, [f("fold closure", [v("acc", "i32", "val", "30"), v("n", "i32", "val", "50")]), iaFold(30), iaMain("done")], iaH(),
           { o: "fold 30 + 50 = 80", n: "This time `acc` is 30, the value the closure returned last time." }),
         S(12, [iaFold(80), iaMain("done")], iaH(),
-          { n: "`acc` becomes 80. The next `next()` call reaches the end of `words`, so every layer returns `None`." }),
+          { n: "`acc` becomes 80. The next pull reaches the end of `words`, so the chain runs out and `fold` stops." }),
         S(13, [iaMain(null, "80")], iaH(),
           { n: "`fold` returns its final `acc`, 80, into `total`. The adapter structs are dropped. No intermediate Vec was ever allocated: the only heap buffer is still `words`." }),
         S(14, [iaMain(null, "80")], iaH(),
@@ -1182,14 +1182,14 @@ RF.lab({
 const puWords = (s = "own", to = "h1") => v("words", "Vec<String>", s, null, to);
 const puWBuf = (st = "live") => hp("h1", "[String; 3]", "[● fig, ● banana, ● kiwi]", "len 3 · three 24-byte String headers", st, "h2 h3 h4");
 const puStrs = () => [hp("h2", "heap bytes", '"fig"', "len 3"), hp("h3", "heap bytes", '"banana"', "len 6"), hp("h4", "heap bytes", '"kiwi"', "len 4")];
-const puRefShort = (st = "live") => hp("h5", "[&String; 2]", "[● words[0], ● words[2]]", "len 2", st, "h1");
-const puRefLong = (st = "live") => hp("h6", "[&String; 1]", "[● words[1]]", "len 1", st, "h1");
-const puOwnShort = (st = "live") => hp("h7", "[String; 2]", "[● fig, ● kiwi]", "len 2", st, "h2 h4");
-const puOwnLong = (st = "live") => hp("h8", "[String; 1]", "[● banana]", "len 1", st, "h3");
+const puRefShort = (st = "live") => hp("h5", "[&String; 4]", "[● words[0], ● words[2], _, _]", "len 2 · cap 4", st, "h1");
+const puRefLong = (st = "live") => hp("h6", "[&String; 4]", "[● words[1], _, _, _]", "len 1 · cap 4", st, "h1");
+const puOwnShort = (st = "live") => hp("h7", "[String; 4]", "[● fig, ● kiwi, _, _]", "len 2 · cap 4", st, "h2 h4");
+const puOwnLong = (st = "live") => hp("h8", "[String; 4]", "[● banana, _, _, _]", "len 1 · cap 4", st, "h3");
 const puOwned = () => [v("short", "Vec<String>", "own", null, "h7"), v("long", "Vec<String>", "own", null, "h8")];
 const puPairs = (st = "live") => hp("h9", "[(&str, u32); 3]", '[("ann", 90), ("bob", 72), ("cy", 85)]', "len 3", st);
-const puNames = (st = "live") => hp("h10", "[&str; 3]", '["ann", "bob", "cy"]', "len 3", st);
-const puScores = (st = "live") => hp("h11", "[u32; 3]", "[90, 72, 85]", "len 3", st);
+const puNames = (st = "live") => hp("h10", "[&str; 4]", '["ann", "bob", "cy", _]', "len 3 · cap 4", st);
+const puScores = (st = "live") => hp("h11", "[u32; 4]", "[90, 72, 85, _]", "len 3 · cap 4", st);
 const puUnz = () => [v("names", "Vec<&str>", "own", null, "h10"), v("scores", "Vec<u32>", "own", null, "h11")];
 const puAfter = () => [...puStrs(), puOwnShort(), puOwnLong()];
 
@@ -1302,7 +1302,8 @@ const twTake = (l) => f("take_while |l|", [v("l", "&&str", "ref", l)]);
 const twBuilt = (val) => hp("h1", "[&str]", val, "collect's buffer · slices into text");
 const twScan = (sum, x) => f("scan |sum, &x|", [v("sum", "&mut i32", "mut", sum), v("x", "i32", "val", x)]);
 const twNums = v("nums", "[i32; 6]", "val", "[1, 2, 3, 10, 4, 5]");
-const twIt = (at) => v("it", "slice::Iter<i32>", "mut", at, "@nums");
+const twIt = (at, st = "ref") => v("it", "slice::Iter<i32>", st, at, "@nums");
+const twItMoved = v("it", "slice::Iter<i32>", "moved", "moved → copied()");
 
 RF.lab({
   id: "take-while", cat: "closures", title: "take_while, skip_while and scan: stopping early",
@@ -1410,25 +1411,25 @@ RF.lab({
           { n: "Six `i32`s in an array on the stack. The plan: take the small numbers first, then handle the rest." }),
         S(3, [f("main", [twNums, twIt("→ nums[0]")])], [],
           { n: "`it` is a slice iterator: a pointer to the next item and one to the end." }),
-        S(5, [f("main", [twNums, twIt("→ nums[0] · lent out")])], [],
+        S(5, [f("main", [twNums, twIt("→ nums[0] · lent out", "mut")])], [],
           { n: "`by_ref()` lends `&mut it` to the chain, so `it` can be used again after `collect`." }),
-        S(7, [f("main", [twNums, twIt("→ nums[1]")]), f("take_while |&&n|", [v("n", "i32", "val", "1")])], [],
+        S(7, [f("main", [twNums, twIt("→ nums[1]", "mut")]), f("take_while |&&n|", [v("n", "i32", "val", "1")])], [],
           { o: "take? 1", n: "`take_while` calls `it.next()`, which moves `it` past the 1, then tests it." }),
-        S(7, [f("main", [twNums, twIt("→ nums[2]")]), f("take_while |&&n|", [v("n", "i32", "val", "2")])], [],
+        S(7, [f("main", [twNums, twIt("→ nums[2]", "mut")]), f("take_while |&&n|", [v("n", "i32", "val", "2")])], [],
           { o: "take? 2" }),
-        S(7, [f("main", [twNums, twIt("→ nums[3]")]), f("take_while |&&n|", [v("n", "i32", "val", "3")])], [],
+        S(7, [f("main", [twNums, twIt("→ nums[3]", "mut")]), f("take_while |&&n|", [v("n", "i32", "val", "3")])], [],
           { o: "take? 3" }),
-        S(7, [f("main", [twNums, twIt("→ nums[4]")]), f("take_while |&&n|", [v("n", "i32", "val", "10")])], [],
+        S(7, [f("main", [twNums, twIt("→ nums[4]", "mut")]), f("take_while |&&n|", [v("n", "i32", "val", "10")])], [],
           { o: "take? 10", n: "To test the 10, `take_while` had to pull it out first. `it` already points past it, at the 4." }),
-        S(8, [f("main", [twNums, twIt("→ nums[4]")]), f("take_while |&&n|", [v("n", "i32", "bad", "10 (dropped)")])], [],
+        S(8, [f("main", [twNums, twIt("→ nums[4]", "mut")]), f("take_while |&&n|", [v("n", "i32", "bad", "10 (dropped)")])], [],
           { n: "`10 < 5` is `false`. `take_while` ends the iteration and throws the 10 away. There's no way to push it back into `it`." }),
         S(12, [f("main", [twNums, twIt("→ nums[4]"), v("small", "Vec<i32>", "own", null, "h1")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3")],
           { o: "small = [1, 2, 3]" }),
-        S(13, [f("main", [twNums, twIt("→ end"), v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
-          { n: "`it` carries on from where it is: the 4. The 10 was consumed by the first chain and is in neither Vec." }),
-        S(14, [f("main", [twNums, twIt("→ end"), v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
+        S(13, [f("main", [twNums, twItMoved, v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
+          { n: "`copied()` takes `it` by value, so `it` is moved into this chain. It carries on from where it was: the 4. The 10 was consumed by the first chain and is in neither Vec." }),
+        S(14, [f("main", [twNums, twItMoved, v("small", "Vec<i32>", "own", null, "h1"), v("rest", "Vec<i32>", "own", null, "h2")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3"), hp("h2", "[i32]", "[4, 5]", "len 2")],
           { o: "rest = [4, 5]", n: "Fix: `let mut it = nums.iter().peekable();` then `while let Some(n) = it.next_if(|&&n| n < 5)`. `next_if` only takes an item when the test passes, so the 10 stays for later." }),
-        S(15, [f("main", [twNums, v("it", "slice::Iter<i32>", "dropped"), v("small", "Vec<i32>", "dropped"), v("rest", "Vec<i32>", "dropped")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3", "freed"), hp("h2", "[i32]", "[4, 5]", "len 2", "freed")]),
+        S(15, [f("main", [twNums, twItMoved, v("small", "Vec<i32>", "dropped"), v("rest", "Vec<i32>", "dropped")])], [hp("h1", "[i32]", "[1, 2, 3]", "len 3", "freed"), hp("h2", "[i32]", "[4, 5]", "len 2", "freed")]),
       ],
     },
   ],

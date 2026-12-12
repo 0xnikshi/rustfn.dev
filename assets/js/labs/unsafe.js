@@ -754,7 +754,7 @@ fn main() {
 {
 /* ------------------------------------------------------------------ transmute */
 const tmMain = (vars) => [f("main", vars)];
-const tmX = () => v("x", "f32", "val", "1.0 · bytes 3f 80 00 00");
+const tmX = () => v("x", "f32", "val", "1.0 · bytes 00 00 80 3f");
 RF.lab({
   id: "transmute", cat: "unsafe", title: "transmute: reinterpreting bits, and the safe ways to do it",
   q: "What does `unsafe { mem::transmute::<f32, u32>(1.0) }` return?",
@@ -795,12 +795,12 @@ help: replace this with
       },
       steps: [
         S(4, tmMain([tmX()]), [],
-          { n: "`1.0` as an IEEE 754 `f32`: sign 0, exponent 127, fraction 0. Written as 32 bits that's `0x3f800000`." }),
-        S(6, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+          { n: "`1.0` as an IEEE 754 `f32`: sign 0, exponent 127, fraction 0. Written as 32 bits that's `0x3f800000`. The bytes shown are in memory order on a little-endian CPU like x86-64, least significant first: `00 00 80 3f`." }),
+        S(6, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 00 00 80 3f")]), [],
           { n: "`transmute` copies the 4 bytes unchanged and calls them a `u32`. No arithmetic happens. It's sound here because every 32-bit pattern is a valid `u32`. rustc warns anyway: there's a safe method for exactly this." }),
-        S(7, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+        S(7, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 00 00 80 3f")]), [],
           { o: "transmute: 0x3f800000", n: "`{:#010x}` prints hex with `0x` and pads to 10 characters." }),
-        S(8, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 3f 80 00 00")]), [],
+        S(8, tmMain([tmX(), v("bits", "u32", "val", "0x3f800000 · bytes 00 00 80 3f")]), [],
           { o: "to_bits:   0x3f800000", n: "`to_bits` gives the same answer with no `unsafe`. The warning suggests this call. Once it replaces the transmute, the `unsafe` block can go too." }),
         S(9, tmMain([v("x", "f32", "dropped"), v("bits", "u32", "dropped")]), []),
       ],

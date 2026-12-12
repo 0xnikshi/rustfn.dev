@@ -36,6 +36,7 @@ for (const lab of RF.labs) {
     const varHist = new Map();                         // key -> last state seen
     (v.steps || []).forEach((s, i) => {
       const W = `${lab.id}/${v.id} step ${i + 1} (line ${s.l})`;
+      const lines = v.code.split("\n");
       // index variables the way the player resolves them
       const vars = [];
       const byKey = new Map();
@@ -176,6 +177,24 @@ for (const lab of RF.labs) {
           R("stack-order", W, `main is drawn above ${s.f.slice(mi + 1).map((fr) => fr.fn).join(", ")}, which it called`);
       }
 
+      // 10. NLL: a borrow ends at its last use. A variable holding a borrow that no line the program
+      // can still reach mentions should be shown as ended, not live.
+      if (!concurrent && !rejected) {
+        const rest = v.steps.slice(i);
+        const lo = Math.min(...rest.map((x) => x.l)), hi = Math.max(...rest.map((x) => x.l));
+        const reach = lines.slice(lo - 1, hi).join("\n");
+        for (const rec of vars) {
+          // Only main's locals: a callee's parameters live in lines the step range doesn't cover.
+          // `&str` literals point at static memory, so showing them live is harmless.
+          if (!rec.key.startsWith("main.") || /^&(\'static )?str$/.test(rec.x.t || "")) continue;
+          if (!["ref", "mut"].includes(rec.x.s) || !/^(&|Option<&)/.test(rec.x.t || "")) continue;
+          const n = rec.x.n;
+          if (!/^[a-z_][a-z0-9_]*$/.test(n) || n === "self") continue;
+          if (!new RegExp(`\\b${n}\\b`).test(reach))
+            R("borrow-after-last-use", W, `${rec.key} (${rec.x.s}) is never used again from line ${s.l}, so its borrow has ended`);
+        }
+      }
+
       // 4. Copy types are never moved
       // (a field like "p.first" moves with its struct, and so do the locals of a moved future)
       for (const rec of vars) if (rec.x.s === "moved" && rec.x.t && COPY.test(rec.x.t.trim())
@@ -198,7 +217,6 @@ for (const lab of RF.labs) {
       // iteration (or a new call), where the same name is bound afresh.
       const prevLine = i > 0 ? v.steps[i - 1].l : 0;
       const newIteration = s.l < prevLine;
-      const lines = v.code.split("\n");
       const lineText = `${lines[s.l - 2] || ""}\n${lines[s.l - 1] || ""}`;  // a let may span two lines
       const rebinds = (n) => {
         const e = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

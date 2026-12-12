@@ -774,8 +774,8 @@ fn main() {
       steps: [
         S(9, [f("main", suA(suTagsOwn))], suHeap()),
         S(10, [f("main", [...suA(suTagsOwn), v("tmp.name", "String", "own", null, "h5"), v("tmp.retries", "u32", "val", "3"), v("tmp.tags", "Vec<String>", "own", null, "h6")])],
-          [...suHeap(), hp("h5", "heap bytes", '"a"', "len 1 · cap 1 (clone)"), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
-          { n: "`a.clone()` runs first and builds a whole temporary `Config` with its own buffers: three new allocations." }),
+          [...suHeap({ b: "live" }), hp("h5", "heap bytes", '"a"', "len 1 · cap 1 (clone)"), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
+          { n: "The named field is evaluated first: `String::from(\"b\")` allocates `\"b\"`. Then `..a.clone()` builds a whole temporary `Config` with its own buffers: three more allocations." }),
         S(10, [f("main", [...suA(suTagsOwn), v("b.name", "String", "own", null, "h4"), v("b.retries", "u32", "val", "3 (copied)"), v("b.tags", "Vec<String>", "own", null, "h6"), v("tmp.name", "String", "dropped")])],
           [...suHeap({ b: "live" }), hp("h5", "heap bytes", '"a"', "len 1 · cap 1 (clone)", "freed"), hp("h6", "[String; 1]", "[●]", "len 1 · cap 1 (clone)", "live", "h7"), hp("h7", "heap bytes", '"fast"', "len 4 · cap 4 (clone)")],
           { n: "`b` takes `retries` and `tags` from the temporary, not from `a`. The temporary's `name` was not needed, so it is dropped at the end of the statement." }),

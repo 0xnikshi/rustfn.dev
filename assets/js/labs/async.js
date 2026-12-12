@@ -699,7 +699,7 @@ RF.lab({
         S(34, [aftT("block_on", "run", 34), aftT("main", "wait", 40), aftT("show::<Disk>", "ready", null), aftT("<Disk as Fetch>::fetch", "ready", null)], [aftS1("h1", "freed")],
           { n: "`show` finished, so `s` was dropped and its buffer freed. The poll returned `Ready(())` and `block_on` returns." }),
         S(41, [aftT("main", "run", 41), aftT("show::<Cache>", "pending", null, [v("src", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")])], [],
-          { n: "A second copy of `show`, `show::<Cache>`, compiled separately. Its future has a different type and layout from `show::<Disk>`." }),
+          { n: "A second copy of `show`, `show::<Cache>`, compiled separately. Its future is a different type from `show::<Disk>`." }),
         S(20, [aftT("block_on", "wait", 33), aftT("main", "wait", 41), aftT("show::<Cache>", "wait", 25, [v("src", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")]), aftT("<Cache as Fetch>::fetch", "run", 20, [v("self", "&Cache", "ref", "hits 3"), v("id", "u32", "val", "2")])], [aftS2("h2")],
           { n: "Cache's `fetch` is yet another future type. `show::<Cache>` knows that type at compile time, so again nothing is boxed." }),
         S(26, [aftT("block_on", "wait", 33), aftT("main", "wait", 41), aftT("show::<Cache>", "run", 26, [v("s", "String", "own", null, "h2")]), aftT("<Cache as Fetch>::fetch", "ready", null)], [aftS2("h2")],
@@ -736,7 +736,7 @@ note: for a trait to be dyn compatible it needs to allow building a vtable
       },
       steps: [
         S(6, [aftT("main", "pending", null)], [],
-          { n: "`async fn fetch` means `fn fetch(..) -> impl Future<Output = String>`. Disk's impl returns one anonymous future type, Cache's returns another, with different sizes." }),
+          { n: "`async fn fetch` means `fn fetch(..) -> impl Future<Output = String>`. Disk's impl returns one anonymous future type, Cache's returns another. They are different types, and they could differ in size too." }),
         S(24, [aftT("main", "pending", null), aftT("show", "pending", null, [v("src", "&dyn Fetch", "bad", "no vtable possible")])], [],
           { n: "Through `&dyn Fetch`, `src.fetch(id)` would be a vtable call. But a vtable slot needs one return type, and the caller would need to know how many bytes the future takes. There's no single answer, so `Fetch` isn't dyn compatible: E0038. Use `&impl Fetch`, or box the future as in **Boxed future**." }),
       ],
@@ -1171,13 +1171,13 @@ async fn main() {
     println!("done");
 }`,
       steps: [
-        S(4, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 4), toT('work("slow")', "pending", null)], [],
+        S(4, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 4)], [],
           { time: "t = 0 ms", o: "fast started", n: "`timeout` polls the `work` future, which prints and reaches its sleep. The 100 ms deadline timer starts now too." }),
-        S(5, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "sleep", 5), toT('work("slow")', "pending", null)], [],
+        S(5, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "sleep", 5)], [],
           { time: "t = 0 ms", n: "Two timers are armed: the future's own 10 ms sleep and `timeout`'s 100 ms deadline." }),
-        S(6, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 6), toT('work("slow")', "pending", null)], [],
+        S(6, [toT("main task", "wait", 13, [toLimit()]), toT('work("fast")', "run", 6)], [],
           { time: "t = 10 ms", o: "fast finished", n: "The 10 ms sleep ends first, and the future runs to completion." }),
-        S(14, [toT("main task", "run", 14, [toLimit(), v("name", "&str", "val", '"fast"')]), toT('work("fast")', "done", null), toT('work("slow")', "pending", null)], [],
+        S(14, [toT("main task", "run", 14, [toLimit(), v("name", "&str", "val", '"fast"')]), toT('work("fast")', "done", null)], [],
           { time: "t = 10 ms", o: "fast: ok", n: "It finished before the deadline, so `timeout` returns `Ok` with the future's output. The unused deadline timer is dropped." }),
         S(4, [toT("main task", "wait", 17, [toLimit()]), toT('work("fast")', "done", null), toT('work("slow")', "run", 4)], [],
           { time: "t = 10 ms", o: "slow started", n: "A fresh `timeout`, with its own deadline 100 ms from now: t = 110 ms." }),
@@ -1392,7 +1392,7 @@ async fn main() {
     }
 }`;
 const osT = (name, st, l, vars = []) => f(name, vars, { st, l });
-const osChan = (val, senders, s = "live") => hp("h1", "oneshot inner<u32>", val, `sender ${senders} · receiver 1`, s);
+const osChan = (val, senders, s = "live", rx = 1) => hp("h1", "oneshot inner<u32>", val, `sender ${senders} · receiver ${rx}`, s);
 const osRx = (s = "own") => v("rx", "Receiver<u32>", s, null, s === "own" ? "h1" : null);
 const osTxMoved = () => v("tx", "Sender<u32>", "moved", "moved → square");
 const osWorker = (n, st, l, reply = "own") => osT("square task", st, l, [v("n", "u32", "val", `${n}`), reply === "own" ? v("reply", "Sender<u32>", "rc", null, "h1") : v("reply", "Sender<u32>", reply)]);
@@ -1421,10 +1421,9 @@ RF.lab({
           { n: "The slot is empty, so `rx.await` returns `Pending` and `main` is suspended. The runtime polls `square`: 7 is not over 100." }),
         S(7, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(7, "run", 7, "moved")], [osChan("Some(49)", 0)],
           { n: "`send` writes 49 into the slot and wakes `main`. It takes `reply` by value, so the `Sender` is gone: there's no way to send a second value." }),
-        S(16, [osT("main task", "run", 16, [osTxMoved(), osRx("moved"), v("n", "u32", "val", "49")]), osT("square task", "done", null)], [osChan("taken", 0)],
-          { o: "reply: 49", n: "`rx.await` resolves to `Ok(49)`. Awaiting consumed `rx`, so the channel can't be read twice either." }),
-        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("taken", 0, "freed")],
-          { n: "Both ends are gone, so the shared slot is freed." }),
+        S(16, [osT("main task", "run", 16, [osTxMoved(), osRx("moved"), v("n", "u32", "val", "49")]), osT("square task", "done", null)], [osChan("taken", 0, "freed", 0)],
+          { o: "reply: 49", n: "`rx.await` resolves to `Ok(49)`. Awaiting consumed `rx`, so the channel can't be read twice either. The `Receiver` is dropped as soon as the `.await` finishes, before the arm runs. The `Sender` was already used up by `send`, so with both ends gone the shared slot is freed." }),
+        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("taken", 0, "freed", 0)]),
       ],
     },
     {
@@ -1444,9 +1443,9 @@ RF.lab({
           { n: "`main` waits on `rx` as before. This time `n` is 700, so `square` takes the early `return`." }),
         S(5, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(700, "run", 5, "dropped")], [osChan("empty (closed)", 0)],
           { n: "Returning drops `reply` without calling `send`. Its `Drop` marks the channel closed and wakes the receiver." }),
-        S(17, [osT("main task", "run", 17, [osTxMoved(), osRx("moved")]), osT("square task", "done", null)], [osChan("empty (closed)", 0)],
-          { o: "no reply", n: "The slot is empty and no `Sender` is left, so no value can ever arrive. `rx.await` returns `Err(RecvError)` instead of hanging." }),
-        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("empty", 0, "freed")]),
+        S(17, [osT("main task", "run", 17, [osTxMoved(), osRx("moved")]), osT("square task", "done", null)], [osChan("empty (closed)", 0, "freed", 0)],
+          { o: "no reply", n: "The slot is empty and no `Sender` is left, so no value can ever arrive. `rx.await` returns `Err(RecvError)` instead of hanging. Awaiting consumed `rx`, so both ends are gone and the shared slot is freed." }),
+        S(19, [osT("main task", "done", null), osT("square task", "done", null)], [osChan("empty (closed)", 0, "freed", 0)]),
       ],
     },
   ],
@@ -1459,6 +1458,8 @@ const bcT = (name, st, l, vars = []) => f(name, vars, { st, l });
 const bcChan = (q, meta, s = "live") => hp("h1", "broadcast<String> (cap 16)", q, meta, s);
 const bcTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "rc", null, "h1") : v("tx", "Sender<String>", s);
 const bcListener = (name, st, l, got) => bcT(`listen ${name}`, st, l, st === "done" ? [] : [v("rx", "Receiver<String>", "rc", null, "h1"), v("got", "Vec<String>", "own", got)]);
+// a, b: the JoinHandles from lines 15-16, moved once `.await` consumes them
+const bcAB = (a = "own", b = "own") => [a === "own" ? v("a", "JoinHandle<String>", "own", "task listen a") : v("a", "JoinHandle<String>", "moved", "awaited"), b === "own" ? v("b", "JoinHandle<String>", "own", "task listen b") : v("b", "JoinHandle<String>", "moved", "awaited")];
 const bcLagChan = (q, meta, s = "live") => hp("h1", "broadcast<i32> (cap 2)", q, meta, s);
 RF.lab({
   id: "broadcast", cat: "async", kind: "async", title: "tokio::sync::broadcast: every receiver gets every message",
@@ -1505,19 +1506,19 @@ async fn main() {
           { n: "A ring buffer with 16 slots on the heap. `tx` and `rx1` both point at it." }),
         S(14, [bcT("main task", "run", 14, [bcTx(), v("rx1", "Receiver<String>", "rc", null, "h1"), v("rx2", "Receiver<String>", "rc", null, "h1")])], [bcChan("[]", "senders 1 · receivers 2")],
           { n: "`subscribe()` adds a second receiver. It starts at the current end of the buffer, so it will see everything sent from now on." }),
-        S(16, [bcT("main task", "run", 16, [bcTx(), v("rx1", "Receiver<String>", "moved", "moved → a"), v("rx2", "Receiver<String>", "moved", "moved → b")]), bcListener("a", "ready", null, "[]"), bcListener("b", "ready", null, "[]")], [bcChan("[]", "senders 1 · receivers 2")],
+        S(16, [bcT("main task", "run", 16, [bcTx(), v("rx1", "Receiver<String>", "moved", "moved → a"), v("rx2", "Receiver<String>", "moved", "moved → b"), ...bcAB()]), bcListener("a", "ready", null, "[]"), bcListener("b", "ready", null, "[]")], [bcChan("[]", "senders 1 · receivers 2")],
           { n: "Each `listen` future owns one receiver. Spawning only queues the tasks." }),
-        S(19, [bcT("main task", "run", 19, [bcTx(), v("n", "usize", "val", "2")]), bcListener("a", "wait", 5, "[]"), bcListener("b", "wait", 5, "[]")], [bcChan('["red"]', "senders 1 · receivers 2 · unread by a, b")],
+        S(19, [bcT("main task", "run", 19, [bcTx(), ...bcAB(), v("n", "usize", "val", "2")]), bcListener("a", "wait", 5, "[]"), bcListener("b", "wait", 5, "[]")], [bcChan('["red"]', "senders 1 · receivers 2 · unread by a, b")],
           { o: "sent red to 2 receivers", n: "`send` doesn't wait for anyone. It stores `\"red\"` in the next slot and returns 2: two receivers will see it. The slot stays until both have read it." }),
-        S(5, [bcT("main task", "run", 18, [bcTx()]), bcListener("a", "run", 6, '["red"]'), bcListener("b", "run", 6, '["red"]')], [bcChan('["red", "green"]', "senders 1 · receivers 2 · \"red\" read by a, b")],
+        S(5, [bcT("main task", "run", 18, [bcTx(), ...bcAB()]), bcListener("a", "run", 6, '["red"]'), bcListener("b", "run", 6, '["red"]')], [bcChan('["red", "green"]', "senders 1 · receivers 2 · \"red\" read by a, b")],
           { o: "sent green to 2 receivers", n: "Each `recv()` returns a clone of the stored `String`, so `a` and `b` each push their own `\"red\"`. Once both have read a slot, it can be reused." }),
-        S(19, [bcT("main task", "run", 19, [bcTx()]), bcListener("a", "run", 6, '["red", "green"]'), bcListener("b", "wait", 5, '["red"]')], [bcChan('["green", "blue"]', "senders 1 · receivers 2")],
+        S(19, [bcT("main task", "run", 19, [bcTx(), ...bcAB()]), bcListener("a", "run", 6, '["red", "green"]'), bcListener("b", "wait", 5, '["red"]')], [bcChan('["green", "blue"]', "senders 1 · receivers 2")],
           { o: "sent blue to 2 receivers", n: "The tasks may run at different speeds. A slower receiver doesn't lose anything as long as the buffer has room: its messages wait in their slots." }),
-        S(21, [bcT("main task", "run", 21, [bcTx("dropped")]), bcListener("a", "run", 5, '["red", "green", "blue"]'), bcListener("b", "run", 5, '["red", "green", "blue"]')], [bcChan("[] (closed)", "senders 0 · receivers 2")],
+        S(21, [bcT("main task", "run", 21, [bcTx("dropped"), ...bcAB()]), bcListener("a", "run", 5, '["red", "green", "blue"]'), bcListener("b", "run", 5, '["red", "green", "blue"]')], [bcChan("[] (closed)", "senders 0 · receivers 2")],
           { n: "`drop(tx)` closes the channel. Each receiver still gets what's left in the buffer, then `recv()` returns `Err(Closed)` and the `while let Ok` loop ends." }),
-        S(22, [bcT("main task", "run", 22), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
+        S(22, [bcT("main task", "run", 22, [bcTx("dropped"), ...bcAB("moved")]), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
           { o: 'a got ["red", "green", "blue"]', n: "Both tasks returned and dropped their receivers, so the buffer is freed. `main` awaits the results in a fixed order, so the output is the same on every run." }),
-        S(23, [bcT("main task", "run", 23), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
+        S(23, [bcT("main task", "run", 23, [bcTx("dropped"), ...bcAB("moved", "moved")]), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")],
           { o: 'b got ["red", "green", "blue"]', n: "Same 3 messages for `b`. With `mpsc` they would have been split between the two." }),
         S(24, [bcT("main task", "done", null), bcT("listen a", "done", null), bcT("listen b", "done", null)], [bcChan("[]", "senders 0 · receivers 0", "freed")]),
       ],

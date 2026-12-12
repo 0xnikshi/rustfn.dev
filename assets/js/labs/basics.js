@@ -231,7 +231,7 @@ fn main() {
         const text = v("text", "&str", "ref", '"red blue red green red"');
         const M = (to) => v("counts", "HashMap<&str, i32>", "own", "3 entries", to);
         const full = T('{ red: 3, blue: 1, green: 1 }', "3 entries · stored in hash order");
-        const W = (val, s = "live") => hp("h2", "[&str; 3]", val, "len 3 · cap 3", s);
+        const W = (val, s = "live") => hp("h2", "[&str; 4]", val, "len 3 · cap 4 · one spare slot", s);
         return [
           S(4, [f("main", [text])], [],
             { n: "A string literal lives in the program binary, not on the heap. `text` is a `&str` pointing at it." }),
@@ -246,18 +246,18 @@ fn main() {
           S(7, [f("main", [text, v("counts", "HashMap<&str, i32>", "own", "3 entries", "h1"), v("w", "&str", "ref", '"green"')])], [T("{ red: 2, blue: 1, green: 1 }", "3 entries")]),
           S(7, [f("main", [text, M("h1"), v("w", "&str", "ref", '"red"')])], [full],
             { n: "Third `\"red\"`: 2 becomes 3. The keys are `&str`s borrowing from `text`, so no strings were copied." }),
-          S(9, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[red, blue, green] in some order")],
-            { n: "`keys()` visits the table in hash order, which can differ on every run. Printing in that order would give unpredictable output." }),
-          S(10, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[blue, green, red]")],
+          S(9, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[red, blue, green, _] in some order")],
+            { n: "`keys()` visits the table in hash order, which can differ on every run. Printing in that order would give unpredictable output. `collect` reserves at least 4 slots here, so there is one spare." }),
+          S(10, [f("main", [text, M("h1"), v("words", "Vec<&str>", "own", null, "h2")])], [full, W("[blue, green, red, _]")],
             { n: "Sorting the keys gives a fixed order, whatever the hasher did." }),
-          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"blue"')])], [full, W("[blue, green, red]")],
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"blue"')])], [full, W("[blue, green, red, _]")],
             { o: "blue: 1", n: "`counts[w]` looks up the key and returns its value. It would panic if the key were missing." }),
-          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"green"')])], [full, W("[blue, green, red]")],
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"green"')])], [full, W("[blue, green, red, _]")],
             { o: "green: 1" }),
-          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"red"')])], [full, W("[blue, green, red]")],
+          S(12, [f("main", [text, M("h1"), v("words", "Vec<&str>", "moved", "into the loop"), v("w", "&str", "ref", '"red"')])], [full, W("[blue, green, red, _]")],
             { o: "red: 3" }),
           S(14, [f("main", [text, v("counts", "HashMap<&str, i32>", "dropped"), v("words", "Vec<&str>", "moved")])],
-            [T('{ red: 3, blue: 1, green: 1 }', "3 entries", "freed"), W("[blue, green, red]", "freed")],
+            [T('{ red: 3, blue: 1, green: 1 }', "3 entries", "freed"), W("[blue, green, red, _]", "freed")],
             { n: "The loop dropped the `Vec` when it finished, and `counts` frees its table at the end of `main`. `text` is static and stays." }),
         ];
       })(),
@@ -519,7 +519,7 @@ fn main() {
         S(17, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2")])], [csBuf(), csStat(2)],
           { o: "visits: 2", n: "The count survived between calls because it lives in static memory, not in `visit`'s frame." }),
         S(18, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2"), v("r", "&'static AtomicU32", "ref", null, "s1")])], [csBuf(), csStat(2)],
-          { n: "A static has a real address that is valid for the whole program, so `&VISITS` is `&'static`. You can't take a `'static` reference to a `const` value like that: it has no single home." }),
+          { n: "A static has a real address that is valid for the whole program, so `&VISITS` is `&'static`. `&START` can't be `'static`: a `Vec` has a destructor, so each use is a fresh temporary that dies at the end of its statement. A plain number const like `const N: u32 = 3;` is different: the compiler promotes `&N` to a `&'static u32`." }),
         S(19, [f("main", [v("a", "Vec<u32>", "own", null, "h1"), v("b", "Vec<u32>", "own", "len 0 · cap 0 · no buffer"), v("n", "u32", "val", "2"), v("r", "&'static AtomicU32", "ref", null, "s1")])], [csBuf(), csStat(2)],
           { o: "through r: 2" }),
         S(20, [f("main", [v("a", "Vec<u32>", "dropped"), v("b", "Vec<u32>", "dropped"), v("n", "u32", "end"), v("r", "&'static AtomicU32", "end")])], [csBuf("freed"), csStat(2)],
@@ -826,6 +826,8 @@ RF.lab({
   variants: [
     {
       id: "works", name: "Works",
+      // audit: the inner row.iter() iterator still borrows the grid through row until the inner loop ends
+      audit: { skip: ["borrow-after-last-use"] },
       code: `fn main() {
     let grid = [[1, 0, 9], [4, 7, 2], [7, 3, 5]];
     let target = 7;
@@ -1057,7 +1059,9 @@ const rgH = {
   v: hp("h5", "[i32; 5]", "[10, 20, 30, 40, 50]", "len 5"),
   s: hp("h6", "heap bytes", '"hello"', "len 5 · cap 5"),
 };
-const rgSl = () => [v("mid", "&[i32]", "ref", "ptr +1 · len 2", "h5"), v("head", "&[i32]", "ref", "ptr +0 · len 2", "h5"), v("tail", "&[i32]", "ref", "ptr +3 · len 2", "h5")];
+const rgSl = (over = false) => over
+  ? [v("mid", "&[i32]", "end", "borrow over"), v("head", "&[i32]", "end", "borrow over"), v("tail", "&[i32]", "end", "borrow over")]
+  : [v("mid", "&[i32]", "ref", "ptr +1 · len 2", "h5"), v("head", "&[i32]", "ref", "ptr +0 · len 2", "h5"), v("tail", "&[i32]", "ref", "ptr +3 · len 2", "h5")];
 
 RF.lab({
   id: "ranges", cat: "basics", title: "Ranges: .., ..=, rev and step_by",
@@ -1106,12 +1110,13 @@ RF.lab({
         S(11, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl()])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v],
           { n: "Leave out a bound to mean \"from the start\" (`..2`) or \"to the end\" (`3..`). All three slices share the one buffer." }),
         S(12, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl()])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v], { o: "[20, 30] [10, 20] [40, 50]" }),
-        S(13, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s]),
-        S(14, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+        S(13, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(true), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+          { n: "`mid`, `head` and `tail` are not used again, so their borrows of `v` ended after the `println!`." }),
+        S(14, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(true), v("s", "String", "own", null, "h6")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
           { o: "he", n: "On a string, the range counts bytes, not characters. Here every character is one byte, so `..2` is `\"he\"`." }),
-        S(15, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+        S(15, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(true), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
           { n: "A range is an ordinary value you can store: two `i32`s on the stack, no heap." }),
-        S(16, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
+        S(16, [f("main", [rgA(), rgB(), rgSt(), rgDn(), rgV(), ...rgSl(true), v("s", "String", "own", null, "h6"), v("r", "Range<i32>", "val", "Range { start: 1, end: 3 }")])], [rgH.a, rgH.b, rgH.st, rgH.dn, rgH.v, rgH.s],
           { o: "1..3 has 3: false, 1..=3 has 3: true", n: "`contains` follows the same rule as iteration: `1..3` stops before 3." }),
         S(17, [f("main", [v("a", "Vec<i32>", "dropped"), v("b", "Vec<i32>", "dropped"), v("steps", "Vec<i32>", "dropped"), v("down", "Vec<i32>", "dropped"), v("v", "Vec<i32>", "dropped"), v("s", "String", "dropped"), v("r", "Range<i32>", "dropped")])],
           Object.values(rgH).map((h) => ({ ...h, s: "freed" }))),

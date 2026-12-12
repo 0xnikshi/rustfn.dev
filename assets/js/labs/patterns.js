@@ -203,7 +203,7 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
       steps: [
         S(2, [f("main", [v("greeting", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hello"', "len 5 · cap 5")]),
         S(4, [f("main", [v("greeting", "String", "own", null, "h1"), v("input", "&str", "ref", '"abc"')])], [hp("h1", "heap bytes", '"hello"', "len 5 · cap 5")], { o: "hello" }),
-        S(5, [f("main", [v("greeting", "String", "own", null, "h1"), v("input", "&str", "ref", '"abc"'), v("port", "u16", "bad", "Err(InvalidDigit)")])], [hp("h1", "heap bytes", '"hello"', "len 5 · cap 5")],
+        S(5, [f("main", [v("greeting", "String", "own", null, "h1"), v("input", "&str", "ref", '"abc"'), v("port", "u16", "uninit", "not assigned: parse gave Err(InvalidDigit)")])], [hp("h1", "heap bytes", '"hello"', "len 5 · cap 5")],
           { n: "This compiles: the types are fine. At runtime `parse` returns `Err`, and `expect` panics with its message and the error." }),
         S(5, [f("main", [v("greeting", "String", "dropped"), v("input", "&str", "end"), v("port", "u16", "uninit", "never assigned")], { st: "killed" })], [hp("h1", "heap bytes", '"hello"', "len 5 · cap 5", "freed")],
           { n: "The panic unwinds `main`'s frame. `greeting` is dropped on the way out, so its buffer is freed. Line 6 never runs, and the process exits with code 101." }),
@@ -372,7 +372,7 @@ fn main() {
     }
 }`,
       steps: [
-        S(23, [qMain('"42"')], [], { n: "Three string literals, one per loop pass. Nothing in this program touches the heap: a `ParseIntError` is a tiny enum on the stack." }),
+        S(23, [qMain('"42"')], [], { n: "Three string literals, one per loop pass. Nothing in this program touches the heap: a `ParseIntError` is a tiny struct on the stack (it wraps an `IntErrorKind` enum)." }),
         S(15, [f("parse_age", [v("s", "&str", "ref", '"42"'), v("n", "i32", "val", "42")]), qMain('"42"')], [],
           { n: "`\"42\".parse` returns `Ok(42)`. `?` unwraps it and no error conversion happens." }),
         S(19, [f("parse_age", [v("s", "&str", "ref", '"42"'), v("n", "i32", "val", "42")], { st: "done" }), qMain('"42"')], [],
@@ -1455,6 +1455,8 @@ const tpMain = (vars = []) => f("main", vars);
 const tpPort = (raw, vars = []) => f("port", [v("raw", "Option<&str>", "val", raw), ...vars]);
 const tpA = v("a", "Result<Option<u16>, _>", "val", "Ok(Some(8080))");
 const tpB = v("b", "Result<Option<u16>, _>", "val", "Ok(None)");
+const tpN = v("nested", "Option<Option<u16>>", "val", "Some(None)");
+const tpBoth = v("both", "Option<Option<u16>>", "val", "Some(Some(443))");
 
 RF.lab({
   id: "transpose", cat: "patterns", title: "Option<Result> and Result<Option>: transpose and flatten",
@@ -1512,14 +1514,14 @@ fn main() {
           { n: "`Some(Err(e))` becomes `Err(e)`. `?` returns it from `port` right away: line 6 never runs." }),
         S(16, [tpMain([tpA, tpB, v("e", "ParseIntError", "own", "InvalidDigit")])], [],
           { o: "Some(\"http\") -> error: invalid digit found in string", n: "The caller gets the parse error, not a silent `None`." }),
-        S(18, [tpMain([tpA, tpB, v("nested", "Option<Option<u16>>", "val", "Some(None)")])], [],
+        S(18, [tpMain([tpA, tpB, tpN])], [],
           { n: "Two `Option` layers. The outer one says \"there is an entry\", the inner one says \"but it has no value\"." }),
-        S(19, [tpMain([tpA, tpB, v("nested", "Option<Option<u16>>", "moved", "moved into flatten")])], [],
-          { o: "Some(None).flatten() = None", n: "`flatten` keeps a value only when both layers are `Some`. `Some(None)` collapses to `None`." }),
-        S(20, [tpMain([tpA, tpB, v("both", "Option<Option<u16>>", "val", "Some(Some(443))")])], []),
-        S(21, [tpMain([tpA, tpB, v("both", "Option<Option<u16>>", "moved", "moved into flatten")])], [],
+        S(19, [tpMain([tpA, tpB, tpN])], [],
+          { o: "Some(None).flatten() = None", n: "`flatten` keeps a value only when both layers are `Some`. `Some(None)` collapses to `None`. `Option<Option<u16>>` is `Copy`, so `flatten` took a copy and `nested` is still usable." }),
+        S(20, [tpMain([tpA, tpB, tpN, tpBoth])], []),
+        S(21, [tpMain([tpA, tpB, tpN, tpBoth])], [],
           { o: "Some(Some(443)).flatten() = Some(443)" }),
-        S(22, [tpMain([v("a", "Result<Option<u16>, _>", "dropped"), v("b", "Result<Option<u16>, _>", "dropped")])], []),
+        S(22, [tpMain([v("a", "Result<Option<u16>, _>", "dropped"), v("b", "Result<Option<u16>, _>", "dropped"), v("nested", "Option<Option<u16>>", "dropped"), v("both", "Option<Option<u16>>", "dropped")])], []),
       ],
     },
     {

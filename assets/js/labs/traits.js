@@ -428,7 +428,7 @@ help: consider borrowing here
       steps: [
         S(6, [f("main", [v("s", "String", "own", null, "h1")])], [dHeap()[0]]),
         S(7, [f("greet", [v("name", "&str", "bad", "got String")]), f("main", [v("s", "String", "own", null, "h1")])], [dHeap()[0]],
-          { n: "Deref coercion starts from a reference. `s` is a `String` value, and turning it into `&str` would mean borrowing it, which rustc never does silently. Write `greet(&s)`." }),
+          { n: "Deref coercion starts from a reference. `s` is a `String` value, and turning it into `&str` would mean borrowing it, and rustc never borrows a function argument silently. Write `greet(&s)`." }),
       ],
     },
   ],
@@ -476,22 +476,22 @@ fn main() {
     println!("total {total}");
 }`,
       steps: [
-        S(18, [f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+        S(18, [f("main", [v("c", "Countdown", "own", "{ n: 3 }")])], [],
           { n: "A `Countdown` is just a `u32` on the stack, 4 bytes. It holds where it is, not a list of values." }),
-        S(9, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+        S(9, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "own", "{ n: 3 }")])], [],
           { n: "`c.next()` is `Iterator::next(&mut c)`. `self` is a mutable reference back to `c`, because producing a value changes the state." }),
-        S(13, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 2 }")])], [],
+        S(13, [f("Countdown::next", [v("self", "&mut Countdown", "mut", null, "@main.c")]), f("main", [v("c", "Countdown", "own", "{ n: 2 }")])], [],
           { n: "`self.n -= 1` writes through the reference: `c` is now `{ n: 2 }`. It returns `Some(3)`, an `Option<u32>` because `Item = u32`." }),
-        S(19, [f("main", [v("c", "Countdown", "val", "{ n: 2 }")])], [], { o: "Some(3)" }),
-        S(20, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 2 }")])], [],
+        S(19, [f("main", [v("c", "Countdown", "own", "{ n: 2 }")])], [], { o: "Some(3)" }),
+        S(20, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "own", "{ n: 2 }")])], [],
           { n: "`for x in c` calls `IntoIterator::into_iter(c)`, which for any iterator returns itself. `c` moves into the loop, which picks up where `c` left off." }),
-        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 1 }"), v("x", "u32", "val", "2")])], [],
+        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "own", "{ n: 1 }"), v("x", "u32", "val", "2")])], [],
           { o: "2", n: "Each pass calls `next` and matches the result: `Some(2)` binds `x = 2`." }),
-        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "val", "{ n: 0 }"), v("x", "u32", "val", "1")])], [],
+        S(21, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "own", "{ n: 0 }"), v("x", "u32", "val", "1")])], [],
           { o: "1" }),
         S(20, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(loop)", "Countdown", "dropped", "{ n: 0 }")])], [],
           { n: "The next call hits `self.n == 0` and returns `None`, so the loop stops. 3 was already taken by the manual `c.next()`." }),
-        S(23, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(temp)", "Map<Countdown, closure>", "val", "{ iter: { n: 4 }, f }"), v("total", "u32", "uninit")])], [],
+        S(23, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("(temp)", "Map<Countdown, closure>", "own", "{ iter: { n: 4 }, f }"), v("total", "u32", "uninit")])], [],
           { n: "You never wrote `map`. It's a provided method of `Iterator`, so it exists for `Countdown`. It wraps the countdown and the closure in a `Map` struct, still on the stack, and runs nothing yet." }),
         S(23, [f("main", [v("c", "Countdown", "moved", "moved → for"), v("total", "u32", "val", "100")])], [],
           { n: "`sum` is also provided. It calls `next` on the `Map` until `None`, and each call runs your `next` then the closure: 40 + 30 + 20 + 10 = 100." }),
@@ -536,10 +536,10 @@ help: consider changing this to be mutable
    |         +++`,
       },
       steps: [
-        S(18, [f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
+        S(18, [f("main", [v("c", "Countdown", "own", "{ n: 3 }")])], [],
           { n: "`c` is declared without `mut`, so its value can never change." }),
-        S(19, [f("Countdown::next", [v("self", "&mut Countdown", "bad", "needs &mut c", "@main.c")]), f("main", [v("c", "Countdown", "val", "{ n: 3 }")])], [],
-          { n: "`next` takes `&mut self`, so `c.next()` needs `&mut c`. That isn't allowed for a binding that isn't `mut`. Write `let mut c`. (A `for` loop doesn't need it: it takes `c` by value, and owns its own copy of the state.)" }),
+        S(19, [f("Countdown::next", [v("self", "&mut Countdown", "bad", "needs &mut c", "@main.c")]), f("main", [v("c", "Countdown", "own", "{ n: 3 }")])], [],
+          { n: "`next` takes `&mut self`, so `c.next()` needs `&mut c`. That isn't allowed for a binding that isn't `mut`. Write `let mut c`. (A `for` loop doesn't need it: it takes `c` by value, so it owns the state.)" }),
       ],
     },
   ],
@@ -821,8 +821,8 @@ fn describe(s: &dyn Shape) {
     println!("area {}", s.area());
 }
 `;
-const dcSmall = () => v("small", "Square", "val", "{ side: 1.0 }");
-const dcBig = () => v("big", "Square", "val", "{ side: 3.0 }");
+const dcSmall = () => v("small", "Square", "own", "{ side: 1.0 }");
+const dcBig = () => v("big", "Square", "own", "{ side: 3.0 }");
 const dcMain = () => f("main", [dcSmall(), dcBig()]);
 const dcS = (who) => v("s", "&dyn Shape", "ref", "(data ●, vtable ●)", `@main.${who}`);
 RF.lab({
@@ -1015,15 +1015,15 @@ fn main() {
         S(33, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1")])], [opBuf("h1")],
           { n: "`Money` is not `Copy`: its `currency` owns a heap buffer. Copying the struct bit by bit would give two owners of one buffer." }),
         S(34, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2")])], [opBuf("h1"), opBuf("h2")]),
-        S(18, [f("<&Money as Add>::add", [v("self", "&Money", "ref", null, "@main.m1"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), v("total", "Money", "uninit")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+        S(18, [f("<&Money as Add>::add", [v("self", "&Money", "ref", null, "@main.m1"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), v("total", "Money", "uninit")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
           { n: "Here `Add` is implemented for `&Money`, so `&m1 + &m2` passes two references. Nothing moves. The new `Money` needs its own string, so `clone()` allocates a third buffer." }),
-        S(35, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "350, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+        S(35, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "350, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
           { n: "`total` owns the new buffer. `m1` and `m2` still own theirs." }),
-        S(24, [f("<Money as AddAssign>::add_assign", [v("self", "&mut Money", "mut", null, "@main.total"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+        S(24, [f("<Money as AddAssign>::add_assign", [v("self", "&mut Money", "mut", null, "@main.total"), v("other", "&Money", "ref", null, "@main.m2")]), f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
           { n: "`total += &m2` is `AddAssign::add_assign(&mut total, &m2)`. It changes `total` in place: 350 + 100 = 450. No new `Money`, no new buffer." }),
-        S(37, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+        S(37, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
           { o: "total 450 EUR" }),
-        S(38, [f("main", [opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
+        S(38, [f("main", [opPt("a", "(1, 2)"), opPt("b", "(10, 20)"), opPt("c", "(11, 22)"), opM("m1", "250, currency", "h1"), opM("m2", "100, currency", "h2"), opM("total", "450, currency", "h3")])], [opBuf("h1"), opBuf("h2"), opBuf("h3")],
           { o: "m1 is still 250 EUR", n: "`m1` was only borrowed by `+`, so it's still whole." }),
         S(39, [f("main", [v("a", "Point", "dropped"), v("b", "Point", "dropped"), v("c", "Point", "dropped"), v("m1", "Money", "dropped"), v("m2", "Money", "dropped"), v("total", "Money", "dropped")])], [opBuf("h1", "freed"), opBuf("h2", "freed"), opBuf("h3", "freed")],
           { n: "`total`, `m2`, then `m1` drop, in reverse order. Three buffers, three owners, three frees." }),
@@ -1103,7 +1103,7 @@ RF.lab({
   q: "Which derives does `Point` need before `places.insert(a, \"home\")` compiles on a `HashMap<Point, &str>`?",
   opts: ["Just `PartialEq`, so the map can compare keys", "`PartialEq`, `Eq` and `Hash`: the map hashes the key to pick a bucket, then compares keys with `==`", "None: any struct can be a `HashMap` key"],
   ans: 1,
-  why: "`HashMap` puts its `insert` and `get` methods in an `impl` block that requires `K: Eq + Hash`. `Hash` turns the key into a number that picks a bucket. `Eq` checks that the key in that bucket really is the one you asked for. Without both, the methods don't exist for your map: error E0599.",
+  why: "`HashMap` puts its `insert` and `get` methods in an `impl` block that requires `K: Eq + Hash`. `Hash` turns the key into a number that picks a bucket. `==` (from `PartialEq`) checks that the key in that bucket really is the one you asked for, and `Eq` promises that check is a full equality. Without both, the methods don't exist for your map: error E0599.",
   key: "`#[derive(...)]` writes the boring trait impls for you, field by field. A `HashMap` key needs `Eq` and `Hash`, and `Copy` is only allowed when every field is `Copy`.",
   explain: `<p><code>#[derive(Trait)]</code> asks the compiler to write an <code>impl</code> that applies the trait to each field in turn. <code>Debug</code> prints every field, <code>PartialEq</code> compares every field with <code>==</code>, <code>Hash</code> feeds every field to the hasher, and <code>Clone</code> clones every field. It only works if every field already implements the trait.</p>
 <ul><li><b><code>Clone</code></b> is an explicit copy: you call <code>.clone()</code>, and for a <code>String</code> field that means a new heap buffer with the same bytes. In the Memory view, <code>u</code> gets its own <code>"red"</code>.</li><li><b><code>Copy</code></b> is implicit: <code>let b = a</code> copies the bytes and <code>a</code> stays usable. It's only allowed if a bit-for-bit copy is a correct copy, so every field must be <code>Copy</code>. A <code>String</code> field would give two owners of one buffer. That's the <b>Copy a String?</b> variant, error E0204.</li></ul>
@@ -1149,7 +1149,7 @@ fn main() {
         S(19, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1")])], [dtMap()],
           { n: "`insert` runs the derived `Hash`: it feeds `x` and then `y` to the hasher, and the result picks a bucket. `a` is copied into the table, since `Point` is `Copy`. `\"home\"` is a `&'static str`: only the pointer and length are stored." }),
         S(20, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1")])], [dtMap()],
-          { o: "Some(\"home\")", n: "A brand new `Point { x: 1, y: 2 }` hashes to the same number, so `get` looks in the same bucket. Then derived `Eq` checks that the stored key really equals it." }),
+          { o: "Some(\"home\")", n: "A brand new `Point { x: 1, y: 2 }` hashes to the same number, so `get` looks in the same bucket. Then derived `PartialEq::eq` checks that the stored key really equals it. `Eq` has no methods of its own: it only promises that `==` is a full equality." }),
         S(21, [dtMain([v("places", "HashMap<Point, &str>", "own", "len 1", "dt1"), v("t", "Tag", "own", "{ name: ● }", "dt2")])],
           [dtMap(), hp("dt2", "heap bytes", '"red"', "len 3 · cap 3")],
           { n: "`Tag` holds a `String`, so it owns a heap buffer. It derives `Clone` but can't derive `Copy`." }),
@@ -1246,7 +1246,7 @@ fn main() {
 
 {
 /* ------------------------------------------------------------------ From, Into and TryFrom */
-const tfMain = (extra = []) => f("main", [v("f", "Fahrenheit", "val", "Fahrenheit(212.0)"), ...extra]);
+const tfMain = (extra = []) => f("main", [v("f", "Fahrenheit", "own", "Fahrenheit(212.0)"), ...extra]);
 const tfBad = (st = "live") => hp("tf1", "String", '"150 is out of range"', "len 19 · the error message", st);
 RF.lab({
   id: "tryfrom", cat: "traits", title: "From, Into and TryFrom",
@@ -1295,24 +1295,24 @@ fn main() {
     println!("300 as u8: {}", 300i32 as u8);
 }`,
       steps: [
-        S(7, [f("Fahrenheit::from", [v("c", "Celsius", "val", "Celsius(100.0)")]), f("main", [v("f", "Fahrenheit", "uninit")])], [],
-          { n: "You never wrote an `into` method. `.into()` comes from std's blanket impl: `Into<U>` for any `T` where `U: From<T>`. It just calls your `from`." }),
+        S(7, [f("Fahrenheit::from", [v("c", "Celsius", "own", "Celsius(100.0)")]), f("main", [v("f", "Fahrenheit", "uninit")])], [],
+          { n: "You never wrote an `into` method. `.into()` comes from std's blanket impl: `Into<U>` for any `T` where `U: From<T>`. It just calls your `from`. `Celsius` isn't `Copy`, so the temporary moves into `c`." }),
         S(25, [tfMain()], [],
           { n: "100 × 9 / 5 + 32 = 212. The `let f: Fahrenheit` annotation is what tells `.into()` which `From` impl to use." }),
         S(26, [tfMain()], [], { o: "100C = 212F" }),
         S(17, [f("Percent::try_from", [v("n", "i32", "val", "42")]), tfMain()], [],
           { n: "42 is in `0..=100`, so `try_from` returns `Ok(Percent(42))`. Casting with `as u8` is safe here: the range check came first." }),
-        S(27, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)")])], [],
+        S(27, [tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)")])], [],
           { n: "`.map(|p| p.0)` reaches into the `Ok` and keeps the inner `u8`." }),
-        S(19, [f("Percent::try_from", [v("n", "i32", "val", "150")]), tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)")])], [tfBad()],
+        S(19, [f("Percent::try_from", [v("n", "i32", "val", "150")]), tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)")])], [tfBad()],
           { n: "150 is out of range. No `Percent` is ever built. `format!` allocates the error message on the heap." }),
-        S(28, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+        S(28, [tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
           { n: "`map` skips an `Err`, so `bad` holds the message. The caller decides what to do with it." }),
-        S(29, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+        S(29, [tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
           { o: "Ok(42) Err(\"150 is out of range\")" }),
-        S(30, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+        S(30, [tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
           { o: "u8::try_from(300) is Err: true", n: "std implements `TryFrom` between every pair of integer types. 300 doesn't fit in 0..=255, so you get an `Err` holding a `TryFromIntError`." }),
-        S(31, [tfMain([v("ok", "Result<u8, String>", "val", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
+        S(31, [tfMain([v("ok", "Result<u8, String>", "own", "Ok(42)"), v("bad", "Result<u8, String>", "own", "Err(●)", "tf1")])], [tfBad()],
           { o: "300 as u8: 44", n: "`as` never fails. 300 is `0x12C`. It keeps the low byte `0x2C`, which is 44, and drops the rest without a warning." }),
         S(32, [f("main", [v("f", "Fahrenheit", "dropped"), v("ok", "Result<u8, String>", "dropped"), v("bad", "Result<u8, String>", "dropped")])], [tfBad("freed")],
           { n: "Dropping `bad` frees the error message." }),
@@ -1363,6 +1363,9 @@ const abKey = (s = "live") => hp("h2", "heap bytes", '"alice"', "len 5 · cap 5 
 const abMap = () => v("ages", "HashMap<String, u32>", "own", "1 entry", "h1");
 const abA = () => v("a", "Option<&u32>", "ref", "Some(&30)", "h1");
 const abB = () => v("b", "Option<&u32>", "ref", "Some(&30)", "h1");
+// under NLL a borrow ends at its last use: `a` after line 12, `b` after line 14
+const abAEnd = () => v("a", "Option<&u32>", "end");
+const abBEnd = () => v("b", "Option<&u32>", "end");
 RF.lab({
   id: "asref-borrow", cat: "traits", title: "AsRef, Borrow and looking up String keys with &str",
   q: "`ages` is a `HashMap<String, u32>`. Does `ages.get(\"alice\")` compile, and does it allocate a `String` for the lookup?",
@@ -1402,19 +1405,19 @@ fn main() {
           { n: "`\"alice\"` is a `&str` pointing into the program binary. `get` accepts it because `String: Borrow<str>`. It hashes the 5 bytes, finds the entry and compares bytes. The heap is unchanged: no key was built." }),
         S(12, [f("main", [abMap(), abA()])], [abTable(), abKey()],
           { o: "borrowed key: Some(30)", n: "`a` is a reference to the value inside the table." }),
-        S(13, [f("main", [abMap(), abA(), v("(temp)", "String", "own", null, "h3")])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary")],
+        S(13, [f("main", [abMap(), abAEnd(), v("(temp)", "String", "own", null, "h3")])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary")],
           { n: "`\"alice\".to_string()` allocates a new `String` on the heap only so that we can pass `&String`. The lookup uses it once." }),
-        S(14, [f("main", [abMap(), abA(), v("(temp)", "String", "dropped"), abB()])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary", "freed")],
+        S(14, [f("main", [abMap(), abAEnd(), v("(temp)", "String", "dropped"), abB()])], [abTable(), abKey(), hp("h3", "heap bytes", '"alice"', "len 5 · cap 5 · temporary", "freed")],
           { o: "owned key: Some(30)", n: "Same answer, but it cost an allocation and a free. The temporary died at the end of line 13. Prefer `get(\"alice\")`." }),
-        S(4, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey()],
+        S(4, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abAEnd(), abBEnd()])], [abTable(), abKey()],
           { n: "`S = &str`. `as_ref()` on a `&str` just returns it. The literal lives in the binary, so no heap is involved." }),
-        S(5, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey()],
+        S(5, [f("greet::<&str>", [v("name", "&str", "ref", '"bob"'), v("s", "&str", "ref", '"bob"')]), f("main", [abMap(), abAEnd(), abBEnd()])], [abTable(), abKey()],
           { o: "hi bob (3 bytes)" }),
-        S(4, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
+        S(4, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abAEnd(), abBEnd()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
           { n: "A second copy of `greet`, with `S = String`. `name` owns the `String`, and `as_ref()` borrows a `&str` from it." }),
-        S(5, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
+        S(5, [f("greet::<String>", [v("name", "String", "own", null, "h4"), v("s", "&str", "ref", "ptr · len 2", "h4")]), f("main", [abMap(), abAEnd(), abBEnd()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2")],
           { o: "hi cy (2 bytes)" }),
-        S(6, [f("greet::<String>", [v("name", "String", "dropped"), v("s", "&str", "end")]), f("main", [abMap(), abA(), abB()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2", "freed")],
+        S(6, [f("greet::<String>", [v("name", "String", "dropped"), v("s", "&str", "end")]), f("main", [abMap(), abAEnd(), abBEnd()])], [abTable(), abKey(), hp("h4", "heap bytes", '"cy"', "len 2 · cap 2", "freed")],
           { n: "`greet` owned the `String`, so it frees `\"cy\"` when it returns." }),
         S(17, [f("main", [v("ages", "HashMap<String, u32>", "dropped"), v("a", "Option<&u32>", "end"), v("b", "Option<&u32>", "end")])], [abTable("freed"), abKey("freed")],
           { n: "Dropping the map drops its keys first, freeing `\"alice\"`, then the table." }),
@@ -1581,6 +1584,8 @@ RF.lab({
   variants: [
     {
       id: "works", name: "Works",
+      // audit: `n`/`s` are derived from `item`, and the loop keeps `items` borrowed for the whole body
+      audit: { skip: ["borrow-after-last-use"] },
       code: `use std::any::Any;
 
 fn main() {
@@ -1634,7 +1639,7 @@ fn main() {
           { o: "owned again: ann" }),
         S(26, [f("main", [v("items", "Vec<Box<dyn Any>>", "dropped"), v("last", "Box<dyn Any>", "moved"), v("mid", "Box<dyn Any>", "moved"), v("s", "Box<String>", "dropped")])],
           [adVec("[(●, ●), _, _]", "len 1 · cap 3", undefined, "freed"), adI("freed"), adVt[0], adS("freed", "same allocation, now a thin Box<String>"), adB("freed"), adVt[1], adR("freed"), adVt[2]],
-          { n: "`s` frees `\"ann\"` and its box. `items` drops the `i32` box through `vt1`'s drop entry, then frees its buffer. The vtables are static and stay." }),
+          { n: "`s` frees `\"ann\"` and its box. `items` frees the `i32` box using the size and align in `vt1`. An `i32` needs no drop code, so no drop function runs. Then it frees its buffer. The vtables are static and stay." }),
       ],
     },
     {
@@ -2281,9 +2286,9 @@ fn main() {
           { n: "A `Playlist` is just its `Vec`: 24 bytes on the stack, pointing to a buffer of two `String`s, each with its own bytes." }),
         S(10, [f("<&Playlist as IntoIterator>::into_iter", [v("self", "&Playlist", "ref", null, "@main.list.songs")]), f("main", [v("list.songs", "Vec<String>", "own", null, "h1")])], itSongs(),
           { n: "`for s in &list` calls your `into_iter(&list)`. It just returns `self.songs.iter()`, the slice iterator `Vec` already has." }),
-        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 0 of 2", "h1"), v("s", "&String", "ref", null, "h2")])], itSongs(),
+        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 1 of 2", "h1"), v("s", "&String", "ref", null, "h2")])], itSongs(),
           { o: "play Intro", n: "`next()` yields `Some(&list.songs[0])`. `s` is a `&String`, matching `Item = &'a String`." }),
-        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 1 of 2", "h1"), v("s", "&String", "ref", null, "h3")])], itSongs(),
+        S(28, [f("main", [v("list.songs", "Vec<String>", "own", null, "h1"), v("(iter)", "slice::Iter<String>", "ref", "at 2 of 2", "h1"), v("s", "&String", "ref", null, "h3")])], itSongs(),
           { o: "play Outro" }),
         S(30, [f("<Playlist as IntoIterator>::into_iter", [v("self", "Playlist", "own", null, "h1")]), f("main", [v("list.songs", "Vec<String>", "moved", "moved → into_iter")])], itSongs(),
           { n: "The first loop ended and its borrow with it. `for s in list` picks the by-value impl: `list` moves into `into_iter`, which turns the `Vec` into `vec::IntoIter`." }),
@@ -2505,8 +2510,8 @@ fn main() {
           { n: "Returning `self` moves it back out. Only the builder's stack bytes (the `String`'s pointer, length, capacity and the `u32`) are copied. The heap buffer stays where it is." }),
         S(18, [f("RequestBuilder::retries", [v("self", "RequestBuilder", "own", BD_DONE, "h1"), v("n", "u32", "val", "3")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → retries"), v("req", "Request", "uninit")])], [BD_LIT, BD_URL()],
           { n: "Same builder, moved into `retries`. The arrow still points at the same buffer: nothing was cloned." }),
-        S(22, [f("RequestBuilder::build", [v("self", "RequestBuilder", "moved", "fields moved into Request")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → build"), v("req", "Request", "own", BD_DONE, "h1")])], [BD_LIT, BD_URL()],
-          { n: "`build(self)` owns the builder, so it can move `self.url` straight into the `Request`. No `clone` needed. The builder is used up." }),
+        S(22, [f("RequestBuilder::build", [v("self", "RequestBuilder", "moved", "fields moved into Request")]), f("main", [v("(temp)", "RequestBuilder", "moved", "moved → build"), v("req", "Request", "uninit")])], [BD_LIT, BD_URL()],
+          { n: "`build(self)` owns the builder, so it can move `self.url` straight into the `Request` it returns. No `clone` needed. The builder is used up. `req` is bound only when the whole `let` finishes." }),
         S(31, [f("main", [v("req", "Request", "own", BD_DONE, "h1")])], [BD_LIT, BD_URL()],
           { o: "/users (retries: 3)", n: "One heap allocation from start to finish, now owned by `req`." }),
         S(32, [f("main", [v("req", "Request", "dropped")])], [BD_LIT, BD_URL("freed")],

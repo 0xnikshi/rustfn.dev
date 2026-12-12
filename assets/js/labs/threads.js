@@ -634,7 +634,10 @@ help: to force the closure to take ownership of \`nums\` (and any other referenc
 const cfg = (lock, st = "own") => v("config", "RwLock<String>", st, lock, "h1");
 const cfgHeap = (val, s = "live") => hp("h1", "heap bytes", `"${val}"`, `len ${val.length}`, s);
 const rguard = () => v("guard", "RwLockReadGuard", "ref", null, "@main.config");
-const rwMain = (st, l, lock, extra = []) => M(st, l, [cfg(lock), v("r1", "ScopedJoinHandle", "own", "thread #1"), v("r2", "ScopedJoinHandle", "own", "thread #2"), ...extra]);
+const rwMain = (st, l, lock, extra = [], r1 = v("r1", "ScopedJoinHandle", "own", "thread #1"), r2 = v("r2", "ScopedJoinHandle", "own", "thread #2")) => M(st, l, [cfg(lock), r1, r2, ...extra]);
+const rwRes = (i, st = "own") => st === "own" ? v(`r${i}`, "ScopedJoinHandle", "own", `thread #${i} · result "v1"`, `h${i + 1}`) : v(`r${i}`, "ScopedJoinHandle", "moved", "moved → join()");
+const rwCopy = (i, s = "live") => hp(`h${i + 1}`, "heap bytes", '"v1"', `len 2 · clone from #${i}`, s);
+const rwRet = (i) => v("(return)", "String", "own", null, `h${i + 1}`);
 RF.lab({
   id: "rwlock", cat: "threads", kind: "threads", title: "RwLock: many readers, one writer",
   q: "Two threads hold read guards on an `RwLock`. What happens when a third thread calls `write()`?",
@@ -677,12 +680,13 @@ fn main() {
           { time: "t = 0 ms", n: "`#2` gets a read guard too, without waiting. Two readers now hold the lock at the same time." }),
         S(16, [rwMain("block", 16, "read by #1, #2 · writer waiting"), T(1, "sleep", 10, [rguard()]), T(2, "sleep", 10, [rguard()])], [cfgHeap("v1")],
           { time: "t = 10 ms", n: "`main` asks for `write()`. It can't have `&mut` while readers exist, so it blocks." }),
-        S(11, [rwMain("block", 16, "read by #1, #2 · writer waiting"), T(1, "run", 11, [rguard()]), T(2, "run", 11, [rguard()])], [cfgHeap("v1")],
-          { time: "t = 30 ms", n: "Both readers wake up and clone the string they're guarding: `\"v1\"`." }),
-        S(16, [rwMain("run", 16, "write-locked by main", [v("(write guard)", "RwLockWriteGuard", "mut", null, "@main.config")]), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2")],
-          { time: "t = 30 ms", n: "The last read guard is dropped and `main` gets the write guard. `push_str` changes the string, then the temporary guard is dropped at the `;`." }),
-        S(17, [rwMain("run", 17, "unlocked"), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2")], { o: "reader 1 saw v1" }),
-        S(18, [rwMain("run", 18, "unlocked"), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2")], { o: "reader 2 saw v1", n: "Neither reader saw the write, which happened only after they let go." }),
+        S(11, [rwMain("block", 16, "read by #1, #2 · writer waiting"), T(1, "run", 11, [rguard(), rwRet(1)]), T(2, "run", 11, [rguard(), rwRet(2)])], [cfgHeap("v1"), rwCopy(1), rwCopy(2)],
+          { time: "t = 30 ms", n: "Both readers wake up and clone the string they're guarding. `String::clone` allocates, so each reader gets its own `\"v1\"` buffer to return." }),
+        S(16, [rwMain("run", 16, "write-locked by main", [v("(write guard)", "RwLockWriteGuard", "mut", null, "@main.config")], rwRes(1), rwRes(2)), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2"), rwCopy(1), rwCopy(2)],
+          { time: "t = 30 ms", n: "The last read guard is dropped and `main` gets the write guard. `push_str` changes the string, then the temporary guard is dropped at the `;`. The two clones wait in the finished threads' results." }),
+        S(17, [rwMain("run", 17, "unlocked", [], rwRes(1, "moved"), rwRes(2)), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2"), rwCopy(1, "freed"), rwCopy(2)],
+          { o: "reader 1 saw v1", n: "`join()` consumes `r1` and hands back `#1`'s clone. It's a temporary, so it's freed at the end of the `println!` statement." }),
+        S(18, [rwMain("run", 18, "unlocked", [], rwRes(1, "moved"), rwRes(2, "moved")), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2"), rwCopy(1, "freed"), rwCopy(2, "freed")], { o: "reader 2 saw v1", n: "Neither reader saw the write, which happened only after they let go. `#2`'s clone is freed the same way." }),
         S(20, [M("run", 20, [cfg("read by main")]), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2")], { o: "now v1+v2" }),
         S(21, [M("done", null, [v("config", "RwLock<String>", "dropped")]), T(1, "done", null), T(2, "done", null)], [cfgHeap("v1+v2", "freed")]),
       ],
@@ -934,7 +938,8 @@ const pBox = (poisoned, strong, lock, s = "live") => hp("h1", "ArcInner<Mutex<Ve
 const pBuf = (val, s = "live") => hp("h2", "heap buffer", val, `len ${val.split(",").length}`, s);
 const pData = () => v("data", "Arc<Mutex<Vec<i32>>>", "rc", null, "h1");
 const pD2 = () => v("d2", "Arc<Mutex<Vec<i32>>>", "moved", "moved → #1");
-const pMain = (st, l, result, extra = []) => M(st, l, [pData(), pD2(), result ? v("result", "thread::Result<()>", "own", "Err(panic payload)") : v("result", "thread::Result<()>", "uninit"), ...extra]);
+const pMain = (st, l, result, extra = []) => M(st, l, [pData(), pD2(), result ? v("result", "thread::Result<()>", "own", "Err(panic payload)", "h3") : v("result", "thread::Result<()>", "uninit"), ...extra]);
+const pPay = (s = "live") => hp("h3", "Box<dyn Any + Send>", '&\'static str "worker failed mid-update"', "panic payload", s);
 const pThr = (st, l) => T(1, st, l, [v("d2", "Arc<Mutex<Vec<i32>>>", "rc", null, "h1"), v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]);
 const pDead = () => T(1, "killed", null, [v("d2", "Arc<Mutex<Vec<i32>>>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "dropped")]);
 const pCode = (lockLine) => `use std::sync::{Arc, Mutex};
@@ -962,12 +967,12 @@ const pCommon = () => [
     { n: "The worker locks the mutex. `v` is a guard that gives it `&mut Vec<i32>`." }),
   S(9, [pMain("block", 12), pThr("run", 9)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2, 3]")],
     { n: "It changes the data. In real code this might be step one of an update that has several steps." }),
-  S(10, [pMain("block", 12), pThr("run", 10)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2, 3]")],
-    { n: "The thread panics while `v` still holds the lock. Its message goes to stderr, and the thread starts unwinding." }),
-  S(12, [pMain("run", 12, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")],
-    { n: "Unwinding drops `v`. The guard sees that its thread is panicking, so it marks the mutex **poisoned** before it unlocks. `join` returns `Err` because the thread panicked." }),
-  S(13, [pMain("run", 13, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")], { o: "worker panicked: true" }),
-  S(14, [pMain("run", 14, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]")], { o: "poisoned: true",
+  S(10, [pMain("block", 12), pThr("run", 10)], [pBox(false, 2, "locked by #1"), pBuf("[1, 2, 3]"), pPay()],
+    { n: "The thread panics while `v` still holds the lock. `panic!` boxes its message on the heap as the payload. The message goes to stderr, and the thread starts unwinding." }),
+  S(12, [pMain("run", 12, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]"), pPay()],
+    { n: "Unwinding drops `v`. The guard sees that its thread is panicking, so it marks the mutex **poisoned** before it unlocks. `join` returns `Err` holding the payload, because the thread panicked." }),
+  S(13, [pMain("run", 13, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]"), pPay()], { o: "worker panicked: true" }),
+  S(14, [pMain("run", 14, true), pDead()], [pBox(true, 1, "unlocked"), pBuf("[1, 2, 3]"), pPay()], { o: "poisoned: true",
     n: "The poison flag stays set. From now on every `lock()` returns `Err(PoisonError)`, to warn you that the data may be half-updated." }),
 ];
 RF.lab({
@@ -987,11 +992,11 @@ RF.lab({
       code: pCode("let v = data.lock().unwrap_or_else(|e| e.into_inner());"),
       steps: [
         ...pCommon(),
-        S(15, [pMain("run", 15, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]")],
+        S(15, [pMain("run", 15, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]"), pPay()],
           { n: "`lock()` returns `Err(PoisonError)`. `unwrap_or_else` takes the error, and `into_inner()` gives back the guard inside it. `main` now holds the lock as usual." }),
-        S(16, [pMain("run", 16, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]")],
+        S(16, [pMain("run", 16, true, [v("v", "MutexGuard<Vec<i32>>", "mut", null, "h1")]), pDead()], [pBox(true, 1, "locked by main"), pBuf("[1, 2, 3]"), pPay()],
           { o: "recovered [1, 2, 3]", n: "The `push` finished before the panic, so the data is fine here. In real code, this is where you'd check or repair it." }),
-        S(17, [M("done", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "dropped")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed")]),
+        S(17, [M("done", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "dropped")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed"), pPay("freed")]),
       ],
     },
     {
@@ -1005,7 +1010,7 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
       },
       steps: [
         ...pCommon(),
-        S(15, [M("killed", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), pD2(), v("result", "thread::Result<()>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "bad", "Err(PoisonError)")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed")],
+        S(15, [M("killed", null, [v("data", "Arc<Mutex<Vec<i32>>>", "dropped"), pD2(), v("result", "thread::Result<()>", "dropped"), v("v", "MutexGuard<Vec<i32>>", "bad", "Err(PoisonError)")]), pDead()], [pBox(true, 0, "unlocked", "freed"), pBuf("[1, 2, 3]", "freed"), pPay("freed")],
           { n: "`lock()` returns `Err(PoisonError)` and `unwrap()` panics, so now `main` panics too. The worker's panic has spread, and the process exits with code 101. Line 16 never runs." }),
       ],
     },
@@ -1113,11 +1118,14 @@ fn main() {
 /* ------------------------------------------------------------------ sync-channel */
 const scT = (st, l, vars = []) => f("thread #1", vars, { st, l });
 const scM = (st, l, vars = []) => f("main", vars, { st, l });
-const scQ = (queue, senders, cap = 2, s = "live") => hp("h1", "sync_channel<i32>", queue, `capacity ${cap} · senders ${senders} · receiver 1`, s);
+const scQ = (queue, senders, cap = 2, s = "live", rx = 1) => hp("h1", "sync_channel<i32>", queue, `capacity ${cap} · senders ${senders} · receiver ${rx}`, s);
 const scTx = () => v("tx", "SyncSender<i32>", "rc", null, "h1");
 const scRx = () => v("rx", "Receiver<i32>", "own", null, "h1");
 const scProd = (st, val) => v("producer", "JoinHandle<()>", st, val);
-const scMain = (st, l, extra = []) => scM(st, l, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), scRx(), scProd("own", "thread #1"), ...extra]);
+const scRxFor = () => v("rx", "Receiver<i32>", "moved", "consumed by for");
+const scIter = () => v("(for iter)", "IntoIter<i32>", "own", "owns rx", "h1");
+// loop = true once `for msg in rx` has moved `rx` into the loop's iterator
+const scMain = (st, l, extra = [], loop = false) => scM(st, l, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), loop ? scRxFor() : scRx(), scProd("own", "thread #1"), ...(loop ? [scIter()] : []), ...extra]);
 const scWork = (st, l, i) => scT(st, l, [scTx(), v("i", "i32", "val", `${i}`)]);
 const scRendezvous = (ctor) => `use std::sync::mpsc;
 
@@ -1162,7 +1170,7 @@ fn main() {
 }`,
       steps: [
         S(6, [scM("run", 6, [scTx(), scRx()])], [scQ("[]", 1)],
-          { n: "One allocation holds the queue, with room for exactly 2 messages. `tx` is a `SyncSender`, the bounded version of `Sender`." }),
+          { n: "`sync_channel` puts the channel's state on the heap: a queue with room for exactly 2 messages. `tx` is a `SyncSender`, the bounded version of `Sender`." }),
         S(7, [scMain("run", 7), scT("ready", null, [scTx()])], [scQ("[]", 1)],
           { n: "`tx` moves into the producer thread. `main` keeps `rx`." }),
         S(9, [scMain("sleep", 12), scWork("run", 9, 1)], [scQ("[1]", 1)],
@@ -1173,20 +1181,20 @@ fn main() {
           { time: "t = 0 ms", n: "`send(3)` finds no free slot, so it **blocks** the producer. With `channel()` it would return at once and the queue would keep growing." }),
         S(9, [scMain("sleep", 12), scWork("block", 9, 3)], [scQ("[1, 2] (full)", 1)],
           { time: "t = 0 → 50 ms", n: "For the rest of the 50 ms the producer sits blocked. It uses no CPU and the queue never grows past 2." }),
-        S(14, [scMain("run", 14, [v("msg", "i32", "val", "1")]), scWork("run", 9, 3)], [scQ("[2, 3] (full)", 1)],
-          { time: "t = 50 ms", o: "got 1", n: "`main` wakes up and receives `1`. That frees a slot, so the producer's `send(3)` completes and the queue is full again." }),
-        S(14, [scMain("run", 14, [v("msg", "i32", "val", "2")]), scWork("run", 9, 4)], [scQ("[3, 4] (full)", 1)],
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "1")], true), scWork("run", 9, 3)], [scQ("[2, 3] (full)", 1)],
+          { time: "t = 50 ms", o: "got 1", n: "`for msg in rx` moves `rx` into the loop's iterator. `main` wakes up and receives `1`. That frees a slot, so the producer's `send(3)` completes and the queue is full again." }),
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "2")], true), scWork("run", 9, 4)], [scQ("[3, 4] (full)", 1)],
           { time: "t = 50 ms", o: "got 2", n: "Each `recv` lets exactly one more `send` through. The producer can never be more than 2 messages ahead." }),
-        S(14, [scMain("run", 14, [v("msg", "i32", "val", "3")]), scT("done", null)], [scQ("[4]", 0)],
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "3")], true), scT("done", null)], [scQ("[4]", 0)],
           { time: "t = 50 ms", o: "got 3", n: "The loop ends and the producer's closure returns, dropping `tx`. No senders are left, but `4` is still queued." }),
-        S(14, [scMain("run", 14, [v("msg", "i32", "val", "4")]), scT("done", null)], [scQ("[]", 0)],
+        S(14, [scMain("run", 14, [v("msg", "i32", "val", "4")], true), scT("done", null)], [scQ("[]", 0)],
           { time: "t = 50 ms", o: "got 4" }),
-        S(13, [scMain("run", 13), scT("done", null)], [scQ("[] (closed)", 0)],
-          { n: "The queue is empty and every sender is gone, so `recv` returns `Err` and the `for` loop ends, just like with `channel()`." }),
-        S(16, [scM("run", 16, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), v("rx", "Receiver<i32>", "moved", "consumed by for"), scProd("moved", "joined")]), scT("done", null)], [scQ("[] (closed)", 0)],
+        S(13, [scM("run", 13, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), scRxFor(), scProd("own", "thread #1")]), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed", 0)],
+          { n: "The queue is empty and every sender is gone, so `recv` returns `Err` and the `for` loop ends, just like with `channel()`. The loop drops its iterator and the receiver with it. With no senders or receiver left, the channel is freed." }),
+        S(16, [scM("run", 16, [v("tx", "SyncSender<i32>", "moved", "moved → #1"), scRxFor(), scProd("moved", "joined")]), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed", 0)],
           { n: "The producer has already finished, so `join` returns right away." }),
-        S(17, [scM("run", 17), scT("done", null)], [scQ("[] (closed)", 0)], { o: "done" }),
-        S(18, [scM("done", null), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed")]),
+        S(17, [scM("run", 17), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed", 0)], { o: "done" }),
+        S(18, [scM("done", null), scT("done", null)], [scQ("[] (closed)", 0, 2, "freed", 0)]),
       ],
     },
     {
@@ -2068,7 +2076,7 @@ RF.lab({
         S(9, [arM("run", 9, [arH()]), arT("ready", null)], arStatics("0", "false"),
           { n: "Same program, but every ordering is `Relaxed`. It compiles: orderings are a promise about other threads, and the compiler can't check them." }),
         S(10, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("0", "false"),
-          { n: "The consumer spins on a Relaxed load. Relaxed still guarantees it eventually sees `true`, but nothing about other memory." }),
+          { n: "The consumer spins on a Relaxed load. The memory model says the store should become visible in a reasonable time, so in practice it soon sees `true`. Relaxed promises nothing about other memory." }),
         S(16, [arM("run", 16, [arH()]), arT("run", 10)], arStatics("42", "false"),
           { n: "`DATA = 42`, Relaxed." }),
         S(17, [arM("run", 17, [arH()]), arT("run", 10)], arStatics("42", "true · Relaxed"),
