@@ -1558,3 +1558,109 @@ error[E0599]: the method \`collect\` exists for struct \`Flatten<std::vec::IntoI
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ fn-pointers */
+const fpMain = (l, vars) => f("main", vars, { l });
+const fpOpFn = v("op", "fn(i32) -> i32", "val", "double  · 8 bytes");
+const fpOpCl = v("op", "fn(i32) -> i32", "val", "|x| x + 100  · 8 bytes");
+const fpTable = v("table", "[(&str, fn(i32, i32) -> i32); 3]", "val", '[("add", add), ("sub", |a, b| a - b), ("max", |a, b| ..)]  · 3 × 24 bytes');
+const fpRow = (name, fn) => [fpTable, v("name", "&str", "val", `"${name}"`), v("f", "fn(i32, i32) -> i32", "val", `${fn}  · 8 bytes`)];
+RF.lab({
+  id: "fn-pointers", cat: "closures", title: "Function pointers vs closures: fn(i32) -> i32",
+  q: "`let mut op: fn(i32) -> i32 = double;` compiles. Which of these can you assign to `op` next?",
+  opts: ["Any closure that takes an `i32` and returns an `i32`", "Only closures that capture nothing, like `|x| x + 100`", "Only named functions: closures are never `fn` pointers"],
+  ans: 1,
+  why: "`fn(i32) -> i32` is a plain code address, 8 bytes. A closure that captures nothing has no data to carry, so the compiler can turn it into a function and hand out its address. A closure that captures `offset` needs somewhere to keep `offset`, and a bare code address has no room for it (E0308).",
+  key: "`fn(..)` is an 8-byte code pointer: named functions and capture-free closures coerce to it. Anything that captures needs `impl Fn`, a generic or `Box<dyn Fn>`.",
+  explain: `<p><code>fn(i32) -&gt; i32</code> (lower-case <code>fn</code>) is a type: the address of some code that takes an <code>i32</code> and returns one. It's 8 bytes on 64-bit, it's <code>Copy</code>, and every value of it has the same type, so you can store them in arrays, struct fields and <code>Vec</code>s without boxing.</p>
+<ul><li>A named function like <code>double</code> coerces to it.</li>
+<li>A closure that captures nothing coerces to it too: it's just a function without a name.</li>
+<li>A closure that captures cannot. Its captures live in the closure's own struct (see <b>A closure is a struct: what it captures decides its size</b>), and a code address has nowhere to put them.</li></ul>
+<p>The table of operations works because <code>add</code> and both closures fit the same pointer type. That's handy for dispatch tables, callbacks into C, and simple plugin lists.</p>
+<p>When you need captures, take <code>impl Fn(i32) -&gt; i32</code> or a generic <code>F: Fn(i32) -&gt; i32</code> instead. Those accept named functions, capture-free closures <i>and</i> capturing ones, and each call is a direct call. <b>Fn, FnMut and FnOnce</b> covers which trait to ask for. Every <code>fn</code> pointer implements all three, so a function that takes <code>impl Fn</code> accepts a <code>fn</code> pointer as well.</p>`,
+  variants: [
+    {
+      id: "works", name: "fn pointers",
+      code: `fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let mut op: fn(i32) -> i32 = double;
+    println!("double: {}", op(5));
+    op = |x| x + 100;
+    println!("closure: {}", op(5));
+    println!("size: {} bytes", std::mem::size_of::<fn(i32) -> i32>());
+
+    let table: [(&str, fn(i32, i32) -> i32); 3] = [
+        ("add", add),
+        ("sub", |a, b| a - b),
+        ("max", |a, b| if a > b { a } else { b }),
+    ];
+    for (name, f) in table {
+        println!("{name}(7, 3) = {}", f(7, 3));
+    }
+}`,
+      steps: [
+        S(10, [fpMain(10, [fpOpFn])], [],
+          { n: "`op` holds the address of `double`'s code. That's all a `fn` pointer is: 8 bytes, no captured data." }),
+        S(2, [fpMain(11, [fpOpFn]), f("double", [v("x", "i32", "val", "5")], { l: 2 })], [],
+          { n: "Calling `op(5)` jumps to whatever code `op` points at. Here that's `double`." }),
+        S(11, [fpMain(11, [fpOpFn])], [], { o: "double: 10" }),
+        S(12, [fpMain(12, [fpOpCl])], [],
+          { n: "`|x| x + 100` uses no outside variables. The compiler makes it a hidden function and stores that function's address in `op`. Same type, same 8 bytes." }),
+        S(13, [fpMain(13, [fpOpCl])], [], { o: "closure: 105" }),
+        S(14, [fpMain(14, [fpOpCl])], [],
+          { o: "size: 8 bytes", n: "A `fn` pointer is one machine address. It never grows, because it never carries data." }),
+        S(20, [fpMain(20, [fpOpCl, fpTable])], [],
+          { n: "Each row is a `&str` (16 bytes) plus a `fn` pointer (8). A named function and two closures sit in one array because all three coerce to `fn(i32, i32) -> i32`. No `Box`, no heap." }),
+        S(22, [fpMain(22, fpRow("add", "add"))], [], { o: "add(7, 3) = 10", n: "Row 0 points at the named function `add`." }),
+        S(22, [fpMain(22, fpRow("sub", "|a, b| a - b"))], [], { o: "sub(7, 3) = 4", n: "Row 1 points at the first closure's code." }),
+        S(22, [fpMain(22, fpRow("max", "|a, b| if a > b { a } else { b }"))], [], { o: "max(7, 3) = 7" }),
+        S(24, [fpMain(24, [fpOpCl, fpTable])], [], { n: "Nothing to free: the table, its strings and its pointers are all stack values or static data." }),
+      ],
+    },
+    {
+      id: "captures", name: "Closure that captures",
+      code: `fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn main() {
+    let mut op: fn(i32) -> i32 = double;
+    println!("double: {}", op(5));
+    let offset = 100;
+    op = |x| x + offset;
+    println!("closure: {}", op(5));
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:9:10
+  |
+9 |     op = |x| x + offset;
+  |          ^^^^^^^^^^^^^^ expected fn pointer, found closure
+  |
+  = note: expected fn pointer \`fn(i32) -> i32\`
+                found closure \`{closure@src/main.rs:9:10: 9:13}\`
+note: closures can only be coerced to \`fn\` types if they do not capture any variables
+ --> src/main.rs:9:18
+  |
+9 |     op = |x| x + offset;
+  |                  ^^^^^^ \`offset\` captured here`,
+      },
+      steps: [
+        S(6, [fpMain(6, [fpOpFn])], [], { n: "Same start: `op` is an 8-byte pointer to `double`." }),
+        S(8, [fpMain(8, [fpOpFn, v("offset", "i32", "val", "100")])], []),
+        S(9, [fpMain(9, [v("op", "fn(i32) -> i32", "bad", "{ offset: &i32 } won't fit"), v("offset", "i32", "val", "100")])], [],
+          { n: "This closure reads `offset`, so it's a struct with a `&i32` field. A `fn` pointer is only a code address, with no room for that field, so rustc refuses (E0308). Take `impl Fn(i32) -> i32` or `Box<dyn Fn(i32) -> i32>` instead, or pass `offset` as a parameter." }),
+      ],
+    },
+  ],
+});
+}

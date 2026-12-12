@@ -1293,3 +1293,202 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ sets-btreemap */
+const sbText = v("text", "&str", "ref", '"pear fig apple fig"');
+const sbMap = (val, to, s = "own") => v("counts", "BTreeMap<&str, i32>", s, val, to);
+const sbNode = (val, meta, s = "live") => hp("h1", "B-tree node", val, meta, s);
+const sbFull = (s) => sbNode("[apple: 1, fig: 2, pear: 1]", "3 entries · kept in key order", s);
+const sbSet = (val, to, s = "own") => v("seen", "HashSet<i32>", s, val, to);
+const sbTable = (val, meta, s = "live") => hp("h2", "hash table", val, meta, s);
+const sbT2 = () => sbTable("{3, 1} in hash order", "2 entries · order not specified");
+RF.lab({
+  id: "sets-btreemap", cat: "basics", title: "HashSet, BTreeMap and iteration order",
+  q: "You count words into a `BTreeMap` and loop over it with `for (w, n) in &counts`. In what order do the words come out?",
+  opts: ["In the order they were first inserted", "In sorted key order, the same on every run", "In an order that can change from run to run"],
+  ans: 1,
+  why: "A `BTreeMap` keeps its keys sorted inside the tree, using the key's `Ord`. Iterating walks the tree from the smallest key to the largest, so the order is always sorted. A `HashMap` or `HashSet` is the one whose order can change between runs.",
+  key: "`HashMap`/`HashSet` iterate in an unspecified order that changes between runs. `BTreeMap`/`BTreeSet` always iterate in sorted key order.",
+  explain: `<p>A <code>HashMap</code> or <code>HashSet</code> places each key by its hash. The default hasher, <code>RandomState</code>, is seeded randomly for every program run (it makes hash-flooding attacks harder), so the iteration order is <b>unspecified</b> and really does change from run to run. Never print or test against it.</p>
+<p>A <code>BTreeMap</code> or <code>BTreeSet</code> stores keys in a sorted tree. Lookups are O(log n) rather than O(1) on average, but iteration is always in key order, and you get range queries like <code>map.range("b".."g")</code>. The keys need <code>Ord</code> instead of <code>Hash + Eq</code>.</p>
+<ul><li>A <code>HashSet</code> is the tool for membership and de-duplication: <code>insert</code> returns <code>true</code> if the value was new and <code>false</code> if it was already there.</li><li>Both kinds allocate on the first insert, not in <code>new()</code>.</li><li>If you already have a <code>HashMap</code>, collect the keys into a <code>Vec</code> and sort it before printing, as in <b>HashMap and the entry API</b>.</li></ul>
+<p>In the <b>Broken</b> variant, <code>Point</code> has no <code>Ord</code>, so a <code>BTreeMap</code> has no way to decide where it goes: E0277. Add <code>PartialOrd, Ord</code> to the derive (fields compare in order, see <b>derive(PartialOrd, Ord): fields compare in order</b>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::{BTreeMap, HashSet};
+
+fn main() {
+    let text = "pear fig apple fig";
+    let mut counts = BTreeMap::new();
+    for w in text.split_whitespace() {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    for (w, n) in &counts {
+        println!("{w}: {n}");
+    }
+    let mut seen = HashSet::new();
+    for id in [3, 1, 3] {
+        let added = seen.insert(id);
+        println!("insert {id}: {added}");
+    }
+    println!("unique: {}", seen.len());
+    println!("has 1: {}", seen.contains(&1));
+}`,
+      steps: [
+        S(4, [f("main", [sbText])], [],
+          { n: "A string literal, stored in the program binary. `text` points at it." }),
+        S(5, [f("main", [sbText, sbMap("empty · no allocation")])], [],
+          { n: "`BTreeMap::new()` doesn't allocate. The key and value types come from the inserts below." }),
+        S(7, [f("main", [sbText, sbMap("1 entry", "h1"), v("w", "&str", "ref", '"pear"')])], [sbNode("[pear: 1]", "1 entry · first insert allocated a node")],
+          { n: "The first insert allocates a tree node on the heap. `\"pear\"` goes in with count 1." }),
+        S(7, [f("main", [sbText, sbMap("2 entries", "h1"), v("w", "&str", "ref", '"fig"')])], [sbNode("[fig: 1, pear: 1]", "2 entries · kept in key order")],
+          { n: "`\"fig\"` sorts before `\"pear\"`, so the tree puts it first. Keys are compared with `Ord`, not hashed." }),
+        S(7, [f("main", [sbText, sbMap("3 entries", "h1"), v("w", "&str", "ref", '"apple"')])], [sbNode("[apple: 1, fig: 1, pear: 1]", "3 entries · kept in key order")],
+          { n: "`\"apple\"` is inserted at the front. The insertion order (pear, fig, apple) is not remembered." }),
+        S(7, [f("main", [sbText, sbMap("3 entries", "h1"), v("w", "&str", "ref", '"fig"')])], [sbFull()],
+          { n: "`\"fig\"` is already there, so its count goes from 1 to 2." }),
+        S(10, [f("main", [sbText, sbMap("3 entries", "h1"), v("w", "&&str", "ref", '"apple"', "h1"), v("n", "&i32", "ref", "1", "h1")])], [sbFull()],
+          { o: "apple: 1", n: "Iterating `&counts` walks the tree from the smallest key. `w` and `n` borrow from the node." }),
+        S(10, [f("main", [sbText, sbMap("3 entries", "h1"), v("w", "&&str", "ref", '"fig"', "h1"), v("n", "&i32", "ref", "2", "h1")])], [sbFull()],
+          { o: "fig: 2" }),
+        S(10, [f("main", [sbText, sbMap("3 entries", "h1"), v("w", "&&str", "ref", '"pear"', "h1"), v("n", "&i32", "ref", "1", "h1")])], [sbFull()],
+          { o: "pear: 1", n: "Sorted order, on every run and every machine." }),
+        S(12, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("empty · no allocation")])], [sbFull()],
+          { n: "A `HashSet` is a `HashMap` with no values. Like the map, `new()` doesn't allocate." }),
+        S(15, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("1 entry", "h2"), v("id", "i32", "val", "3"), v("added", "bool", "val", "true")])], [sbFull(), sbTable("{3}", "1 entry · first insert allocated the table")],
+          { o: "insert 3: true", n: "3 was not in the set, so `insert` adds it and returns `true`. The first insert allocates the table." }),
+        S(15, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("2 entries", "h2"), v("id", "i32", "val", "1"), v("added", "bool", "val", "true")])], [sbFull(), sbT2()],
+          { o: "insert 1: true", n: "1 is new too. Where it lands in the table depends on its hash, and the hasher is seeded randomly for each run." }),
+        S(15, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("2 entries", "h2"), v("id", "i32", "val", "3"), v("added", "bool", "val", "false")])], [sbFull(), sbT2()],
+          { o: "insert 3: false", n: "3 is already there. `insert` leaves the set unchanged and returns `false`: that's how you spot duplicates." }),
+        S(17, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("2 entries", "h2")])], [sbFull(), sbT2()],
+          { o: "unique: 2", n: "Three inserts, two distinct values. The program prints counts and lookups, never the set's own order, so the output is the same on every run." }),
+        S(18, [f("main", [sbText, sbMap("3 entries", "h1"), sbSet("2 entries", "h2")])], [sbFull(), sbT2()],
+          { o: "has 1: true", n: "`contains` hashes 1 and checks one slot: O(1) on average." }),
+        S(19, [f("main", [sbText, sbMap(undefined, undefined, "dropped"), sbSet(undefined, undefined, "dropped")])], [sbFull("freed"), sbTable("{3, 1} in hash order", "2 entries", "freed")],
+          { n: "`seen` and `counts` are dropped in reverse order and free their heap memory." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: `use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let mut names = BTreeMap::new();
+    names.insert(Point { x: 2, y: 0 }, "east");
+    println!("{} names", names.len());
+}`,
+      err: {
+        kind: "compile", lines: [11],
+        text: `error[E0277]: the trait bound \`Point: Ord\` is not satisfied
+  --> src/main.rs:11:11
+   |
+11 |     names.insert(Point { x: 2, y: 0 }, "east");
+   |           ^^^^^^ -------------------- \`Point\` doesn't satisfy the trait bound
+   |           |
+   |           the trait \`Ord\` is not implemented for \`Point\`
+   |
+help: consider annotating \`Point\` with \`#[derive(Ord)]\`
+   |
+ 4 + #[derive(Ord)]
+ 5 | struct Point {
+   |`,
+      },
+      steps: [
+        S(10, [f("main", [v("names", "BTreeMap<Point, &str>", "own", "empty · no allocation")])], [],
+          { n: "`BTreeMap::new()` has no bounds on the key type, so this line is fine on its own. The types are inferred from the insert." }),
+        S(11, [f("main", [v("names", "BTreeMap<Point, &str>", "bad", "insert needs Point: Ord")])], [],
+          { n: "`insert` is declared with `where K: Ord`: the tree must compare a new key with the keys already there to know where it goes. `Point` derives `PartialEq` and `Eq`, but not `Ord`, so rustc rejects the call (E0277)." }),
+        S(12, [f("main", [v("names", "BTreeMap<Point, &str>", "bad", "never built")])], [],
+          { n: "Fix: `#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]`. A `HashMap` would need `Hash` instead of `Ord`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ assert-macros */
+const amItems = (s = "own") => v("items", "Vec<i32>", s, "ptr · len 3 · cap 3", "h1");
+const amHeap = (s = "live") => hp("h1", "[i32]", "[4, 6, 9]", "len 3 · cap 3", s);
+const amTotal = v("total", "i32", "val", "19");
+RF.lab({
+  id: "assert-macros", cat: "basics", title: "assert!, assert_eq! and debug_assert!",
+  q: "`total` is 19. What happens at `assert_eq!(total, 20, \"sum of {items:?}\")`?",
+  opts: ["It prints a warning and carries on", "It panics, printing your message plus `left: 19` and `right: 20`", "It returns `Err`, which `main` must handle"],
+  ans: 1,
+  why: "`assert_eq!` compares the two values with `==`. If they differ it panics. The panic message says `assertion `left == right` failed`, adds your formatted message, then prints both values with `Debug` on lines labelled `left` and `right`.",
+  key: "`assert!` checks a condition, `assert_eq!`/`assert_ne!` also show both values. Both panic on failure, in every build. `debug_assert!` only runs in debug builds.",
+  explain: `<p><code>assert!(cond)</code> panics if <code>cond</code> is <code>false</code>. You can add a message with the same syntax as <code>format!</code>: <code>assert!(total &lt; 100, "total {total} is too big")</code>. Asserts state what must be true at that point; if it isn't, there is a bug, and stopping is safer than carrying on with bad data.</p>
+<p><code>assert_eq!(a, b)</code> and <code>assert_ne!(a, b)</code> compare with <code>==</code> and, on failure, print both values with <code>Debug</code>. So the types need <code>PartialEq</code> and <code>Debug</code>. Seeing <code>left: 19</code> next to <code>right: 20</code> usually tells you what went wrong without a debugger. They're also what you use in <code>#[test]</code> functions.</p>
+<ul><li><code>assert!</code>, <code>assert_eq!</code> and <code>assert_ne!</code> always run, in debug and release builds.</li><li><code>debug_assert!</code>, <code>debug_assert_eq!</code> and <code>debug_assert_ne!</code> are compiled out when debug assertions are off (the default for <code>cargo build --release</code>). Use them for checks that are too slow to keep in production. The program here runs as a debug build, so its <code>debug_assert!</code> is checked.</li><li>A failed assert is a normal panic: the stack unwinds and values are dropped, as in <b>unwrap and expect</b>.</li></ul>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let items = vec![4, 6, 9];
+    let total: i32 = items.iter().sum();
+    println!("total {total}");
+    assert!(total < 100, "total {total} is too big");
+    assert_eq!(items.len(), 3);
+    assert_ne!(items[0], items[1], "first two must differ");
+    debug_assert!(items[0] <= items[1], "items must be sorted");
+    println!("all checks passed");
+}`,
+      steps: [
+        S(2, [f("main", [amItems()])], [amHeap()],
+          { n: "`vec!` allocates three `i32`s on the heap." }),
+        S(4, [f("main", [amItems(), amTotal])], [amHeap()],
+          { o: "total 19", n: "4 + 6 + 9 = 19." }),
+        S(5, [f("main", [amItems(), amTotal])], [amHeap()],
+          { n: "`assert!` checks `19 < 100`. It's true, so nothing happens. The message after the comma is only formatted if the check fails." }),
+        S(6, [f("main", [amItems(), amTotal])], [amHeap()],
+          { n: "`assert_eq!` checks `items.len() == 3`. Both sides are 3, so it passes." }),
+        S(7, [f("main", [amItems(), amTotal])], [amHeap()],
+          { n: "`assert_ne!` checks that 4 and 6 are **not** equal. They differ, so it passes." }),
+        S(8, [f("main", [amItems(), amTotal])], [amHeap()],
+          { n: "`debug_assert!` checks `4 <= 6`. This is a debug build, so the check runs. In a release build this whole line would be compiled out." }),
+        S(9, [f("main", [amItems(), amTotal])], [amHeap()],
+          { o: "all checks passed" }),
+        S(10, [f("main", [amItems("dropped"), v("total", "i32", "dropped")])], [amHeap("freed")],
+          { n: "`main` returns and `items` frees its buffer." }),
+      ],
+    },
+    {
+      id: "panic", name: "Panics",
+      code: `fn main() {
+    let items = vec![4, 6, 9];
+    let total: i32 = items.iter().sum();
+    println!("total {total}");
+    assert_eq!(total, 20, "sum of {items:?}");
+    println!("all checks passed");
+}`,
+      err: {
+        kind: "panic", lines: [5],
+        text: `thread 'main' panicked at src/main.rs:5:5:
+assertion \`left == right\` failed: sum of [4, 6, 9]
+  left: 19
+ right: 20
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`,
+      },
+      steps: [
+        S(2, [f("main", [amItems()])], [amHeap()]),
+        S(4, [f("main", [amItems(), amTotal])], [amHeap()],
+          { o: "total 19" }),
+        S(5, [f("main", [amItems(), v("total", "i32", "bad", "19 ≠ 20")])], [amHeap()],
+          { n: "`assert_eq!` compares 19 with 20. They differ, so it formats your message (`sum of [4, 6, 9]`) and panics. The panic shows `left: 19` and `right: 20`, so you can see both values." }),
+        S(5, [f("main", [amItems("dropped"), v("total", "i32", "dropped")], { st: "killed" })], [amHeap("freed")],
+          { n: "The panic unwinds `main`. `items` is dropped on the way out and its buffer is freed. Line 6 never runs, and the process exits with code 101." }),
+      ],
+    },
+  ],
+});
+}

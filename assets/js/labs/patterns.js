@@ -1694,3 +1694,206 @@ help: consider removing the dereference here
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ refutable vs irrefutable patterns */
+const rpMain = (extra = []) => f("main", [v("a", "i32", "val", "3"), v("b", "i32", "val", "4"), ...extra]);
+RF.lab({
+  id: "refutable-patterns", cat: "patterns", title: "Refutable vs irrefutable patterns: where each one is allowed",
+  q: "`opt` is an `Option<i32>`. Does `let Some(x) = opt;` compile?",
+  opts: ["Yes, and it panics at runtime if `opt` is `None`", "No: a plain `let` needs a pattern that always matches, and `Some(x)` can fail", "Yes, and `x` is left uninitialized when `opt` is `None`"],
+  ans: 1,
+  why: "`Some(x)` is a refutable pattern: it fails for `None`. A plain `let` has nowhere to go when the pattern fails, so rustc rejects it with E0005 instead of inserting a hidden panic. Use `if let`, `match` or `let ... else`, which all say what happens on `None`.",
+  key: "`let` and function parameters take only patterns that can't fail. `if let`, `while let`, `match` and `let ... else` take patterns that can, because each has a place to go when they don't match.",
+  explain: `<p>A pattern is <b>irrefutable</b> if it matches every value of its type: a name like <code>x</code>, <code>_</code>, a tuple <code>(a, b)</code>, or a struct with all its fields bound. It is <b>refutable</b> if some value fails it: <code>Some(x)</code> fails on <code>None</code>, <code>Ok(n)</code> on <code>Err</code>, <code>1..=9</code> on <code>10</code>.</p>
+<ul><li><b>Irrefutable only:</b> <code>let x = …;</code>, function and closure parameters, <code>for</code> loop variables. There is no "else" path, so a failed match would leave the names with no value.</li><li><b>Refutable allowed:</b> <code>if let</code>, <code>while let</code>, <code>match</code> arms and <code>let … else</code>. Each one says what happens when the pattern fails: the <code>else</code> branch, the loop ends, the next arm, or the diverging <code>else</code> block.</li></ul>
+<p>The rule also works the other way, more gently: <code>if let x = 5 { … }</code> compiles, but the <code>irrefutable_let_patterns</code> lint warns, because a pattern that can't fail makes the <code>if</code> pointless.</p>
+<p>For more on <code>let … else</code>, <code>@</code> and <code>if</code> guards, see <b>let-else, @ bindings and guards</b>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn first_even(v: &[i32]) -> Option<i32> {
+    v.iter().copied().find(|n| n % 2 == 0)
+}
+
+fn sum((a, b): (i32, i32)) -> i32 {
+    a + b
+}
+
+fn main() {
+    let (a, b) = (3, 4);
+    println!("sum {}", sum((a, b)));
+
+    if let Some(x) = first_even(&[3, 5, 9]) {
+        println!("if let: {x}");
+    } else {
+        println!("if let: no even number");
+    }
+
+    let Some(x) = first_even(&[3, 5, 8, 9]) else {
+        return;
+    };
+    println!("let-else: {x}");
+}`,
+      steps: [
+        S(10, [rpMain()], [],
+          { n: "`(a, b)` is irrefutable: every `(i32, i32)` is a pair, so it always matches. That's why a plain `let` accepts it." }),
+        S(6, [f("sum", [v("a", "i32", "val", "3"), v("b", "i32", "val", "4")]), rpMain()], [],
+          { n: "Parameters are patterns too. `(a, b): (i32, i32)` can't fail, so it's allowed in a function signature." }),
+        S(11, [rpMain()], [], { o: "sum 7" }),
+        S(16, [rpMain()], [],
+          { o: "if let: no even number", n: "`first_even(&[3, 5, 9])` is `None`. `Some(x)` is refutable and fails here, but `if let` has an `else` branch to go to, so nothing is ever left without a value." }),
+        S(22, [rpMain([v("x", "i32", "val", "8")])], [],
+          { o: "let-else: 8", n: "This time the result is `Some(8)`, so `Some(x)` matches and `x = 8` stays in scope after the `let`. Had it been `None`, the `else` block would have returned from `main`." }),
+        S(23, [f("main", [v("a", "i32", "dropped"), v("b", "i32", "dropped"), v("x", "i32", "dropped")])], [],
+          { n: "Every refutable pattern sat in a form that says what to do on failure. The irrefutable ones used plain `let` and a parameter." }),
+      ],
+    },
+    {
+      id: "broken", name: "let Some(x) = …;",
+      code: `fn first_even(v: &[i32]) -> Option<i32> {
+    v.iter().copied().find(|n| n % 2 == 0)
+}
+
+fn sum((a, b): (i32, i32)) -> i32 {
+    a + b
+}
+
+fn main() {
+    let (a, b) = (3, 4);
+    println!("sum {}", sum((a, b)));
+
+    if let Some(x) = first_even(&[3, 5, 9]) {
+        println!("if let: {x}");
+    } else {
+        println!("if let: no even number");
+    }
+
+    let Some(x) = first_even(&[3, 5, 8, 9]);
+    println!("found {x}");
+}`,
+      err: {
+        kind: "compile", lines: [19],
+        text: `error[E0005]: refutable pattern in local binding
+  --> src/main.rs:19:9
+   |
+19 |     let Some(x) = first_even(&[3, 5, 8, 9]);
+   |         ^^^^^^^ pattern \`None\` not covered
+   |
+   = note: \`let\` bindings require an "irrefutable pattern", like a \`struct\` or an \`enum\` with only one variant
+   = note: the matched value is of type \`Option<i32>\`
+help: you might want to use \`let...else\` to handle the variant that isn't matched
+   |
+19 |     let Some(x) = first_even(&[3, 5, 8, 9]) else { todo!() };
+   |                                             ++++++++++++++++`,
+      },
+      steps: [
+        S(19, [rpMain([v("x", "i32", "bad", "None → no value?")])], [],
+          { n: "Here this input gives `Some(8)`, but rustc checks the type, not the value: `first_even` returns `Option<i32>`, and `None` doesn't fit `Some(x)`." }),
+        S(20, [rpMain([v("x", "i32", "bad", "no value")])], [],
+          { n: "On `None`, line 20 would read an `x` that was never set, and a plain `let` has no other path to take. So rustc rejects it with E0005. Its help suggests `let ... else`; `if let` or `match` work too." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ the never type */
+const nvIn = '["4", "x", "10", "-", "6"]';
+const nvMain = (s, total, count, extra = []) => f("main", [v("inputs", "[&str; 5]", "val", nvIn), v("total", "u32", "val", total), v("count", "u32", "val", count), v("s", "&str", "ref", s), ...extra]);
+RF.lab({
+  id: "never-type", cat: "patterns", title: "The never type !: why continue fits in a match arm",
+  q: "In `let n: u32 = match s.parse() { Ok(n) => n, Err(_) => continue };`, what type does the `Err` arm have?",
+  opts: ["`u32`, because `continue` produces a default value", "`()`, and rustc ignores it", "`!` (never), which coerces to `u32`"],
+  ans: 2,
+  why: "`continue` never finishes, so it never produces a value. Its type is `!`, and a `!` expression can stand in for any type. The `Ok` arm is `u32`, the `Err` arm is `!`, and the whole `match` is `u32`.",
+  key: "`continue`, `break`, `return`, `panic!` and `loop {}` without `break` have type `!`. It coerces to any type, so they fit in any arm. A `fn f() -> !` must never return.",
+  explain: `<p>Every <code>match</code> arm must have the same type. So how does <code>Err(_) =&gt; continue</code> sit next to <code>Ok(n) =&gt; n</code>? Because <code>continue</code> has the <b>never type</b>, written <code>!</code>. An expression of type <code>!</code> never produces a value: control jumps somewhere else. Since no value ever arrives, rustc lets <code>!</code> coerce to whatever type is expected.</p>
+<ul><li><code>continue</code>, <code>break</code>, <code>return</code>, <code>panic!(…)</code>, <code>std::process::exit(1)</code> and <code>todo!()</code> all have type <code>!</code>.</li><li><code>loop { … }</code> with no <code>break</code> inside has type <code>!</code> too. With a <code>break value</code> it has the type of the value.</li><li>A function can promise it never returns: <code>fn fail(msg: &amp;str) -&gt; !</code>. A call to it is then a <code>!</code> expression, so it fits in an <code>else</code> that needs a <code>u32</code>.</li></ul>
+<p>The same rule is why the <code>else</code> block of a <code>let … else</code> must diverge (see <b>let-else, @ bindings and guards</b>).</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn fail(msg: &str) -> ! {
+    panic!("fatal: {msg}");
+}
+
+fn main() {
+    let inputs = ["4", "x", "10", "-", "6"];
+    let mut total: u32 = 0;
+    let mut count: u32 = 0;
+    for s in inputs {
+        let n: u32 = match s.parse() {
+            Ok(n) => n,
+            Err(_) => continue,
+        };
+        total += n;
+        count += 1;
+        println!("{s} -> total {total}");
+    }
+    let avg = if count > 0 { total / count } else { fail("nothing parsed") };
+    println!("avg {avg}");
+}`,
+      steps: [
+        S(11, [nvMain('"4"', "0", "0", [v("n", "u32", "val", "4")])], [],
+          { n: "`\"4\"` parses. The `Ok(n)` arm has type `u32` and gives `4`, which is what the `let n: u32` asked for." }),
+        S(16, [nvMain('"4"', "4", "1", [v("n", "u32", "val", "4")])], [], { o: "4 -> total 4" }),
+        S(12, [nvMain('"x"', "4", "1", [v("n", "u32", "uninit")])], [],
+          { n: "`\"x\"` fails to parse. The `Err(_)` arm is `continue`, of type `!`: it jumps to the next iteration, so `n` is never assigned. Because `!` coerces to `u32`, the two arms agree and the `match` type-checks." }),
+        S(16, [nvMain('"10"', "14", "2", [v("n", "u32", "val", "10")])], [], { o: "10 -> total 14" }),
+        S(12, [nvMain('"-"', "14", "2", [v("n", "u32", "uninit")])], [],
+          { n: "`\"-\"` is not a number either. `continue` again: lines 14 to 16 are skipped." }),
+        S(16, [nvMain('"6"', "20", "3", [v("n", "u32", "val", "6")])], [], { o: "6 -> total 20" }),
+        S(18, [f("main", [v("inputs", "[&str; 5]", "val", nvIn), v("total", "u32", "val", "20"), v("count", "u32", "val", "3"), v("avg", "u32", "val", "6")])], [],
+          { n: "The `if` branch is `u32` (`20 / 3` is `6`). The `else` branch calls `fail`, declared `-> !`, so that call has type `!` and coerces to `u32` too. It isn't called here, since `count` is 3." }),
+        S(19, [f("main", [v("inputs", "[&str; 5]", "val", nvIn), v("total", "u32", "val", "20"), v("count", "u32", "val", "3"), v("avg", "u32", "val", "6")])], [], { o: "avg 6" }),
+        S(20, [f("main", [v("inputs", "[&str; 5]", "dropped"), v("total", "u32", "dropped"), v("count", "u32", "dropped"), v("avg", "u32", "dropped")])], [],
+          { n: "Done. Two inputs were skipped by `continue`, and no arm needed a made-up fallback value." }),
+      ],
+    },
+    {
+      id: "returns", name: "-> ! that returns",
+      code: `fn fail(msg: &str) -> ! {
+    println!("fatal: {msg}");
+}
+
+fn main() {
+    let inputs = ["4", "x", "10", "-", "6"];
+    let mut total: u32 = 0;
+    let mut count: u32 = 0;
+    for s in inputs {
+        let n: u32 = match s.parse() {
+            Ok(n) => n,
+            Err(_) => continue,
+        };
+        total += n;
+        count += 1;
+        println!("{s} -> total {total}");
+    }
+    let avg = if count > 0 { total / count } else { fail("nothing parsed") };
+    println!("avg {avg}");
+}`,
+      err: {
+        kind: "compile", lines: [1, 2, 3],
+        text: `error[E0308]: mismatched types
+ --> src/main.rs:1:23
+  |
+1 | fn fail(msg: &str) -> ! {
+  |    ----               ^ expected \`!\`, found \`()\`
+  |    |
+  |    implicitly returns \`()\` as its body has no tail or \`return\` expression
+  |
+  = note:   expected type \`!\`
+          found unit type \`()\``,
+      },
+      steps: [
+        S(2, [f("fail", [v("msg", "&str", "ref", '"nothing parsed"')]), f("main", [v("total", "u32", "val", "0"), v("count", "u32", "val", "0")], { st: "wait" })], [],
+          { n: "Picture every input failing, so `count` is 0 and `fail` runs. It prints, and then its body just ends." }),
+        S(3, [f("fail", [v("msg", "&str", "ref", '"nothing parsed"'), v("return", "!", "bad", "() ?")]), f("main", [v("avg", "u32", "bad", "no value"), v("total", "u32", "val", "0"), v("count", "u32", "val", "0")], { st: "wait" })], [],
+          { n: "A body that ends normally has type `()`, but the signature promised `!`. If this were allowed, line 18 would get back to `main` with no `u32` for `avg`. rustc rejects it with E0308: end the body with `panic!`, `std::process::exit` or a `loop` with no `break`." }),
+      ],
+    },
+  ],
+});
+}

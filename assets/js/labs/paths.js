@@ -8,7 +8,7 @@ RF.path({
     "mut-shadow", "expressions", "copy", "move", "clone", "fn-ownership", "drop-order",
     "shared-borrows", "vec-push", "nll", "slices", "string-utf8",
     "struct-kinds", "methods-self", "modules-visibility",
-    "option-match", "result-question", "iter-kinds",
+    "option-match", "refutable-patterns", "result-question", "iter-kinds",
   ],
 });
 
@@ -38,7 +38,7 @@ RF.path({
   blurb: "What your types look like in bytes: layout and padding, enums and niches, fat pointers, vtables, closures and futures as structs, and where unsafe begins.",
   labs: [
     "box", "layout-padding", "enum-layout", "niche", "fat-pointers", "vec-growth", "str-types",
-    "rc-layout", "trait-objects", "mono-vs-dyn", "closure-size", "drop-flags",
+    "rc-layout", "trait-objects", "mono-vs-dyn", "closure-size", "fn-pointers", "drop-flags",
     "future-size", "pin", "raw-pointers", "unsafecell",
   ],
 });

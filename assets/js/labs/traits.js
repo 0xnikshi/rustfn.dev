@@ -2769,3 +2769,129 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ qualified-syntax */
+const qsR = v("r", "Robot", "val", "Robot  · 0 bytes");
+const qsMain = (l, vars = [qsR]) => f("main", vars, { l });
+const qsSelf = v("self", "&Robot", "ref", null, "@main.r");
+const qsCode = (inherent, last) => `trait Painter {
+    fn draw(&self) -> &'static str;
+    fn title() -> &'static str;
+}
+
+trait Duelist {
+    fn draw(&self) -> &'static str;
+}
+
+struct Robot;
+
+impl Robot {
+${inherent ? `    fn draw(&self) -> &'static str { "plots a graph" }\n` : ""}    fn title() -> &'static str { "Robot" }
+}
+
+impl Painter for Robot {
+    fn draw(&self) -> &'static str { "paints a portrait" }
+    fn title() -> &'static str { "Painter" }
+}
+
+impl Duelist for Robot {
+    fn draw(&self) -> &'static str { "pulls a sword" }
+}
+
+fn main() {
+    let r = Robot;
+    println!("{}", r.draw());
+    println!("{}", Painter::draw(&r));
+    println!("{}", <Robot as Duelist>::draw(&r));
+    println!("{}", Robot::title());
+    println!("{}", ${last});
+}`;
+RF.lab({
+  id: "qualified-syntax", cat: "traits", title: "Fully qualified syntax: <Type as Trait>::name",
+  q: "`Robot` has its own `draw(&self)`, and also implements two traits that each have a `draw(&self)`. What does `r.draw()` do?",
+  opts: ["It fails to compile: the name is ambiguous", "It calls `Robot`'s own (inherent) `draw`", "It calls the trait method from the trait implemented first"],
+  ans: 1,
+  why: "Method lookup tries inherent methods before trait methods. `Robot` has its own `draw`, so `r.draw()` picks it and never looks at the traits. Only when there is no inherent `draw` do the two trait methods compete, and then rustc stops with E0034.",
+  key: "`x.m()` prefers the type's own method. Pick a trait method with `Trait::m(&x)`; for functions without `self`, write `<Type as Trait>::f()`.",
+  explain: `<p>Several methods can share one name: one in the type's own <code>impl</code> block, and one in each trait it implements. Rust doesn't forbid that, but a call has to resolve to exactly one of them.</p>
+<ul><li><code>r.draw()</code>: inherent methods win. If there is none and two traits match, it's ambiguous (E0034).</li>
+<li><code>Painter::draw(&amp;r)</code>: names the trait. The type comes from the argument, so this is enough for methods with <code>self</code>.</li>
+<li><code>&lt;Robot as Duelist&gt;::draw(&amp;r)</code>: names both. This is the fully qualified form, and it always works.</li></ul>
+<p>Associated functions without <code>self</code>, like <code>fn title() -&gt; &amp;'static str</code>, have no argument to read the type from. <code>Robot::title()</code> picks the inherent one, and <code>Painter::title()</code> can't know which type's <code>title</code> you mean, even when only one type implements <code>Painter</code> (E0790). You must write <code>&lt;Robot as Painter&gt;::title()</code>. The same form appears for constructors like <code>&lt;T as Default&gt;::default()</code>.</p>
+<p>Traits only add methods when they're in scope, so name clashes like this often appear after a new <code>use</code>. See <b>Default methods and supertraits</b> for traits that build on each other.</p>`,
+  variants: [
+    {
+      id: "works", name: "Three ways to call",
+      code: qsCode(true, "<Robot as Painter>::title()"),
+      steps: [
+        S(27, [qsMain(27)], [], { n: "`Robot` is a unit struct: 0 bytes, no fields. All the interest is in which function each call reaches." }),
+        S(13, [qsMain(28), f("Robot::draw", [qsSelf], { l: 13 })], [],
+          { o: "plots a graph", n: "`r.draw()` looks for an inherent method first. `impl Robot` has one, so the two trait `draw`s are never considered." }),
+        S(18, [qsMain(29), f("<Robot as Painter>::draw", [qsSelf], { l: 18 })], [],
+          { o: "paints a portrait", n: "`Painter::draw(&r)` names the trait. The type is read from the argument `&r`, so this means `<Robot as Painter>::draw`." }),
+        S(23, [qsMain(30), f("<Robot as Duelist>::draw", [qsSelf], { l: 23 })], [],
+          { o: "pulls a sword", n: "The fully qualified form spells out both the type and the trait. It's longer, but never ambiguous." }),
+        S(14, [qsMain(31), f("Robot::title", [], { l: 14 })], [],
+          { o: "Robot", n: "`title` takes no `self`. `Robot::title()` resolves like `r.draw()`: the inherent function wins." }),
+        S(19, [qsMain(32), f("<Robot as Painter>::title", [], { l: 19 })], [],
+          { o: "Painter", n: "To reach `Painter`'s `title`, there's no argument to carry the type, so you name it: `<Robot as Painter>::title()`." }),
+        S(33, [qsMain(33)], [], { n: "`r` goes out of scope. It has no fields and no `Drop`, so nothing happens." }),
+      ],
+    },
+    {
+      id: "ambiguous", name: "No inherent draw",
+      code: qsCode(false, "<Robot as Painter>::title()"),
+      err: {
+        kind: "compile", lines: [27],
+        text: `error[E0034]: multiple applicable items in scope
+  --> src/main.rs:27:22
+   |
+27 |     println!("{}", r.draw());
+   |                      ^^^^ multiple \`draw\` found
+   |
+note: candidate #1 is defined in an impl of the trait \`Duelist\` for the type \`Robot\`
+  --> src/main.rs:22:5
+   |
+22 |     fn draw(&self) -> &'static str { "pulls a sword" }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: candidate #2 is defined in an impl of the trait \`Painter\` for the type \`Robot\`
+  --> src/main.rs:17:5
+   |
+17 |     fn draw(&self) -> &'static str { "paints a portrait" }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^`,
+      },
+      steps: [
+        S(26, [qsMain(26)], [], { n: "Same program, but `impl Robot` no longer has a `draw` method." }),
+        S(27, [qsMain(27, [v("r", "Robot", "bad", "draw: Painter or Duelist?")])], [],
+          { n: "With no inherent `draw`, lookup moves on to traits in scope. Both `Painter` and `Duelist` give `Robot` a `draw(&self)`, and rustc won't guess (E0034). Lines 28 and 29 are fine: they already name a trait." }),
+      ],
+    },
+    {
+      id: "no-type", name: "Trait::title()",
+      code: qsCode(true, "Painter::title()"),
+      err: {
+        kind: "compile", lines: [32],
+        text: `error[E0790]: cannot call associated function on trait without specifying the corresponding \`impl\` type
+  --> src/main.rs:32:20
+   |
+ 3 |     fn title() -> &'static str;
+   |     --------------------------- \`Painter::title\` defined here
+...
+32 |     println!("{}", Painter::title());
+   |                    ^^^^^^^^^^^^^^^^ cannot call associated function of trait
+   |
+help: use the fully-qualified path to the only available implementation
+   |
+32 |     println!("{}", <Robot as Painter>::title());
+   |                    +++++++++        +`,
+      },
+      steps: [
+        S(29, [qsMain(29)], [], { n: "`Painter::draw(&r)` is fine: the `&r` argument tells rustc the type is `Robot`." }),
+        S(32, [qsMain(32)], [],
+          { n: "`Painter::title()` has no arguments, so nothing says which type's `title` to call. Any type could implement `Painter`, so rustc asks for `<Robot as Painter>::title()` (E0790), even though `Robot` is the only one here." }),
+      ],
+    },
+  ],
+});
+}
