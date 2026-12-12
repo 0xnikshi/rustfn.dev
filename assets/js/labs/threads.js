@@ -246,7 +246,7 @@ fn main() {
    = help: trait \`DerefMut\` is required to modify through a dereference, but it is not implemented for \`Arc<i32>\``,
       },
       steps: [
-        S(10, [M("block", 13), T(1, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")]), T(2, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")]), T(3, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")])],
+        S(10, [M("block", 13, [v("counter", "Arc<i32>", "rc", null, "h1")]), T(1, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")]), T(2, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")]), T(3, "run", 10, [v("c", "Arc<i32>", "bad", "+= 1", "h1")])],
           [hp("h1", "ArcInner<i32>", "0", "strong 4")],
           { n: "If this compiled, three threads would read, add and write the same integer at the same time: a data race. Without a `Mutex` or an atomic, the compiler won't hand out `&mut`." }),
       ],
@@ -321,7 +321,7 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     for id in 0..2 {
         let tx = tx.clone();
-        thread::spawn(move || tx.send(id).unwrap());
+        thread::spawn(move || tx.send(id).unwrap()).join().unwrap();
     }
     for msg in rx {
         println!("got {msg}");
@@ -337,9 +337,9 @@ fn main() {
       },
       steps: [
         S(5, [M("run", 5, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [hp("h1", "channel<i32>", "[]", "senders 1 · receiver 1")]),
-        S(8, [M("run", 8, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
-          T(1, "ready", null, [v("tx", "Sender<i32>", "rc", null, "h1")]), T(2, "ready", null, [v("tx", "Sender<i32>", "rc", null, "h1")])], [hp("h1", "channel<i32>", "[]", "senders 3 · receiver 1")],
-          { n: "Each worker gets a clone. The original `tx` stays in `main`." }),
+        S(8, [M("block", 8, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
+          T(1, "run", 8, [v("tx", "Sender<i32>", "rc", null, "h1")])], [hp("h1", "channel<i32>", "[]", "senders 2 · receiver 1")],
+          { n: "Each worker gets a clone of `tx`. The original stays in `main`. `join` waits for the worker to send and exit, so the messages arrive in order: 0, then 1." }),
         S(10, [M("block", 10, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
           T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<i32>", "[0, 1]", "senders 1 · receiver 1")],
           { n: "Both workers sent and exited, dropping their clones. One sender is still alive." }),
@@ -353,7 +353,9 @@ fn main() {
 });
 
 /* ------------------------------------------------------------------ deadlock */
-const mtx = (id, name, val, lock) => hp(id, `ArcInner<Mutex<&str>> ${name}`, val, `strong 2 · ${lock}`);
+const mtx = (id, name, val, lock, strong = 2, s = "live") => hp(id, `ArcInner<Mutex<&str>> ${name}`, val, `strong ${strong} · ${lock}`, s);
+// thread #1 holds the clones a2 and b2 until its closure returns
+const dlT = (st, l, extra = []) => T(1, st, l, st === "done" ? [] : [v("a2", "Arc<Mutex>", "rc", null, "h1"), v("b2", "Arc<Mutex>", "rc", null, "h2"), ...extra]);
 const dlMain = (st, l, p, q) => M(st, l, [v("a", "Arc<Mutex>", "rc", null, "h1"), v("b", "Arc<Mutex>", "rc", null, "h2"), v("_p", "MutexGuard", p ? "mut" : "uninit", null, p ? "h1" : null), v("_q", "MutexGuard", q ? "mut" : "uninit", null, q ? "h2" : null)]);
 RF.lab({
   id: "deadlock", cat: "threads", kind: "threads", title: "Deadlock",
@@ -390,18 +392,19 @@ fn main() {
     t.join().unwrap();
 }`,
       steps: [
-        S(9, [dlMain("run", 9), T(1, "ready", null)], [mtx("h1", "A", '"A"', "unlocked"), mtx("h2", "B", '"B"', "unlocked")]),
-        S(15, [dlMain("run", 15, true), T(1, "block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "unlocked")],
+        S(9, [dlMain("run", 9), dlT("ready", null)], [mtx("h1", "A", '"A"', "unlocked"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(15, [dlMain("run", 15, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "unlocked")],
           { n: "`main` takes A first. `#1` wants A too, so it waits without holding anything." }),
-        S(16, [dlMain("sleep", 16, true), T(1, "block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "unlocked")]),
-        S(17, [dlMain("run", 17, true, true), T(1, "block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")],
+        S(16, [dlMain("sleep", 16, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(17, [dlMain("run", 17, true, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")],
           { n: "B is free, because nobody can hold B without first holding A." }),
-        S(18, [dlMain("run", 18, true, true), T(1, "block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")], { o: "main got both" }),
-        S(19, [dlMain("run", 19), T(1, "run", 10, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")],
+        S(18, [dlMain("run", 18, true, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")], { o: "main got both" }),
+        S(19, [dlMain("run", 19), dlT("run", 10, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")],
           { n: "`main` drops both guards. `#1` wakes up and takes A." }),
-        S(20, [dlMain("block", 20), T(1, "sleep", 11, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")]),
-        S(13, [dlMain("block", 20), T(1, "run", 13, [v("_x", "MutexGuard", "mut", null, "h1"), v("_y", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "locked by #1")], { o: "thread got both" }),
-        S(21, [dlMain("done", null), T(1, "done", null)], [mtx("h1", "A", '"A"', "unlocked"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(20, [dlMain("block", 20), dlT("sleep", 11, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(13, [dlMain("block", 20), dlT("run", 13, [v("_x", "MutexGuard", "mut", null, "h1"), v("_y", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "locked by #1")], { o: "thread got both" }),
+        S(21, [M("done", null, [v("a", "Arc<Mutex>", "dropped"), v("b", "Arc<Mutex>", "dropped")]), dlT("done", null)], [mtx("h1", "A", '"A"', "unlocked", 0, "freed"), mtx("h2", "B", '"B"', "unlocked", 0, "freed")],
+          { n: "`#1` dropped its clones when its closure returned. Now `main` returns too: both counts reach 0 and both mutexes are freed." }),
       ],
     },
     {
@@ -435,13 +438,13 @@ fn main() {
    It compiles fine: deadlocks are memory-safe, so rustc can't reject them.`,
       },
       steps: [
-        S(9, [dlMain("run", 9), T(1, "ready", null)], [mtx("h1", "A", '"A"', "unlocked"), mtx("h2", "B", '"B"', "unlocked")]),
-        S(15, [dlMain("run", 15, true), T(1, "run", 10, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by #1")],
+        S(9, [dlMain("run", 9), dlT("ready", null)], [mtx("h1", "A", '"A"', "unlocked"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(15, [dlMain("run", 15, true), dlT("run", 10, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by #1")],
           { n: "`main` takes A while `#1` takes B. Each now holds one lock." }),
-        S(16, [dlMain("sleep", 16, true), T(1, "sleep", 11, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by #1")]),
-        S(17, [dlMain("block", 17, true), T(1, "block", 12, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main · #1 waiting"), mtx("h2", "B", '"B"', "locked by #1 · main waiting")],
+        S(16, [dlMain("sleep", 16, true), dlT("sleep", 11, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by #1")]),
+        S(17, [dlMain("block", 17, true), dlT("block", 12, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main · #1 waiting"), mtx("h2", "B", '"B"', "locked by #1 · main waiting")],
           { n: "`main` waits for B, held by `#1`. `#1` waits for A, held by `main`. Neither can make progress." }),
-        S(17, [dlMain("block", 17, true), T(1, "block", 12, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main · #1 waiting"), mtx("h2", "B", '"B"', "locked by #1 · main waiting")],
+        S(17, [dlMain("block", 17, true), dlT("block", 12, [v("_x", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by main · #1 waiting"), mtx("h2", "B", '"B"', "locked by #1 · main waiting")],
           { n: "…forever. Nothing is printed and the process never exits." }),
       ],
     },
@@ -1459,7 +1462,8 @@ const tpRx = (strong, lock) => hp("h2", "ArcInner<Mutex<Receiver<Job>>>", lock, 
 const tpRes = (q, senders) => hp("h3", "channel<u32>", q, `senders ${senders} · receiver 1`);
 const tpTx = (s = "rc") => s === "rc" ? v("tx", "Sender<Job>", "rc", null, "h1") : v("tx", "Sender<Job>", s, s === "bad" ? "still alive" : null, s === "bad" ? "h1" : undefined);
 const tpMain = (st, l, txs, extra = []) => M(st, l, [tpTx(txs), v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), v("workers", "Vec<JoinHandle>", "val", "[#1, #2]"), ...extra]);
-const tpW = (i, st, l, extra = []) => T(i, st, l, [v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), ...extra]);
+// a finished worker's closure has returned, so its Arc clone of the receiver is dropped
+const tpW = (i, st, l, extra = []) => T(i, st, l, [st === "done" ? v("rx", "Arc<Mutex<Receiver>>", "dropped") : v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), ...extra]);
 const tpGuard = () => v("(guard)", "MutexGuard<Receiver>", "mut", null, "h2");
 const tpJob = (n, s = "own") => v("job", "Job", s, `n = ${n}`);
 const tpResTx = (s = "rc") => v("res_tx", "Sender<u32>", s, null, s === "rc" ? "h3" : undefined);
@@ -1684,7 +1688,7 @@ fn main() {
         S(22, [auM("run", 22, [auCounter("moved"), auWatcher(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
           [auBox("3", 1, "locked by main")],
           { o: "watcher sees 3", n: "`back` was dropped at the end of the match arm, so `watcher` is now the only owner. Calling `Arc::try_unwrap(watcher)` here would succeed." }),
-        S(23, [auM("done", null, [auWatcher()]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
+        S(23, [auM("done", null, [v("watcher", "Arc<Mutex<i32>>", "dropped")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
           [auBox("3", 0, "unlocked", "freed")], { n: "The last `Arc` drops and the allocation is freed." }),
       ],
     },
@@ -1893,6 +1897,8 @@ RF.lab({
   variants: [
     {
       id: "works", name: "chunks_mut",
+      // audit: each thread's &mut chunk is a different, non-overlapping part of the buffer
+      audit: { skip: ["aliasing"] },
       code: `use std::thread;
 
 fn main() {

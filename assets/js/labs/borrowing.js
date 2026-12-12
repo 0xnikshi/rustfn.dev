@@ -63,7 +63,7 @@ RF.lab({
         S(4, [f("main", [v("s", "String", "own", null, "h1"), v("r1", "&String", "bad", null, "@s"), v("m", "&mut String", "bad", null, "@s")])], [hp("h1", "heap bytes", '"borrow"', "len 6 · cap 6")],
           { n: "`r1` is still used on line 6, so its borrow is still active. A `&mut` can't overlap it." }),
         S(5, [f("main", [v("s", "String", "own", null, "h1"), v("r1", "&String", "bad", null, "@s"), v("m", "&mut String", "bad", null, "@s")])], [hp("h1", "heap bytes", '"borrow"', "len 7 · cap 12")],
-          { n: "`push` could reallocate the buffer while `r1` expects it unchanged. That's the data race the rule prevents." }),
+          { n: "`push` could reallocate the buffer while `r1` expects it unchanged. If it moved the bytes, `r1` would point at freed memory. One thread is enough for that: this is the aliasing the rule prevents." }),
         S(6, [f("main", [v("s", "String", "own", null, "h1"), v("r1", "&String", "bad", null, "@s"), v("m", "&mut String", "end")])], [hp("h1", "heap bytes", '"borrow"', "len 7 · cap 12")],
           { n: "Fix: move `println!(\"{r1}\")` above `let m = &mut s;`." }),
       ],
@@ -447,8 +447,10 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
       steps: [
         S(2, [f("main", [v("s", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6")],
           { n: "5 characters but 6 bytes: `é` is encoded as 2 bytes, at indices 1 and 2." }),
-        S(3, [f("main", [v("s", "String", "own", null, "h1"), v("x", "&str", "bad", "ptr +0 · len 2", "h1")])], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6")],
-          { n: "Byte 2 is in the middle of `é`. The slice would not be valid UTF-8, so the indexing panics before `x` exists." }),
+        S(3, [f("main", [v("s", "String", "own", null, "h1"), v("x", "&str", "bad", "bytes 0..2: not a char boundary", "h1")])], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6")],
+          { n: "Byte 2 is in the middle of `é`. The slice would not be valid UTF-8, so `&s[0..2]` checks the boundary at runtime, and the check fails." }),
+        S(3, [f("main", [v("s", "String", "dropped"), v("x", "&str", "uninit", "never created")], { st: "killed" })], [hp("h1", "heap bytes", '"héllo"', "len 6 · cap 6", "freed")],
+          { n: "The indexing panics before `x` exists. Unwinding drops `s` and frees its buffer, line 4 never runs, and the process exits with code 101." }),
       ],
     },
   ],
@@ -882,6 +884,8 @@ RF.lab({
   variants: [
     {
       id: "works", name: "Works",
+      // audit: the reserved &mut and the shared borrow coexist on purpose: that is a two-phase borrow
+      audit: { skip: ["aliasing"] },
       code: `fn main() {
     let mut v = vec![10, 20];
     v.push(v.len());

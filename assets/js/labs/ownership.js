@@ -97,7 +97,7 @@ RF.lab({
         S(6, [f("main", [v("x", "i32", "val", "7"), v("y", "i32", "val", "7"), v("s", "String", "moved", "moved → t"), v("t", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2")],
           { o: "7 7 hi", n: "`x`, `y` and `t` are all valid here." }),
         S(7, [f("main", [v("x", "i32", "dropped"), v("y", "i32", "dropped"), v("s", "String", "moved", "moved → t"), v("t", "String", "dropped")])], [hp("h1", "heap bytes", '"hi"', "len 2 · cap 2", "freed")],
-          { n: "Only `t` runs drop code. The integers are simply popped off the stack." }),
+          { n: "All four go out of scope. Only `t` runs drop code and frees its buffer. The integers have no drop code: their stack slots are simply reused." }),
       ],
     },
     {

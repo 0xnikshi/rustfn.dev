@@ -131,6 +131,8 @@ RF.lab({
     },
     {
       id: "works", name: "Unsafe inside",
+      // audit: a and b are two &mut into one buffer on purpose: the halves don't overlap
+      audit: { skip: ["aliasing"] },
       code: `fn split_at_mut(s: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
     let len = s.len();
     assert!(mid <= len);

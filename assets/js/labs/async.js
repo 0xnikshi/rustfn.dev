@@ -667,8 +667,8 @@ impl Fetch for Cache {
     }
 }
 `;
-const aftS1 = (id) => hp(id, "String buf", '"disk: item 1"', "len 12");
-const aftS2 = (id) => hp(id, "String buf", '"cache: item 2 (hits 3)"', "len 22");
+const aftS1 = (id, s) => hp(id, "String buf", '"disk: item 1"', "len 12", s);
+const aftS2 = (id, s) => hp(id, "String buf", '"cache: item 2 (hits 3)"', "len 22", s);
 
 RF.lab({
   id: "async-fn-trait", cat: "async", kind: "async", title: "async fn in traits",
@@ -753,7 +753,7 @@ note: for a trait to be dyn compatible it needs to allow building a vtable
           { n: "`.await` polls the boxed future through its own `Future` vtable. The block runs and `format!` allocates the result." }),
         S(28, [aftT("block_on", "wait", 35), aftT("main", "wait", 42), aftT("show", "run", 28, [v("s", "String", "own", null, "h2")])], [hp("h1", "Disk's async block", "done", "behind Pin<Box<dyn Future>>", "freed"), aftS1("h2")],
           { o: "disk: item 1", n: "The future is done and the temporary `Box` is dropped: that's the extra allocation and free you pay per call for `dyn`." }),
-        S(22, [aftT("block_on", "wait", 35), aftT("main", "wait", 43), aftT("show", "wait", 27, [v("src", "&dyn Fetch", "ref", "&Cache + vtable"), v("id", "u32", "val", "2")]), aftT("Cache::fetch", "run", 22)], [hp("h3", "Cache's async block", "state 0 · self, id = 2", "behind Pin<Box<dyn Future>>")],
+        S(22, [aftT("block_on", "wait", 35), aftT("main", "wait", 43), aftT("show", "wait", 27, [v("src", "&dyn Fetch", "ref", "&Cache + vtable"), v("id", "u32", "val", "2")]), aftT("Cache::fetch", "run", 22)], [aftS1("h2", "freed"), hp("h3", "Cache's async block", "state 0 · self, id = 2", "behind Pin<Box<dyn Future>>")],
           { n: "The same `show` runs for `Cache`. Cache's async block captures `self` too, so its box holds a reference and `id`. The `'_` in `BoxFut<'_>` ties the box to that borrow of `self`." }),
         S(28, [aftT("block_on", "wait", 35), aftT("main", "wait", 43), aftT("show", "run", 28, [v("s", "String", "own", null, "h4")])], [hp("h3", "Cache's async block", "done", "behind Pin<Box<dyn Future>>", "freed"), aftS2("h4")],
           { o: "cache: item 2 (hits 3)" }),
@@ -1243,7 +1243,7 @@ async fn main() {
 {
 /* ------------------------------------------------------------------ async recursion */
 const arT = (name, st, l, vars = []) => f(name, vars, { st, l });
-const arBox = (id, n, val, s = "live") => hp(id, `Pin<Box<sum_to(${n}) future>>`, val, "heap · a few dozen bytes", s);
+const arBox = (id, n, val, s = "live", to) => hp(id, `Pin<Box<sum_to(${n}) future>>`, val, "heap · a few dozen bytes", s, to);
 const arCode = (call) => `async fn sum_to(n: u64) -> u64 {
     println!("enter {n}");
     if n == 0 {
@@ -1395,7 +1395,7 @@ const osT = (name, st, l, vars = []) => f(name, vars, { st, l });
 const osChan = (val, senders, s = "live") => hp("h1", "oneshot inner<u32>", val, `sender ${senders} · receiver 1`, s);
 const osRx = (s = "own") => v("rx", "Receiver<u32>", s, null, s === "own" ? "h1" : null);
 const osTxMoved = () => v("tx", "Sender<u32>", "moved", "moved → square");
-const osWorker = (n, st, l, reply = "own") => osT("square task", st, l, [v("n", "u32", "val", `${n}`), reply === "own" ? v("reply", "Sender<u32>", "own", null, "h1") : v("reply", "Sender<u32>", reply)]);
+const osWorker = (n, st, l, reply = "own") => osT("square task", st, l, [v("n", "u32", "val", `${n}`), reply === "own" ? v("reply", "Sender<u32>", "rc", null, "h1") : v("reply", "Sender<u32>", reply)]);
 RF.lab({
   id: "oneshot", cat: "async", kind: "async", title: "oneshot: one reply, then the channel is gone",
   q: "A task gets a `oneshot::Sender` and returns early without calling `send`. What does the caller's `rx.await` do?",
@@ -1412,7 +1412,7 @@ RF.lab({
       id: "works", name: "Reply",
       code: osCode(7),
       steps: [
-        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "own", null, "h1"), osRx()])], [osChan("empty", 1)],
+        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "rc", null, "h1"), osRx()])], [osChan("empty", 1)],
           { n: "One small heap allocation holds the slot for the value. `tx` and `rx` both point at it." }),
         S(13, [osT("main task", "run", 13, [osTxMoved(), osRx()]), osWorker(7, "ready", null)], [osChan("empty", 1)],
           { n: "`square(7, tx)` builds a future that owns `tx`, and `spawn` hands it to the runtime. `main` keeps only `rx`." }),
@@ -1438,7 +1438,7 @@ RF.lab({
       and returns Err(RecvError) instead of waiting forever.`,
       },
       steps: [
-        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "own", null, "h1"), osRx()])], [osChan("empty", 1)]),
+        S(12, [osT("main task", "run", 12, [v("tx", "Sender<u32>", "rc", null, "h1"), osRx()])], [osChan("empty", 1)]),
         S(14, [osT("main task", "run", 14, [osTxMoved(), osRx()]), osWorker(700, "ready", null)], [osChan("empty", 1)], { o: "request sent" }),
         S(15, [osT("main task", "wait", 15, [osTxMoved(), osRx()]), osWorker(700, "run", 4)], [osChan("empty", 1)],
           { n: "`main` waits on `rx` as before. This time `n` is 700, so `square` takes the early `return`." }),
@@ -1457,8 +1457,8 @@ RF.lab({
 /* ------------------------------------------------------------------ broadcast */
 const bcT = (name, st, l, vars = []) => f(name, vars, { st, l });
 const bcChan = (q, meta, s = "live") => hp("h1", "broadcast<String> (cap 16)", q, meta, s);
-const bcTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "own", null, "h1") : v("tx", "Sender<String>", s);
-const bcListener = (name, st, l, got) => bcT(`listen ${name}`, st, l, st === "done" ? [] : [v("rx", "Receiver<String>", "own", null, "h1"), v("got", "Vec<String>", "own", got)]);
+const bcTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "rc", null, "h1") : v("tx", "Sender<String>", s);
+const bcListener = (name, st, l, got) => bcT(`listen ${name}`, st, l, st === "done" ? [] : [v("rx", "Receiver<String>", "rc", null, "h1"), v("got", "Vec<String>", "own", got)]);
 const bcLagChan = (q, meta, s = "live") => hp("h1", "broadcast<i32> (cap 2)", q, meta, s);
 RF.lab({
   id: "broadcast", cat: "async", kind: "async", title: "tokio::sync::broadcast: every receiver gets every message",
@@ -1501,9 +1501,9 @@ async fn main() {
     println!("{}", b.await.unwrap());
 }`,
       steps: [
-        S(13, [bcT("main task", "run", 13, [bcTx(), v("rx1", "Receiver<String>", "own", null, "h1")])], [bcChan("[]", "senders 1 · receivers 1")],
+        S(13, [bcT("main task", "run", 13, [bcTx(), v("rx1", "Receiver<String>", "rc", null, "h1")])], [bcChan("[]", "senders 1 · receivers 1")],
           { n: "A ring buffer with 16 slots on the heap. `tx` and `rx1` both point at it." }),
-        S(14, [bcT("main task", "run", 14, [bcTx(), v("rx1", "Receiver<String>", "own", null, "h1"), v("rx2", "Receiver<String>", "own", null, "h1")])], [bcChan("[]", "senders 1 · receivers 2")],
+        S(14, [bcT("main task", "run", 14, [bcTx(), v("rx1", "Receiver<String>", "rc", null, "h1"), v("rx2", "Receiver<String>", "rc", null, "h1")])], [bcChan("[]", "senders 1 · receivers 2")],
           { n: "`subscribe()` adds a second receiver. It starts at the current end of the buffer, so it will see everything sent from now on." }),
         S(16, [bcT("main task", "run", 16, [bcTx(), v("rx1", "Receiver<String>", "moved", "moved → a"), v("rx2", "Receiver<String>", "moved", "moved → b")]), bcListener("a", "ready", null, "[]"), bcListener("b", "ready", null, "[]")], [bcChan("[]", "senders 1 · receivers 2")],
           { n: "Each `listen` future owns one receiver. Spawning only queues the tasks." }),
@@ -1551,21 +1551,21 @@ async fn main() {
       rx's first recv returns Err(RecvError::Lagged(3)) and jumps to 4.`,
       },
       steps: [
-        S(6, [bcT("main task", "run", 6, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[_, _]", "next for rx: #1")],
+        S(6, [bcT("main task", "run", 6, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "rc", null, "h1")])], [bcLagChan("[_, _]", "next for rx: #1")],
           { n: "Capacity 2: the ring buffer has only two slots. `rx` is waiting for message #1." }),
-        S(8, [bcT("main task", "run", 8, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[1, 2]", "next for rx: #1")],
+        S(8, [bcT("main task", "run", 8, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "rc", null, "h1")])], [bcLagChan("[1, 2]", "next for rx: #1")],
           { n: "The first two sends fill both slots. `rx` hasn't read either of them." }),
-        S(10, [bcT("main task", "run", 10, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "next for rx: #1 (gone) · closed")],
+        S(10, [bcT("main task", "run", 10, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1")])], [bcLagChan("[5, 4]", "next for rx: #1 (gone) · closed")],
           { n: "Sends 3, 4 and 5 don't wait for `rx`. Each overwrites the oldest slot, so 1, 2 and 3 are lost. Only 4 and 5 are left. Then `drop(tx)` closes the channel." }),
-        S(14, [bcT("main task", "run", 14, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("k", "u64", "val", "3")])], [bcLagChan("[5, 4]", "next for rx: #4 · closed")],
+        S(14, [bcT("main task", "run", 14, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1"), v("k", "u64", "val", "3")])], [bcLagChan("[5, 4]", "next for rx: #4 · closed")],
           { o: "lagged by 3", n: "`rx` wanted #1, but the oldest message still stored is #4. `recv` returns `Err(Lagged(3))`: 3 messages were missed. It also moves `rx` forward to #4." }),
-        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("n", "i32", "val", "4")])], [bcLagChan("[5, 4]", "next for rx: #5 · closed")],
+        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1"), v("n", "i32", "val", "4")])], [bcLagChan("[5, 4]", "next for rx: #5 · closed")],
           { o: "got 4" }),
-        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1"), v("n", "i32", "val", "5")])], [bcLagChan("[5, 4]", "next for rx: #6 · closed")],
+        S(13, [bcT("main task", "run", 13, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1"), v("n", "i32", "val", "5")])], [bcLagChan("[5, 4]", "next for rx: #6 · closed")],
           { o: "got 5" }),
-        S(15, [bcT("main task", "run", 15, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "nothing left · closed")],
+        S(15, [bcT("main task", "run", 15, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1")])], [bcLagChan("[5, 4]", "nothing left · closed")],
           { n: "Nothing left to read and no `Sender` alive, so `recv` returns `Err(Closed)` and the loop breaks." }),
-        S(18, [bcT("main task", "run", 18, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [bcLagChan("[5, 4]", "closed")],
+        S(18, [bcT("main task", "run", 18, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "rc", null, "h1")])], [bcLagChan("[5, 4]", "closed")],
           { o: "closed", n: "Lagging is not fatal. The receiver just learns how much it missed. Pick a capacity large enough for your slowest receiver." }),
         S(19, [bcT("main task", "done", null, [v("rx", "Receiver<i32>", "dropped")])], [bcLagChan("[]", "closed", "freed")]),
       ],
@@ -1583,7 +1583,7 @@ const smStats = (busy, max) => [
   hp("s2", "static MAX: AtomicUsize", `${max}`, "static memory · most seen at once"),
 ];
 const smSemVar = (s = "rc") => v("sem", "Arc<Semaphore>", s, null, s === "rc" ? "h1" : undefined);
-const smHeld = () => v("permit", "SemaphorePermit", "own", "1 of 2", "h1");
+const smHeld = () => v("permit", "SemaphorePermit", "ref", "1 of 2", "h1");
 const smWaiting = () => v("permit", "SemaphorePermit", "uninit", "waiting");
 const smTask = (id, st, l, permit) => smT(`task ${id}`, st, l, st === "done" ? [] : (permit ? [smSemVar(), permit] : [smSemVar()]));
 const smMain = (st, l, vars) => smT("main task", st, l, vars);
@@ -1688,13 +1688,13 @@ async fn main() {
       steps: [
         S(5, [smMain("run", 5, [v("sem", "Semaphore", "own", "2 free")])], [],
           { n: "A plain `Semaphore` on `main`'s stack this time: there are no tasks, so no `Arc` is needed." }),
-        S(8, [smMain("run", 8, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "own", "job 1", "@sem")])], [],
+        S(8, [smMain("run", 8, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "ref", "job 1", "@sem")])], [],
           { n: "Job 1 takes a permit. `acquire` completes at once." }),
-        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "own", "job 1", "@sem")])], [],
+        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "ref", "job 1", "@sem")])], [],
           { o: "job 1: permits free = 1" }),
         S(10, [smMain("run", 10, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[job 1]", "@sem"), v("permit", "SemaphorePermit", "moved", "→ held")])], [],
           { n: "The permit moves into `held`. Moving a guard doesn't release it: the permit is still taken, it just lives in the `Vec` now." }),
-        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "0 free"), v("held", "Vec<SemaphorePermit>", "own", "[job 1]", "@sem"), v("permit", "SemaphorePermit", "own", "job 2", "@sem")])], [],
+        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "0 free"), v("held", "Vec<SemaphorePermit>", "own", "[job 1]", "@sem"), v("permit", "SemaphorePermit", "ref", "job 2", "@sem")])], [],
           { o: "job 2: permits free = 0", n: "Job 2 takes the last permit." }),
         S(8, [smMain("wait", 8, [v("sem", "Semaphore", "own", "0 free · 1 waiting"), v("held", "Vec<SemaphorePermit>", "bad", "[job 1, job 2]", "@sem"), v("permit", "SemaphorePermit", "uninit", "waiting")])], [],
           { n: "Job 3 finds 0 permits, so `acquire().await` returns `Pending` and `main` is queued as a waiter." }),
@@ -1812,7 +1812,7 @@ help: to force the async block to take ownership of \`name\` (and any other refe
 /* ------------------------------------------------------------------ watch */
 const wtT = (name, st, l, vars = []) => f(name, vars, { st, l });
 const wtChan = (val, meta, s = "live") => hp("h1", "watch<String>", val, meta, s);
-const wtTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "own", null, "h1") : v("tx", "Sender<String>", s);
+const wtTx = (s = "own") => s === "own" ? v("tx", "Sender<String>", "rc", null, "h1") : v("tx", "Sender<String>", s);
 const wtRx = (s = "own") => s === "own" ? v("rx", "Receiver<String>", "own", null, "h1") : v("rx", "Receiver<String>", s, s === "moved" ? "moved → reader" : undefined);
 const wtReader = (st, l, vars = [wtRx()]) => wtT("reader task", st, l, st === "done" ? [] : vars);
 const wtIntChan = (val, meta, s = "live") => hp("h1", "watch<i32>", val, meta, s);
@@ -1900,9 +1900,9 @@ async fn main() {
       sender left, so it returns Err and the loop ends.`,
       },
       steps: [
-        S(5, [wtT("main task", "run", 5, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("0", "senders 1 · rx has seen 0")],
+        S(5, [wtT("main task", "run", 5, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("0", "senders 1 · rx has seen 0")],
           { n: "A watch of `i32`, starting at 0." }),
-        S(7, [wtT("main task", "run", 7, [v("tx", "Sender<i32>", "own", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 1 · rx has seen 0")],
+        S(7, [wtT("main task", "run", 7, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 1 · rx has seen 0")],
           { n: "Two sends. The second overwrites the first, so 1 is gone before anyone could read it." }),
         S(8, [wtT("main task", "run", 8, [v("tx", "Sender<i32>", "dropped"), v("rx", "Receiver<i32>", "own", null, "h1")])], [wtIntChan("2", "senders 0 (closed) · rx has seen 0")],
           { n: "The only sender is dropped, which closes the channel. The value 2 stays in the slot." }),
