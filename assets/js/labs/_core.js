@@ -20,6 +20,11 @@ window.RF = {
   byId(id) { return this.labs.find((l) => l.id === id); },
   labsIn(cat) { return this.labs.filter((l) => l.cat === cat); },
 
+  // learning paths: { id, title, icon, level, blurb, labs: [lab ids in order] }
+  paths: [],
+  path(def) { this.paths.push(def); },
+  pathById(id) { return this.paths.find((p) => p.id === id); },
+
   // challenges: { id, track, title, level: easy|medium|hard, lab?, prompt (HTML), starter, solution,
   //               expect: { stdout }, rules?: [{ forbid|require: regex source, msg }], noWarnings?, hints: [] }
   tracks: [],

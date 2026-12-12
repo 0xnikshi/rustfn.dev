@@ -17,6 +17,9 @@ global.window = global;
 vm.runInThisContext(fs.readFileSync(LABS + "_core.js", "utf8"));
 vm.runInThisContext(fs.readFileSync(LABS + "../playground.js", "utf8"));
 for (const f of args.length ? args : ALL) vm.runInThisContext(fs.readFileSync(path.isAbsolute(f) ? f : LABS + f, "utf8"), { filename: f });
+// learning paths only make sense against the full set of labs
+const allFiles = !args.length;
+if (allFiles) vm.runInThisContext(fs.readFileSync(LABS + "paths.js", "utf8"), { filename: "paths.js" });
 
 const VS = new Set("own rc ref mut val moved dropped end uninit bad".split(" "));
 const FS = new Set("run block wait sleep ready done killed pending".split(" "));
@@ -65,7 +68,20 @@ for (const l of RF.labs) {
     });
   }
 }
-console.log(`data: ${RF.labs.filter((l) => !only || l.id.includes(only)).length} labs checked, ${problems} problems`);
+if (allFiles && !only) {
+  const pids = new Set();
+  for (const p of RF.paths) {
+    const W = "path " + p.id;
+    if (pids.has(p.id)) bad(W, "duplicate path id"); pids.add(p.id);
+    for (const k of ["id", "title", "blurb", "labs"]) if (p[k] == null) bad(W, `missing ${k}`);
+    const seen = new Set();
+    for (const id of p.labs || []) {
+      if (!RF.byId(id)) bad(W, `unknown lab ${id}`);
+      if (seen.has(id)) bad(W, `lab ${id} listed twice`); seen.add(id);
+    }
+  }
+}
+console.log(`data: ${RF.labs.filter((l) => !only || l.id.includes(only)).length} labs${allFiles && !only ? ` and ${RF.paths.length} paths` : ""} checked, ${problems} problems`);
 if (noRun) process.exit(problems ? 1 : 0);
 
 if (!TOKEN && !viaPlayground) { console.error("set RUSTFN_TOKEN to the session token printed by rustfn-runner (or pass --no-run)"); process.exit(2); }

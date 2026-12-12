@@ -11,6 +11,7 @@ and threads wait on locks: ownership, lifetimes, traits, threads, async and memo
 Then fix broken programs yourself, graded by the real compiler, right in your browser. Nothing to install.
 
 [**Open the lab →**](https://rustfn.dev/) &nbsp;·&nbsp;
+[Learning paths](https://rustfn.dev/#/paths) &nbsp;·&nbsp;
 [Challenges](https://rustfn.dev/#/challenges) &nbsp;·&nbsp;
 [Run it locally](#run-it-locally) &nbsp;·&nbsp;
 [Real runs](#real-runs)
@@ -67,7 +68,16 @@ rustfn draws it. Every lab is a tiny program with one question. **Predict** the 
 | 🔬 | **Under the hood** | Size, alignment and padding · `Option<Box<T>>` costs nothing · Fat pointers: `&str` and `&[T]` · How a `Vec` grows · Generics are copied, `dyn` is looked up · `Cow` · Leaking is safe: `mem::forget` and `Box::leak` · An async fn is a state machine · `Pin` · How big is an enum? · `String`, `&str`, `Box<str>`, `Rc<str>` and `Arc<str>` · Zero-sized types · Drop flags · `as` casts: truncate, sign-extend, saturate · A closure is a struct · `Vec<Vec<T>>` vs one flat Vec · Byte order · Inside an `Rc` |
 | ⚠️ | **Unsafe Rust** | Raw pointers: `*const T` and `*mut T` · `split_at_mut`: two `&mut` from one slice · `UnsafeCell` · `Send` and `Sync`: `unsafe impl` · Calling C: `extern "C"` and `CString` · `MaybeUninit` · `Box::into_raw` and `from_raw` · `transmute` and its safe replacements · `static mut` and what to use instead |
 
-**Where to start:** the sidebar is ordered as a path. New to Rust? Begin with **Foundations** and **Ownership**, then **Borrowing & lifetimes**. Already comfortable? Jump straight to **Threads**, **Async**, **Under the hood** or **Unsafe Rust**: each lab stands on its own and links to the ones it builds on.
+**Where to start:** follow a [learning path](https://rustfn.dev/#/paths). Each one is an ordered route through labs from several categories, and every lab in it shows where you are and links to the next:
+
+| Path | Level | Labs |
+|---|---|---|
+| [New to Rust](https://rustfn.dev/#/paths/new-to-rust) | Beginner | 18 |
+| [Ownership and borrowing in depth](https://rustfn.dev/#/paths/ownership-in-depth) | Intermediate | 17 |
+| [Concurrency: threads to async](https://rustfn.dev/#/paths/concurrency) | Intermediate | 18 |
+| [Memory under the hood](https://rustfn.dev/#/paths/memory) | Advanced | 16 |
+
+Or browse by category in the sidebar: each lab stands on its own.
 
 Every step is a link: `#/lab/<lab>/<variant>/<step>`, for example [`#/lab/deadlock/broken/5`](https://rustfn.dev/#/lab/deadlock/broken/5).
 

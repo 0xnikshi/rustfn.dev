@@ -33,6 +33,41 @@
   };
   const featured = ["move", "nll", "vec-push", "rc", "arc-mutex", "join"];
 
+  /* ---------------------------------------------------------- learning paths */
+  const PATH_KEY = "rustfn:path";
+  const activePath = () => RF.pathById(localStorage.getItem(PATH_KEY));
+  const setPath = (id) => (id ? localStorage.setItem(PATH_KEY, id) : localStorage.removeItem(PATH_KEY));
+  const pathDone = (p) => p.labs.filter((id) => solved(id) !== null).length;
+  const pathNext = (p) => RF.byId(p.labs.find((id) => solved(id) === null) || p.labs[0]);
+  // any link carrying data-path makes that path the active one
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-path]");
+    if (a) setPath(a.dataset.path);
+  });
+  function pathCard(p) {
+    const done = pathDone(p), n = p.labs.length;
+    return `<a class="path-card" href="#/paths/${p.id}">
+      <span class="pc-top"><span class="pc-ic">${ICON[p.icon] || ICON.branch}</span><span class="chip">${esc(p.level)}</span></span>
+      <span class="ttl">${esc(p.title)}</span>
+      <span class="qq">${esc(p.blurb)}</span>
+      <span class="pc-bar"><span style="width:${Math.round((100 * done) / n)}%"></span></span>
+      <span class="progress">${done}/${n} labs answered</span>
+    </a>`;
+  }
+  function pathBar(p, at) {
+    const prev = at > 0 ? RF.byId(p.labs[at - 1]) : null;
+    const next = at < p.labs.length - 1 ? RF.byId(p.labs[at + 1]) : null;
+    return `<div class="path-bar" data-path-bar>
+      <a class="pb-name" href="#/paths/${p.id}">${ICON.branch}<span>${esc(p.title)}</span></a>
+      <span class="pb-pos">${at + 1} of ${p.labs.length}</span>
+      <span class="pb-nav">
+        ${prev ? `<a class="btn sm" href="#/lab/${prev.id}" title="Previous in path: ${esc(prev.title)}">${ICON.prev}<span>${esc(prev.title)}</span></a>` : ""}
+        ${next ? `<a class="btn sm primary" href="#/lab/${next.id}" title="Next in path">Next: <span>${esc(next.title)}</span>${ICON.next}</a>` : `<a class="btn sm primary" href="#/paths/${p.id}">${ICON.check}<span>End of path</span></a>`}
+        <button class="btn sm icon" data-path-leave title="Leave this path" aria-label="Leave this path">✕</button>
+      </span>
+    </div>`;
+  }
+
   /* ---------------------------------------------------------- landing */
   function renderHome() {
     const total = RF.labs.length;
@@ -185,7 +220,7 @@
             <details><summary>Why install the runner, then?</summary><p>The optional <code>rustfn-runner</code> runs code on your own computer and records a <b>real trace</b>: which thread waited on which lock, at which line, and every heap allocation. The Playground can't record that.</p></details>
             <details><summary>Why can't it trace any Rust program?</summary><p>Ownership and borrows are compile-time concepts. They're checked and then erased, so a running binary has no record of who owned what. Go's runtime can record its own trace. Rust has nothing comparable for ownership, so rustfn models it explicitly.</p></details>
             <details><summary>What does the timeline show?</summary><p>In memory labs, each lane is a variable: owners are orange, <code>&amp;</code> borrows blue, <code>&amp;mut</code> borrows purple. Red cells are where the rules are broken. In thread and async labs, each lane is a thread or task: running, blocked, sleeping or finished.</p></details>
-            <details><summary>What do I need to know first?</summary><p>Basic Rust syntax: <code>let</code>, functions and <code>println!</code>. Start with <b>Move semantics</b> and work down the sidebar. Later labs build on earlier ones.</p></details>
+            <details><summary>What do I need to know first?</summary><p>Basic Rust syntax: <code>let</code>, functions and <code>println!</code>. Then follow the <a href="#/paths/new-to-rust" style="color:var(--accent)">New to Rust</a> learning path: ${RF.pathById("new-to-rust").labs.length} labs in an order where each one builds on the last.</p></details>
           </div>
         </section>
       </main>
@@ -309,6 +344,7 @@
       <div class="side-top">${brand}</div>
       <div class="side-scroll">
         <a class="nav-item${activeId ? "" : " active"}" href="#/lab">${ICON.home}<span>Lab home</span></a>
+        <a class="nav-item${activeId === "__paths" ? " active" : ""}" href="#/paths">${ICON.branch}<span>Learning paths</span><span class="count">${RF.paths.length}</span></a>
         <a class="nav-item${activeId === "__challenges" ? " active" : ""}" href="#/challenges">${ICON.target}<span>Challenges</span><span class="count" data-ch-count>${chSolvedCount()}/${RF.challenges.length}</span></a>
         <a class="nav-item${activeId === "__scratch" ? " active" : ""}" href="#/scratch">${ICON.term}<span>Scratch</span><span class="count">real</span></a>
         <a class="nav-item" href="#/">${ICON.back}<span>Back to site</span></a>
@@ -373,18 +409,69 @@
       <p class="lede">Follow values as they're created, moved, borrowed and dropped. Watch threads take locks and wait on channels. ${total} labs, each with a question, a step-by-step trace and a variant that breaks.</p>
       <div class="hero-cta">
         <a class="btn primary" href="#/lab/${next.id}">${ICON.play} ${solved(next.id) === null && next !== RF.labs[0] ? "Continue" : "Start"}: ${esc(next.title)}</a>
-        <a class="btn" href="#/lab/arc-mutex">${ICON.threads} Jump to threads</a>
+        <a class="btn" href="#/paths">${ICON.branch} Learning paths</a>
       </div>
       <div class="notice"><span class="ic">${ICON.flask}</span><span>The step-through views are interactive models that run in your browser. <b>Run for real</b> compiles any lab with the real <code>rustc</code> on the Rust Playground, no install needed. Start the local runner to also get a <b>real trace</b> of threads, locks, channels and allocations. Or try your own code in <a href="#/scratch" style="color:var(--accent)">Scratch</a>.</span><button class="btn sm" data-runner-setup style="margin-left:auto">${ICON.term} Runner</button></div>
+      <div class="cat-block">
+        <h2><span style="width:18px;height:18px;display:inline-flex;color:var(--accent)">${ICON.branch}</span>Learning paths <span class="progress">${RF.paths.length}</span></h2>
+        <p>Ordered routes through labs from several categories. Each lab shows where you are and links to the next one.</p>
+        <div class="path-cards">${RF.paths.map(pathCard).join("")}</div>
+      </div>
       ${blocks}
     </div></div>`);
+  }
+
+  function renderPaths(id) {
+    const p = id && RF.pathById(id);
+    if (!p) {
+      shell("__paths", `<div class="main-scroll"><div class="lab-home">
+        <a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.dev</span></span></a>
+        <h1>Learning paths</h1>
+        <p class="lede">The labs are grouped by topic in the sidebar. A path cuts across those groups in an order where each lab builds on the ones before it. Pick one and follow the <b>Next</b> button at the top of each lab.</p>
+        <div class="path-cards">${RF.paths.map(pathCard).join("")}</div>
+      </div></div>`);
+      document.title = "Learning paths · rustfn";
+      return;
+    }
+    const done = pathDone(p), next = pathNext(p), on = activePath() === p;
+    const rows = p.labs.map((lid, i) => {
+      const l = RF.byId(lid), s = solved(lid);
+      const cat = RF.categories.find((c) => c.id === l.cat);
+      return `<li><a class="lab-row" href="#/lab/${l.id}" data-path="${p.id}"><div class="top"><span class="ttl"><span class="num">${String(i + 1).padStart(2, "0")}</span>${esc(l.title)}</span>${s === null ? "" : `<span class="chip ${s ? "ok" : ""}">${s ? "✓ predicted" : "answered"}</span>`}</div><span class="qq">${esc(cat ? cat.title : "")}</span></a></li>`;
+    }).join("");
+    const chs = RF.challenges.filter((c) => c.lab && p.labs.includes(c.lab));
+    shell("__paths", `<div class="main-scroll"><div class="lab-home">
+      <a class="brand" href="#/">${LOGO}<span>rustfn<span class="tld">.dev</span></span></a>
+      <p class="path-crumb"><a href="#/paths">${ICON.back}<span>All paths</span></a></p>
+      <h1>${esc(p.title)} <span class="chip">${esc(p.level)}</span></h1>
+      <p class="lede">${esc(p.blurb)}</p>
+      <div class="hero-cta">
+        <a class="btn primary" href="#/lab/${next.id}" data-path="${p.id}">${ICON.play} ${done === 0 ? "Start" : done === p.labs.length ? "Review" : "Continue"}: ${esc(next.title)}</a>
+        ${on ? `<button class="btn" data-path-leave>Leave this path</button>` : ""}
+      </div>
+      <div class="cat-block" style="margin-top:30px">
+        <h2>${p.labs.length} labs <span class="progress">${done}/${p.labs.length} answered</span></h2>
+        <div class="pc-bar" style="margin:6px 0 16px"><span style="width:${Math.round((100 * done) / p.labs.length)}%"></span></div>
+        <ol class="path-list">${rows}</ol>
+      </div>
+      ${chs.length ? `<div class="cat-block">
+        <h2><span style="width:18px;height:18px;display:inline-flex;color:var(--accent)">${ICON.target}</span>Practice</h2>
+        <p>Challenges that use what this path covers. Fix or finish the code until it compiles and prints the right output.</p>
+        <div class="lab-list">${chs.map((c) => `<a class="lab-row" href="#/challenges/${c.id}"><div class="top"><span class="ttl">${esc(c.title)}</span>${chState(c.id) === "solved" ? `<span class="chip ok">✓ solved</span>` : ""}</div><span class="qq">Related lab: ${esc(RF.byId(c.lab).title)}</span></a>`).join("")}</div>
+      </div>` : ""}
+    </div></div>`);
+    document.title = `${p.title} · rustfn`;
+    app.querySelectorAll("[data-path-leave]").forEach((b) => b.addEventListener("click", () => { setPath(null); renderPaths(id); }));
   }
 
   function renderLab(id, variantId, step) {
     const lab = RF.byId(id);
     if (!lab) return renderLabHome();
     const vIdx = Math.max(0, lab.variants.findIndex((v) => v.id === variantId));
-    shell(id, `<div class="main-scroll" style="overflow:hidden;display:flex;flex-direction:column"><div data-player style="flex:1;min-height:0"></div></div>`);
+    const ap = activePath();
+    const at = ap ? ap.labs.indexOf(id) : -1;
+    shell(id, `<div class="main-scroll" style="overflow:hidden;display:flex;flex-direction:column">${at < 0 ? "" : pathBar(ap, at)}<div data-player style="flex:1;min-height:0"></div></div>`);
+    app.querySelector("[data-path-leave]")?.addEventListener("click", () => { setPath(null); app.querySelector("[data-path-bar]")?.remove(); });
     document.title = `${lab.title} · rustfn`;
     const player = new LabPlayer(app.querySelector("[data-player]"), lab, vIdx, {
       onVariant(vid) { history.replaceState(null, "", `#/lab/${lab.id}/${vid}`); },
@@ -722,6 +809,7 @@ fn main() {
     document.title = "rustfn: Rust, made visible";
     if (parts[0] === "scratch") renderScratch();
     else if (parts[0] === "challenges") renderChallenges(parts[1]);
+    else if (parts[0] === "paths") renderPaths(parts[1]);
     else if (parts[0] === "lab" && parts[1]) renderLab(parts[1], parts[2], parts[3]);
     else if (parts[0] === "lab") renderLabHome();
     else renderHome();
