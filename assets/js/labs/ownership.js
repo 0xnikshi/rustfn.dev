@@ -1050,7 +1050,7 @@ RF.lab({
   key: "`x = new` drops the old value of `x` on the spot. If `x` was moved out, there is nothing to drop. `*r = new` through a `&mut` drops the old value too.",
   explain: `<p>A variable owns at most one value. When you assign a new one, the old value has to go, so the compiler inserts a drop <i>before</i> it writes the new value. In the Memory view, watch line 20: <code>Noisy::drop</code> runs, the <code>"first"</code> buffer is freed, and only then does <code>a</code> point to the <code>"second"</code> buffer. The right-hand side is evaluated first, so for a moment both buffers exist.</p>
 <ul><li><b>Moved-from variable</b>: after <code>let b = a;</code>, <code>a</code> owns nothing. <code>a = noisy("third")</code> just fills it, with no drop. When the compiler can't tell statically whether a variable still owns a value, it uses the same hidden drop flag described in <b>Drop flags</b>.</li><li><b>Through a reference</b>: <code>*slot = new</code> drops the value behind the <code>&amp;mut</code> first. That's how <code>replace</code> on line 14 gets rid of <code>"third"</code> even though it doesn't own <code>a</code>.</li></ul>
-<p>The <b>let _</b> variant shows the other surprise: a plain <code>_</code> pattern never binds, so <code>let _ = noisy("temp")</code> is dropped at once, while <code>let _ = kept;</code> doesn't move <code>kept</code> at all. With a lock, <code>let _ = m.lock().unwrap();</code> unlocks immediately; <code>let _guard = ...</code> holds the lock until the end of the scope.</p>`,
+<p>Assigning needs <code>let mut</code>: without it, the second assignment is E0384 (the <b>Without mut</b> variant). The pattern <code>_</code> is a different case: it never binds, so <code>let _ = noisy("temp")</code> drops the value at once (see <b>Drop order</b>), and <code>let _ = kept;</code> doesn't even move <code>kept</code>.</p>`,
   variants: [
     {
       id: "works", name: "Assignment",
@@ -1106,46 +1106,35 @@ fn main() {
       ],
     },
     {
-      id: "let-underscore", name: "let _ vs let _x",
+      id: "not-mut", name: "Without mut",
       code: `${adNoisy}
 fn main() {
-    let _ = noisy("temp");
-    println!("after let _");
-    let _guard = noisy("guard");
-    println!("after let _guard");
-    let kept = noisy("kept");
-    let _ = kept;
-    println!("kept is still {}", kept.0);
-    println!("end of main");
+    let a = noisy("first");
+    println!("a = {}", a.0);
+    a = noisy("second");
+    println!("a = {}", a.0);
 }`,
       err: {
-        kind: "note", lines: [14, 19],
-        text: `note: "drop temp" prints before "after let _".
-      A plain _ pattern binds nothing, so the new value is a temporary
-      and is dropped at the end of line 14. _guard is a real binding and
-      lives to the end of main. And let _ = kept; moves nothing at all:
-      kept is still usable on line 20.`,
+        kind: "compile", lines: [14, 16],
+        text: `error[E0384]: cannot assign twice to immutable variable \`a\`
+  --> src/main.rs:16:5
+   |
+14 |     let a = noisy("first");
+   |         - first assignment to \`a\`
+15 |     println!("a = {}", a.0);
+16 |     a = noisy("second");
+   |     ^ cannot assign twice to immutable variable
+   |
+help: consider making this binding mutable
+   |
+14 |     let mut a = noisy("first");
+   |         +++`,
       },
       steps: [
-        S(14, [f("main", [])], [adBuf("h1", "temp", "live", "temporary · no owner")],
-          { n: "`noisy(\"temp\")` creates a value, and the pattern `_` doesn't bind it. Nothing owns it, so it's a temporary that dies at the end of this statement." }),
-        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", "→ the temporary")], { l: 5 }), f("main", [], { l: 14 })], [adBuf("h1", "temp", "live", "temporary · no owner")],
-          { o: "drop temp", n: "Still line 14. The temporary is dropped at the `;`." }),
-        S(15, [f("main", [])], [adBuf("h1", "temp", "freed")], { o: "after let _" }),
-        S(16, [f("main", [adOwn("_guard", "h2", "guard")])], [adBuf("h2", "guard")],
-          { n: "`_guard` is a real variable. The leading underscore only silences the unused-variable warning. It lives to the end of `main`." }),
-        S(17, [f("main", [adOwn("_guard", "h2", "guard")])], [adBuf("h2", "guard")], { o: "after let _guard" }),
-        S(18, [f("main", [adOwn("_guard", "h2", "guard"), adOwn("kept", "h3", "kept")])], [adBuf("h2", "guard"), adBuf("h3", "kept")]),
-        S(19, [f("main", [adOwn("_guard", "h2", "guard"), adOwn("kept", "h3", "kept")])], [adBuf("h2", "guard"), adBuf("h3", "kept")],
-          { n: "`let _ = kept;` looks like a move, but `_` never binds, so nothing is moved and nothing is dropped. `kept` still owns its buffer." }),
-        S(20, [f("main", [adOwn("_guard", "h2", "guard"), adOwn("kept", "h3", "kept")])], [adBuf("h2", "guard"), adBuf("h3", "kept")],
-          { o: "kept is still kept", n: "Proof: `kept` is still usable. With `let _x = kept;` this line would be error E0382." }),
-        S(21, [f("main", [adOwn("_guard", "h2", "guard"), adOwn("kept", "h3", "kept")])], [adBuf("h2", "guard"), adBuf("h3", "kept")], { o: "end of main" }),
-        S(5, [adDrop("@main.kept"), f("main", [adOwn("_guard", "h2", "guard"), adOwn("kept", "h3", "kept")], { l: 22 })], [adBuf("h2", "guard"), adBuf("h3", "kept")],
-          { o: "drop kept", n: "Reverse declaration order: `kept` first." }),
-        S(5, [adDrop("@main._guard"), f("main", [adOwn("_guard", "h2", "guard"), v("kept", "Noisy", "dropped")], { l: 22 })], [adBuf("h2", "guard"), adBuf("h3", "kept", "freed")],
-          { o: "drop guard", n: "`_guard` was held for the whole of `main`. For a `MutexGuard`, that's how long the lock stays locked." }),
-        S(22, [f("main", [v("_guard", "Noisy", "dropped"), v("kept", "Noisy", "dropped")])], [adBuf("h2", "guard", "freed"), adBuf("h3", "kept", "freed")]),
+        S(14, [f("main", [adOwn("a", "h1", "first")])], [adBuf("h1", "first")],
+          { n: "`a` is declared without `mut`, so it can be bound once and never assigned again." }),
+        S(16, [f("main", [adOwn("a", "h1", "first")])], [adBuf("h1", "first"), adBuf("h2", "second", "live", "would replace `a`'s value")],
+          { n: "Replacing the value of `a` (and dropping `\"first\"`) is a change to `a`, so it needs `let mut a`: E0384. Shadowing with a second `let a = ...` would also work, but that makes a new variable and keeps the old value alive until the end of the scope." }),
       ],
     },
   ],

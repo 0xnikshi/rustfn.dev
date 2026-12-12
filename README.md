@@ -17,7 +17,7 @@ Then fix broken programs yourself, graded by the real compiler, right in your br
 
 <br>
 
-![172 labs](https://img.shields.io/badge/labs-172-f46a2a?style=flat-square)
+![174 labs](https://img.shields.io/badge/labs-174-f46a2a?style=flat-square)
 ![19 challenges](https://img.shields.io/badge/challenges-19-f46a2a?style=flat-square)
 ![checked against real rustc](https://img.shields.io/badge/checked%20against-rustc%201.95%20%2B%20stable-1f1f23?style=flat-square&logo=rust)
 ![no install](https://img.shields.io/badge/real%20runs-no%20install-4fc98f?style=flat-square)
@@ -51,14 +51,14 @@ rustfn draws it. Every lab is a tiny program with one question. **Predict** the 
 
 ## Labs
 
-172 labs in 11 categories, from `let mut` to `select!` cancellation, what your types look like in memory and what `unsafe` really promises.
+174 labs in 11 categories, from `let mut` to `select!` cancellation, what your types look like in memory and what `unsafe` really promises.
 
 | | Category | Labs |
 | :-: | --- | --- |
-| 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API · `macro_rules!` · Integer overflow: checked, wrapping, saturating · `const` vs `static` · Joining strings: `+`, `push_str` and `format!` · Blocks are expressions · Arrays vs `Vec` · `loop`, `break` values and labels · Tuples and destructuring · Ranges: `..`, `..=`, `rev` and `step_by` |
+| 🌱 | **Foundations** | Mutability and shadowing · `String`, `&str` and UTF-8 · `HashMap` and the entry API · `macro_rules!` · Integer overflow: checked, wrapping, saturating · `const` vs `static` · Joining strings: `+`, `push_str` and `format!` · Blocks are expressions · Arrays vs `Vec` · `loop`, `break` values and labels · Tuples and destructuring · Ranges: `..`, `..=`, `rev` and `step_by` · Modules and privacy: `pub` and private fields |
 | 📦 | **Ownership** | Move semantics · Copy vs move · Clone · Drop order · Ownership and functions · Moving out of structs and Options · `mem::take` and `mem::replace` · A panic still runs `Drop` · Struct update syntax: `..base` moves fields · Moving a `String` out of a Vec by index · Moved in a previous loop iteration · Assigning drops the old value |
 | 🔗 | **Borrowing & lifetimes** | Shared borrows · Borrowing into a Vec · When does a borrow end? · Dangling references · Lifetime parameters · Slices: `&str` and `&[T]` · Structs that borrow · Lifetime elision · `'static`: two meanings · Reborrowing `&mut` · Two-phase borrows · When the borrow checker is too strict · Borrowing two fields at once · Returning iterators that borrow: `+ '_` · Self-referential structs · Changing what's inside an `Option` · No aliasing `&mut` |
-| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` · Associated types vs generic parameters · `PhantomData` and typestate · Which traits can be `dyn`? · Operator overloading: `impl Add` · `derive`: `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` · `From`, `Into` and `TryFrom` · `AsRef` and `Borrow` · The orphan rule and newtypes · `dyn Any` · Default methods and supertraits · Blanket impls · `Display` vs `Debug` · Sorting floats: `PartialOrd` vs `Ord` · `impl Trait` in arguments vs generics · `IntoIterator` for your own type · `Sized` and `?Sized` · The builder pattern · `derive(Ord)`: fields compare in order |
+| 🧩 | **Structs & traits** | `self`, `&self` and `&mut self` · Generics and trait bounds · Trait objects: `Box<dyn Trait>` · Deref coercion · Implementing `Iterator` · Associated types vs generic parameters · `PhantomData` and typestate · Which traits can be `dyn`? · Operator overloading: `impl Add` · `derive`: `Debug`, `Clone`, `PartialEq`, `Eq`, `Hash` · `From`, `Into` and `TryFrom` · `AsRef` and `Borrow` · The orphan rule and newtypes · `dyn Any` · Default methods and supertraits · Blanket impls · `Display` vs `Debug` · Sorting floats: `PartialOrd` vs `Ord` · `impl Trait` in arguments vs generics · `IntoIterator` for your own type · `Sized` and `?Sized` · The builder pattern · `derive(Ord)`: fields compare in order · Named, tuple and unit structs, and newtypes |
 | 🔀 | **Enums & errors** | Matching moves the value · Errors as values: `Result` and `?` · `unwrap` and `expect` · Exhaustive matching · How `?` converts errors: `From` · Matching by reference · `let-else`, `@` bindings and guards · `Box<dyn Error>` · Slice patterns · `Option` and `Result` combinators · `while let` and `matches!` · Enums as state machines · `main` can return `Result` · Error chains and `source()` · `transpose` and `flatten` · A recursive enum: evaluating an expression tree |
 | 🔁 | **Closures & iterators** | What closures capture · `iter`, `iter_mut` and `into_iter` · Iterators are lazy · Changing a Vec while iterating · `Fn`, `FnMut` and `FnOnce` · Returning closures · `collect()` into `Result` · `sort_by_key` and borrowed keys · Iterator chains: `map`, `filter_map`, `fold` · Closures that take references: `for<'a>` · `windows`, `chunks` and `zip` · `partition` and `unzip` · `take_while`, `skip_while` and `scan` · `flatten` and `flat_map` |
 | 🧱 | **Smart pointers** | `Box` and recursive types · `Rc` · `RefCell` · Reference cycles and `Weak` · `Cell` · Clone-on-write with `Rc::make_mut` · A linked list with `Box` and `Option::take` · Your own smart pointer: `Deref` and `DerefMut` · Storing callbacks: `Vec<Box<dyn FnMut>>` · Graphs as indices into a Vec · Cloning a `Box<dyn Trait>` |
@@ -194,7 +194,7 @@ Most of what the labs show leaves no trace at runtime: ownership, borrows and li
 - every challenge's starter must fail grading and its reference solution must pass.
 
 ```sh
-RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 172 labs, 376 variants, local runner
+RUSTFN_TOKEN=<session token> node tools/check-labs.js        # 174 labs, 381 variants, local runner
 node tools/check-labs.js --playground --only <lab-id>        # one lab, on current stable
 RUSTFN_TOKEN=<session token> node tools/check-challenges.js  # 19 challenges
 node tools/check-challenges.js --playground                  # same, graded through the Playground

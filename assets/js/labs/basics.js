@@ -477,7 +477,7 @@ RF.lab({
   key: "`const` is inlined at every use (a new value each time). `static` is one place in memory for the whole program, with a `'static` address.",
   explain: `<p>A <code>const</code> is a named value, not a variable. Each time you write <code>START</code>, the compiler puts a fresh <code>Vec::new()</code> there. Nothing is shared and nothing is moved, which is why <code>START</code> can be used twice even though <code>Vec</code> isn't <code>Copy</code>.</p>
 <p>A <code>static</code> is a single location that exists for the whole run of the program. Every use of <code>VISITS</code> touches the same 4 bytes, and <code>&amp;VISITS</code> is a <code>&amp;'static AtomicU32</code> you can keep forever or hand to other threads.</p>
-<ul><li>A plain <code>static</code> is read-only. The <b>Broken</b> variant tries <code>LIMIT = 4;</code> and gets E0594.</li><li><code>static mut</code> allows writes, but every access needs <code>unsafe</code>, because two threads could race on it. Prefer an atomic (as here) or a <code>Mutex</code> inside a plain <code>static</code>: they change the value through <code>&amp;</code>, safely.</li></ul>
+<ul><li>A plain <code>static</code> is read-only. The <b>Broken</b> variant tries <code>LIMIT = 4;</code> and gets E0594.</li><li>To change a global, put a type in it that changes through <code>&amp;</code>, like the atomic here. Why not <code>static mut</code> is covered in <b>static mut: why it's discouraged, and what to use instead</b>.</li></ul>
 <p>Rule of thumb: use <code>const</code> for numbers, strings and settings. Use <code>static</code> when you need one shared place, like a counter or a lazily built table (see <b>OnceLock and LazyLock</b>).</p>`,
   variants: [
     {
@@ -1149,6 +1149,145 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
           { o: "loop ran 0 times", n: "The loop body never ran. This is a silent bug: to count down, write `(to..from).rev()`." }),
         S(11, [f("main", [rgV(), v("from", "usize", "val", "3"), v("to", "usize", "val", "1"), v("n", "i32", "val", "0"), v("part", "&[i32]", "bad", "start 3 > end 1", "h5")])], [rgH.v],
           { n: "Slicing is stricter than looping. A slice needs `start <= end <= len`, and there's no sensible slice from 3 to 1, so indexing panics before `part` exists." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ modules-visibility */
+const MV_MOD = `mod bank {
+    pub struct Account {
+        owner: String,
+        balance: u64,
+    }
+
+    impl Account {
+        pub fn new(owner: &str) -> Self {
+            Account { owner: owner.to_string(), balance: 0 }
+        }
+        pub fn deposit(&mut self, amount: u64) {
+            self.balance += amount;
+        }
+        pub fn withdraw(&mut self, amount: u64) -> Result<(), String> {
+            if amount > self.balance {
+                return Err(format!("{} has only {}", self.owner, self.balance));
+            }
+            self.balance -= amount;
+            Ok(())
+        }
+        pub fn balance(&self) -> u64 {
+            self.balance
+        }
+    }
+}
+
+use bank::Account;
+`;
+const mvAnn = (s = "live") => hp("h1", "heap bytes", '"ann"', "len 3 · cap 3", s);
+const mvAcct = (bal, s = "own") => v("acct", "Account", s, `{ owner: ●, balance: ${bal} }`, "h1");
+const mvMain = (bal, extra = []) => f("main", [mvAcct(bal), ...extra]);
+
+RF.lab({
+  id: "modules-visibility", cat: "basics", title: "Modules and privacy: pub, private fields and invariants",
+  q: "`Account` is declared `pub struct Account` inside `mod bank`, with plain `owner` and `balance` fields. Can `main` build one with `Account { owner: String::from(\"ann\"), balance: 1_000_000 }`?",
+  opts: ["Yes: the struct is `pub`, so its fields are public too", "No: the fields are private, so only code inside `mod bank` can name them", "Yes, but `withdraw` will panic later because the balance was never deposited"],
+  ans: 1,
+  why: "`pub` on a struct makes the type's *name* usable outside the module. Each field has its own visibility, and the default is private. A private field can only be named by code in the module that declares it (and its child modules), so `main` can't write `owner:` or `balance:` in a struct literal. rustc rejects it with E0451.",
+  key: "Items and fields are private by default, privacy is per module and checked at compile time, and private fields are how a type keeps its own invariants.",
+  explain: `<p>Privacy in Rust is about <b>modules</b>, not types. Everything inside <code>mod bank</code> can see <code>owner</code> and <code>balance</code>: that's why <code>new</code> can use a struct literal and <code>withdraw</code> can read <code>self.owner</code>. Code outside the module, like <code>main</code>, sees only what is marked <code>pub</code>: the type name and the four methods.</p>
+<ul><li><code>pub struct Account</code> exports the name, not the fields. A field is public only if it says <code>pub owner: String</code>.</li><li>Building the struct with a literal needs every field, so one private field is enough to block it (E0451). Reading or writing <code>acct.balance</code> from outside is E0616.</li><li>The only way to get an <code>Account</code> outside <code>bank</code> is <code>Account::new</code>, and the only way to change <code>balance</code> is <code>deposit</code> or <code>withdraw</code>. So "balance only changes through these checks" is guaranteed by the compiler, not by convention.</li></ul>
+<p>Modules don't exist at runtime. The Memory view shows the same <code>Account</code> on <code>main</code>'s stack and the same <code>"ann"</code> buffer on the heap as any other struct: there is no access check, no wrapper and no extra byte. The privacy check happened before the program was built and costs nothing while it runs.</p>
+<p>Compare <b>self, &amp;self and &amp;mut self</b>, which looks at what each method receiver does with ownership. Here the methods are the same kind; the point is who is allowed to call them and who is allowed to touch the fields.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: MV_MOD + `
+fn main() {
+    let mut acct = Account::new("ann");
+    acct.deposit(50);
+    if let Err(e) = acct.withdraw(80) {
+        println!("refused: {e}");
+    }
+    acct.withdraw(30).unwrap();
+    println!("balance {}", acct.balance());
+}`,
+      steps: [
+        S(9, [f("Account::new", [v("owner", "&str", "ref", '"ann" (static)')]), f("main", [v("acct", "Account", "uninit")])], [mvAnn()],
+          { n: "`main` can't build an `Account` itself, so it calls `new`. Inside `mod bank` the fields are visible, and the struct literal is fine. `to_string` copies the 3 bytes into a fresh heap buffer." }),
+        S(30, [mvMain(0)], [mvAnn()],
+          { n: "`acct` is an ordinary struct on `main`'s stack: a `String` (pointer, len, cap) and a `u64`. Nothing at runtime records that its fields are private." }),
+        S(12, [f("Account::deposit", [v("self", "&mut Account", "mut", null, "@main.acct"), v("amount", "u64", "val", "50")]), mvMain(50)], [mvAnn()],
+          { n: "`deposit` is `pub`, so `main` may call it. The method body lives in `mod bank`, so it may write `self.balance`. Balance: 0 + 50 = 50." }),
+        S(16, [f("Account::withdraw", [v("self", "&mut Account", "mut", null, "@main.acct"), v("amount", "u64", "val", "80")]), mvMain(50)],
+          [mvAnn(), hp("h2", "heap bytes", '"ann has only 50"', "len 15")],
+          { n: "80 > 50, so `withdraw` refuses and returns an error message. This is the invariant: `balance` never goes below 0, because every change passes through a check like this one." }),
+        S(33, [mvMain(50, [v("e", "String", "own", null, "h2")])], [mvAnn(), hp("h2", "heap bytes", '"ann has only 50"', "len 15")],
+          { o: "refused: ann has only 50", n: "The balance is still 50. `main` has no other way to change it." }),
+        S(34, [mvMain(50, [v("e", "String", "dropped")])], [mvAnn(), hp("h2", "heap bytes", '"ann has only 50"', "len 15", "freed")],
+          { n: "`e` goes out of scope at the end of the `if let`, and its buffer is freed." }),
+        S(18, [f("Account::withdraw", [v("self", "&mut Account", "mut", null, "@main.acct"), v("amount", "u64", "val", "30")]), mvMain(20)], [mvAnn()],
+          { n: "30 ≤ 50, so the subtraction is safe: 50 − 30 = 20. `Ok(())` comes back and `unwrap` passes." }),
+        S(22, [f("Account::balance", [v("self", "&Account", "ref", null, "@main.acct")]), mvMain(20)], [mvAnn()],
+          { n: "Outside code reads the balance through a `pub` getter, which hands out a copy of the `u64`. It can look but not write." }),
+        S(36, [mvMain(20)], [mvAnn()], { o: "balance 20" }),
+        S(37, [f("main", [mvAcct(20, "dropped")])], [mvAnn("freed")],
+          { n: "`acct` is dropped like any struct: its `String` frees the `\"ann\"` buffer." }),
+      ],
+    },
+    {
+      id: "broken", name: "Struct literal",
+      code: MV_MOD + `
+fn main() {
+    let mut acct = Account { owner: String::from("ann"), balance: 1_000_000 };
+    acct.deposit(50);
+    if let Err(e) = acct.withdraw(80) {
+        println!("refused: {e}");
+    }
+    acct.withdraw(30).unwrap();
+    println!("balance {}", acct.balance());
+}`,
+      err: {
+        kind: "compile", lines: [30],
+        text: `error[E0451]: fields \`owner\` and \`balance\` of struct \`Account\` are private
+  --> src/main.rs:30:30
+   |
+30 |     let mut acct = Account { owner: String::from("ann"), balance: 1_000_000 };
+   |                              ^^^^^ private field         ^^^^^^^ private field`,
+      },
+      steps: [
+        S(30, [f("main", [mvAcct(1000000, "bad")])], [mvAnn()],
+          { n: "If this compiled, `main` would have an account holding 1,000,000 that no `deposit` ever produced. rustc reports both private fields in one E0451 error, pointing at each name." }),
+        S(31, [f("main", [mvAcct(1000000, "bad")])], [mvAnn()],
+          { n: "The methods would then trust a balance they never checked. Because `bank` keeps the fields private, the only constructor is `Account::new`, which starts at 0." }),
+      ],
+    },
+    {
+      id: "assign", name: "Write the field",
+      code: MV_MOD + `
+fn main() {
+    let mut acct = Account::new("ann");
+    acct.balance = 1_000_000;
+    if let Err(e) = acct.withdraw(80) {
+        println!("refused: {e}");
+    }
+    acct.withdraw(30).unwrap();
+    println!("balance {}", acct.balance());
+}`,
+      err: {
+        kind: "compile", lines: [31],
+        text: `error[E0616]: field \`balance\` of struct \`Account\` is private
+  --> src/main.rs:31:10
+   |
+31 |     acct.balance = 1_000_000;
+   |          ^^^^^^^ private field`,
+      },
+      steps: [
+        S(30, [mvMain(0)], [mvAnn()],
+          { n: "Building the account through `new` is fine: it's `pub`, and it sets the fields from inside the module." }),
+        S(31, [f("main", [mvAcct(1000000, "bad")])], [mvAnn()],
+          { n: "`acct` is `mut`, but `mut` only says the variable may change. It doesn't grant access to private fields. Assigning `acct.balance` from `main` is E0616, and so is reading it: use the `balance()` method instead." }),
       ],
     },
   ],

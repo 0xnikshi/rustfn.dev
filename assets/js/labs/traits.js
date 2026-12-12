@@ -128,15 +128,15 @@ note: \`Account::close\` takes ownership of the receiver \`self\`, which moves \
 /* ------------------------------------------------------------------ generics */
 RF.lab({
   id: "generics", cat: "traits", title: "Generics and trait bounds",
-  q: "`largest` is called with `i32` and with `f64`. How many copies of it end up in the compiled program?",
-  opts: ["One, which works for any `T` at runtime", "Two: one for `i32` and one for `f64`", "None: generic functions are inlined as text"],
+  q: "In the Broken variant, `largest<T: Copy>` uses `x > max`. Both `i32` and `f64` support `>`. Does it compile?",
+  opts: ["Yes: rustc checks the body with each real type it's called with", "No: the body is checked once against the bounds, and `Copy` doesn't promise `>`", "No: generic functions can't use operators at all"],
   ans: 1,
-  why: "Rust compiles generics by *monomorphization*: for every concrete type a generic function is used with, the compiler generates a separate copy with `T` replaced. `largest::<i32>` and `largest::<f64>` are two different functions in the binary.",
-  key: "Trait bounds say what `T` must be able to do. Monomorphization then makes one specialized copy per type, so generic code costs nothing at runtime.",
+  why: "A generic body is type-checked once, against its bounds alone, not against the types you happen to call it with. `Copy` says nothing about comparing, so `x > max` means nothing for an arbitrary `T`: E0369. Adding `PartialOrd` to the bound makes the promise, and from then on every caller has to keep it.",
+  key: "Inside a generic function, `T` can only do what its bounds promise. The body is checked once against the bounds, and each call is checked against them too.",
   explain: `<p>Inside <code>largest</code>, the compiler knows nothing about <code>T</code> except what the bounds promise:</p>
 <ul><li><code>PartialOrd</code> allows <code>x &gt; max</code>.</li><li><code>Copy</code> allows <code>let mut max = xs[0];</code> and <code>for &amp;x in xs</code>, which copy elements out of a borrowed slice.</li></ul>
-<p>The body is type-checked <b>once</b>, against the bounds. Then, for each call site, the compiler stamps out a copy with the real type: <code>largest::&lt;i32&gt;</code> uses an integer compare, <code>largest::&lt;f64&gt;</code> a float compare. The frames in the Memory view are named that way.</p>
-<p>The cost is binary size, since each instantiation is extra machine code. The Trait objects lab shows the other option: one copy of the code, with the call looked up at runtime.</p>`,
+<p>The bounds are a contract with two sides. The <b>body</b> may use only what they promise: drop <code>PartialOrd</code> and <code>&gt;</code> is rejected (the Broken variant), even if every caller passes numbers. The <b>caller</b> must supply a type that keeps the promise: call <code>largest</code> on a slice of a struct without <code>PartialOrd</code> and the error (E0277) points at the call, not at the body.</p>
+<p>That's what makes generic code safe to change: if it compiles against its bounds, it works for every type that meets them. How it's compiled, one copy per type, is the subject of <b>Generics are copied, dyn is looked up</b>.</p>`,
   variants: [
     {
       id: "works", name: "Works",
@@ -2660,6 +2660,110 @@ RF.lab({
         S(17, [f("main", [DO_TASKS(), v("t", "&Task", "ref", null, "h0")])], DO_HEAP("[deploy, test, write]"),
           { o: "2 deploy\n1 test\n2 write", n: "The priority-1 task is no longer first. No warning, no error: just a different order." }),
         S(19, [f("main", [v("tasks", "Vec<Task>", "dropped")])], DO_HEAP("[deploy, test, write]", "freed")),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ struct kinds */
+const skCode = (call) => `struct User {
+    name: String,
+    age: u32,
+}
+
+struct Meters(f64);
+struct Feet(f64);
+struct Marker;
+
+impl Meters {
+    fn new(m: f64) -> Self {
+        Meters(m)
+    }
+    fn km(&self) -> f64 {
+        self.0 / 1000.0
+    }
+}
+
+fn run(distance: Meters) {
+    println!("ran {} m", distance.0);
+}
+
+fn main() {
+    let u = User { name: String::from("Ana"), age: 30 };
+    println!("{} is {}", u.name, u.age);
+    let d = Meters::new(1500.0);
+    let ft = Feet(3.0);
+    let _tag = Marker;
+    println!("{} m = {} km, {} ft", d.0, d.km(), ft.0);
+    println!("{} {}", std::mem::size_of::<Meters>(), std::mem::size_of::<f64>());
+    ${call};
+}`;
+const skName = (s = "live") => hp("h1", "heap bytes", '"Ana"', "len 3 · cap 3 · u.name's buffer", s);
+const skU = (s = "own") => v("u", "User", s, s === "dropped" ? null : "{ name: (ptr, len 3, cap 3), age: 30 } · 32 bytes", s === "dropped" ? undefined : "h1");
+const skD = (s = "own") => v("d", "Meters", s, s === "moved" ? "moved into run" : "Meters(1500.0) · .0 = 1500.0 · 8 bytes");
+const skFt = (s = "own") => v("ft", "Feet", s, "Feet(3.0) · .0 = 3.0 · 8 bytes");
+const skTag = (s = "own") => v("_tag", "Marker", s, "Marker · no fields");
+
+RF.lab({
+  id: "struct-kinds", cat: "traits", title: "Named, tuple and unit structs, and newtypes",
+  q: "`Meters(f64)` and `Feet(f64)` both wrap one `f64` and are both 8 bytes. What happens if you pass a `Feet` to `fn run(distance: Meters)`?",
+  opts: ["It compiles: same size and same field type means the types are interchangeable", "It compiles, but rustc warns that the units differ", "It doesn't compile: `Meters` and `Feet` are different types, so rustc reports mismatched types"],
+  ans: 2,
+  why: "Rust types are nominal: each `struct` declaration makes a new type, whatever is inside it. `Feet` and `Meters` have the same layout as an `f64`, but the type checker compares names, not layouts, so `run(ft)` is `error[E0308]: mismatched types`.",
+  key: "A newtype like `struct Meters(f64)` costs nothing at runtime but is a distinct type, so the compiler stops you mixing up values that share a representation.",
+  explain: `<p>Rust has three shapes of struct. A <b>named-field</b> struct like <code>User { name, age }</code> gives each field a name. A <b>tuple struct</b> like <code>Meters(f64)</code> numbers its fields, and you read them with <code>.0</code>, <code>.1</code>. A <b>unit struct</b> like <code>Marker</code> has no fields at all; it is a type with exactly one value (see <b>Zero-sized types: (), empty structs and PhantomData</b>).</p>
+<p>An <code>impl</code> block adds functions to a type. <code>fn new(m: f64) -&gt; Self</code> has no <code>self</code> parameter, so it is an <b>associated function</b>, called on the type: <code>Meters::new(1500.0)</code>. <code>fn km(&amp;self)</code> takes <code>self</code>, so it is a <b>method</b>, called on a value: <code>d.km()</code>. <code>new</code> is only a convention, not a keyword.</p>
+<p>A tuple struct with one field is called a <b>newtype</b>. <code>Meters</code> is 8 bytes, the same as the <code>f64</code> inside it, and <code>d.0</code> compiles to a plain load. Yet <code>Meters</code> and <code>Feet</code> are different types, so a function that takes <code>Meters</code> refuses a <code>Feet</code>. A bare <code>f64</code> parameter would accept both and the unit mix-up would only show up as a wrong answer.</p>
+<p>Rust doesn't promise that the default layout of a one-field struct matches its field in every respect (it does in practice for the size). If other code relies on it, for example to cast between <code>Meters</code> and <code>f64</code>, add <code>#[repr(transparent)]</code>, which makes it a guarantee. Newtypes are also the usual way round the orphan rule: see <b>The orphan rule: whose trait, whose type?</b></p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: skCode("run(d)"),
+      steps: [
+        S(24, [f("main", [skU()])], [skName()],
+          { n: "`u` lives on the stack: the `String` part is a pointer, length and capacity (24 bytes), plus 4 for `age`, padded to 32. The characters `Ana` live in a heap buffer that `u.name` points to." }),
+        S(25, [f("main", [skU()])], [skName()],
+          { o: "Ana is 30", n: "Named fields are read by name: `u.name`, `u.age`." }),
+        S(12, [f("Meters::new", [v("m", "f64", "val", "1500.0")]), f("main", [skU()])], [skName()],
+          { n: "`Meters::new` is an associated function: no `self`, called on the type with `::`. It returns `Self`, which here means `Meters`." }),
+        S(26, [f("main", [skU(), skD()])], [skName()],
+          { n: "`d` is a tuple struct with one field. It is 8 bytes on the stack, exactly the `f64` it wraps. No heap, no header." }),
+        S(27, [f("main", [skU(), skD(), skFt()])], [skName()],
+          { n: "`Feet(3.0)` builds a tuple struct directly. Same bytes as `Meters`, different type." }),
+        S(28, [f("main", [skU(), skD(), skFt(), skTag()])], [skName()],
+          { n: "A unit struct has no fields. Writing its name is the whole value." }),
+        S(15, [f("Meters::km", [v("self", "&Meters", "ref", null, "@main.d")]), f("main", [skU(), skD(), skFt(), skTag()])], [skName()],
+          { n: "`d.km()` is a method call: Rust passes `&d` as `self`, and `self.0` reads the `f64` inside." }),
+        S(29, [f("main", [skU(), skD(), skFt(), skTag()])], [skName()],
+          { o: "1500 m = 1.5 km, 3 ft", n: "`.0` reads a tuple struct's first field." }),
+        S(30, [f("main", [skU(), skD(), skFt(), skTag()])], [skName()],
+          { o: "8 8", n: "`Meters` is 8 bytes, the same as `f64`. The newtype costs nothing at runtime." }),
+        S(20, [f("run", [v("distance", "Meters", "own", "Meters(1500.0) · .0 = 1500.0 · 8 bytes")]), f("main", [skU(), skD("moved"), skFt(), skTag()])], [skName()],
+          { o: "ran 1500 m", n: "`run` asks for `Meters` and gets one. `Meters` isn't `Copy`, so `d` moves into `distance`." }),
+        S(32, [f("main", [skU("dropped"), skD("moved"), skFt("dropped"), skTag("dropped")])], [skName("freed")],
+          { n: "`main` ends. Dropping `u` frees the `Ana` buffer. The other structs were only stack bytes, so there is nothing to free." }),
+      ],
+    },
+    {
+      id: "broken", name: "Broken",
+      code: skCode("run(ft)"),
+      err: {
+        kind: "compile", lines: [31],
+        text: `error[E0308]: mismatched types
+  --> src/main.rs:31:9
+   |
+31 |     run(ft);
+   |     --- ^^ expected \`Meters\`, found \`Feet\`
+   |     |
+   |     arguments to this function are incorrect`,
+      },
+      steps: [
+        S(29, [f("main", [skU(), skD(), skFt(), skTag()])], [skName()],
+          { n: "Up to here nothing has changed. `d` and `ft` are both 8 bytes holding one `f64`." }),
+        S(31, [f("main", [skU(), skD(), skFt("bad"), skTag()])], [skName()],
+          { n: "`run` wants a `Meters`. `ft` is a `Feet`. The type checker compares the type names, not the bytes inside, so the call is rejected before the program ever runs." }),
       ],
     },
   ],
