@@ -169,6 +169,13 @@ for (const lab of RF.labs) {
         if (n && n !== +m[1]) R("rc-count", W, `heap ${h.id} says strong ${m[1]} but ${n} strong pointers lead to it`);
       }
 
+      // 9. stack order: in a call-stack lab the callee is drawn first and main last
+      if (!concurrent) {
+        const mi = s.f.findIndex((fr) => fr.fn === "main");
+        if (mi >= 0 && s.f.slice(mi + 1).some((fr) => !RF.NOT_A_CALL.test(fr.fn)))
+          R("stack-order", W, `main is drawn above ${s.f.slice(mi + 1).map((fr) => fr.fn).join(", ")}, which it called`);
+      }
+
       // 4. Copy types are never moved
       // (a field like "p.first" moves with its struct, and so do the locals of a moved future)
       for (const rec of vars) if (rec.x.s === "moved" && rec.x.t && COPY.test(rec.x.t.trim())

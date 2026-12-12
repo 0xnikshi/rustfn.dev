@@ -188,11 +188,11 @@ fn main() {
 RF.lab({
   id: "unsafecell", cat: "unsafe", title: "UnsafeCell: the only way to mutate through &",
   q: "Inside a `&self` method, could you write to a field by casting `&self.v` to `*mut i32` and writing through it?",
-  opts: ["Yes, that's how `Cell` works", "It compiles, but it's undefined behaviour: the compiler assumes data behind `&` never changes unless it's inside an `UnsafeCell`", "No, casting `&T` to `*mut T` is a compile error"],
+  opts: ["Yes, that's how `Cell` works", "Some casts get past the compiler, but it's undefined behaviour: the compiler assumes data behind `&` never changes unless it's inside an `UnsafeCell`", "No, any cast from `&T` to `*mut T` is a compile error"],
   ans: 1,
-  why: "The cast compiles, and the write needs only an `unsafe` block. But the optimizer assumes memory behind a `&` reference is frozen, and may cache or reorder reads based on that. Writing anyway breaks the assumption. `UnsafeCell<T>` is the one type that tells the compiler: this memory may change behind `&`.",
+  why: "Going through `*const i32` gets the cast past the type checker, and rustc's deny-by-default `invalid_reference_casting` lint only catches the obvious forms of the write. Whatever compiles is still undefined behaviour: the optimizer assumes memory behind a `&` reference is frozen, and may cache or reorder reads based on that. Writing anyway breaks the assumption. `UnsafeCell<T>` is the one type that tells the compiler: this memory may change behind `&`.",
   key: "Mutating through `&` is only legal inside an `UnsafeCell`. `Cell`, `RefCell`, `Mutex` and atomics are all safe wrappers around it.",
-  explain: `<p>A <code>&amp;T</code> is a promise that the <code>T</code> won't change while the reference lives. The compiler relies on it: it can keep a value in a register, or skip a re-read, because nothing can have written to it. So casting <code>&amp;self.v as *const i32 as *mut i32</code> and writing through it is <b>undefined behaviour</b>, even though it compiles and may seem to work. This lab doesn't run that code. The <b>Broken</b> variant shows the honest version, a plain assignment through <code>&amp;self</code>, which rustc rejects with E0594.</p>
+  explain: `<p>A <code>&amp;T</code> is a promise that the <code>T</code> won't change while the reference lives. The compiler relies on it: it can keep a value in a register, or skip a re-read, because nothing can have written to it. So writing through a pointer made from <code>&amp;self.v</code> is <b>undefined behaviour</b>. rustc's deny-by-default <code>invalid_reference_casting</code> lint rejects the obvious form, <code>*(&amp;self.v as *const i32 as *mut i32) = x</code>, but some less direct casts get past the compiler and may even seem to work. This lab doesn't run that code. The <b>Broken</b> variant shows the honest version, a plain assignment through <code>&amp;self</code>, which rustc rejects with E0594.</p>
 <p><code>UnsafeCell&lt;T&gt;</code> is the single exception the compiler knows about. Data inside it may change behind a shared reference, and <code>.get()</code> hands you a <code>*mut T</code> to do it. Reading and writing through that pointer is still <code>unsafe</code>: you must make sure no <code>&amp;T</code> into the cell is alive during a write, and that no other thread races with you.</p>
 <p><code>MyCell</code> keeps those promises the same way <code>Cell</code> does (see the <b>Cell: copy in, copy out</b> lab): it never hands out a reference to its contents, only copies, and <code>UnsafeCell</code> makes it <code>!Sync</code> so it can't be shared across threads.</p>
 <ul><li><code>Cell</code>: copy in, copy out. <code>RefCell</code>: a runtime borrow counter. <code>Mutex</code>/<code>RwLock</code>: a lock. Atomics: CPU instructions. Each one is an <code>UnsafeCell</code> plus a rule that makes it safe.</li></ul>`,
@@ -238,7 +238,7 @@ fn main() {
           { n: "`self.v.get()` turns `&UnsafeCell<i32>` into a `*mut i32`. Reading through it copies 5 out. No reference into the cell survives the call." }),
         S(18, [f("set", [v("self", "&MyCell<i32>", "ref", null, "@main.c"), v("x", "i32", "val", "6"), v("self.v.get()", "*mut i32", "mut", "raw → c.v", "@main.c")]), f("main", [v("c", "MyCell<i32>", "own", "MyCell(6)"), v("a", "&MyCell<i32>", "ref", null, "@main.c"), v("b", "&MyCell<i32>", "ref", null, "@main.c")])], [],
           { n: "`set` takes `&self` too, and writes 6 through the raw pointer. This is legal only because the memory is inside an `UnsafeCell`, and sound because nobody holds a `&i32` into it." }),
-        S(27, [f("main", [v("c", "MyCell<i32>", "own", "MyCell(60)"), v("a", "&MyCell<i32>", "ref", null, "@c"), v("b", "&MyCell<i32>", "ref", null, "@c")])], [],
+        S(27, [f("main", [v("c", "MyCell<i32>", "own", "MyCell(60)"), v("a", "&MyCell<i32>", "end"), v("b", "&MyCell<i32>", "ref", null, "@c")])], [],
           { n: "Same through `b`: copy 6 out, multiply, write 60 in. This is exactly what `Cell::get` and `Cell::set` do inside the standard library." }),
         S(28, [f("main", [v("c", "MyCell<i32>", "own", "MyCell(60)"), v("a", "&MyCell<i32>", "end"), v("b", "&MyCell<i32>", "end")])], [], { o: "60" }),
         S(29, [f("main", [v("c", "MyCell<i32>", "dropped"), v("a", "&MyCell<i32>", "end"), v("b", "&MyCell<i32>", "end")])], [],
@@ -278,7 +278,7 @@ help: consider changing this to be a mutable reference
       steps: [
         S(12, [f("main", [v("c", "MyCell", "own", "MyCell { v: 5 }")])], []),
         S(7, [f("set", [v("self", "&MyCell", "bad", "write via &", "@main.c"), v("x", "i32", "val", "6")]), f("main", [v("c", "MyCell", "own", "MyCell { v: 5 }")])], [],
-          { n: "A plain `i32` field behind `&self` is frozen, so rustc rejects the write. Casting `&self.v` to `*mut i32` and writing would compile, but it's undefined behaviour: the compiler may assume `v` never changed. Wrap the field in `UnsafeCell` instead." }),
+          { n: "A plain `i32` field behind `&self` is frozen, so rustc rejects the write. Some casts from `&self.v` to `*mut i32` get past the compiler, but writing through a pointer made from `&` is undefined behaviour: the compiler may assume `v` never changed. rustc's `invalid_reference_casting` lint rejects the obvious forms. Wrap the field in `UnsafeCell` instead." }),
       ],
     },
   ],

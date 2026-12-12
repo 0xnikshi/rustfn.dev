@@ -1565,7 +1565,7 @@ const fpMain = (l, vars) => f("main", vars, { l });
 const fpOpFn = v("op", "fn(i32) -> i32", "val", "double  · 8 bytes");
 const fpOpCl = v("op", "fn(i32) -> i32", "val", "|x| x + 100  · 8 bytes");
 const fpTable = v("table", "[(&str, fn(i32, i32) -> i32); 3]", "val", '[("add", add), ("sub", |a, b| a - b), ("max", |a, b| ..)]  · 3 × 24 bytes');
-const fpRow = (name, fn) => [fpTable, v("name", "&str", "val", `"${name}"`), v("f", "fn(i32, i32) -> i32", "val", `${fn}  · 8 bytes`)];
+const fpRow = (name, fn) => [fpOpCl, fpTable, v("name", "&str", "val", `"${name}"`), v("f", "fn(i32, i32) -> i32", "val", `${fn}  · 8 bytes`)];
 RF.lab({
   id: "fn-pointers", cat: "closures", title: "Function pointers vs closures: fn(i32) -> i32",
   q: "`let mut op: fn(i32) -> i32 = double;` compiles. Which of these can you assign to `op` next?",

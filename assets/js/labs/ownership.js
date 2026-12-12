@@ -477,7 +477,7 @@ fn main() {
         S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data")]), f("main", [v("b.data", "String", "own", null, "h1"), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
           { n: "`flush` has exclusive access to `b`, but `main` is still the owner." }),
         S(8, [f("flush", [v("b", "&mut Buffer", "mut", "&mut b", "@main.b.data"), v("taken", "String", "own", null, "h1")]), f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "uninit")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
-          { n: "`mem::take` swaps in `String::new()`, which has no heap buffer, and returns the old `String`. `b.data` is never left empty." }),
+          { n: "`mem::take` swaps in `String::new()`, which has no heap buffer, and returns the old `String`. `b.data` is never left moved-from: it holds a valid, empty `String`." }),
         S(13, [f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],
           { n: "The returned `String` moves into `out`. The buffer was never copied, only its header changed owner." }),
         S(14, [f("main", [v("b.data", "String", "own", '"" (no heap)'), v("out", "String", "own", null, "h1")])], [hp("h1", "heap bytes", '"log"', "len 3 · cap 3")],

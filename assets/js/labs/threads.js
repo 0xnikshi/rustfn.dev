@@ -193,23 +193,23 @@ fn main() {
         S(9, [M("run", 9, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
           T(1, "ready", null, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")]), T(2, "ready", null, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")]), T(3, "ready", null, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
           [counterBox("0", 4, "unlocked")]),
-        S(10, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
+        S(10, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "moved → for loop")]),
           T(1, "run", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")]),
           T(2, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")]), T(3, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
           [counterBox("0", 4, "locked by #1")],
           { n: "`#1` wins the lock. `#2` and `#3` block in `lock()`, and `main` blocks in `join()`." }),
-        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
+        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "moved → for loop")]),
           T(1, "run", 11, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")]),
           T(2, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")]), T(3, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
           [counterBox("1", 4, "locked by #1")]),
-        S(10, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
+        S(10, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "moved → for loop")]),
           T(1, "done", null), T(2, "run", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")]), T(3, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
           [counterBox("1", 3, "locked by #2")],
           { n: "`#1`'s closure ends: dropping `n` unlocks the mutex and dropping `c` decrements the count. `#2` gets the lock." }),
-        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
+        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "moved → for loop")]),
           T(1, "done", null), T(2, "run", 11, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")]), T(3, "block", 10, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1")])],
           [counterBox("2", 3, "locked by #2")]),
-        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "val", "[#1, #2, #3]")]),
+        S(11, [M("block", 14, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "moved → for loop")]),
           T(1, "done", null), T(2, "done", null), T(3, "run", 11, [v("c", "Arc<Mutex<i32>>", "rc", null, "h1"), v("n", "MutexGuard<i32>", "mut", null, "h1")])],
           [counterBox("3", 2, "locked by #3")]),
         S(15, [M("run", 15, [v("counter", "Arc<Mutex<i32>>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", "moved", "joined")]),
@@ -307,9 +307,9 @@ fn main() {
         S(16, [M("run", 16, [v("rx", "Receiver<String>", "own", null, "h1"), v("msg", "String", "own", '"B0"')]),
           T(1, "done", null), T(2, "done", null)], [chan("[]", 0)],
           { o: "got B0", n: "`#2` wakes, sends `\"B0\"` and drops `tx2`. Zero senders now." }),
-        S(18, [M("run", 18, [v("rx", "Receiver<String>", "own", null, "h1")]), T(1, "done", null), T(2, "done", null)], [chan("[] (closed)", 0)],
-          { o: "channel closed", n: "The queue is empty and there are no senders, so `recv` returns `Err` and the `for` loop ends." }),
-        S(19, [M("done", null, [v("rx", "Receiver<String>", "dropped")]), T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<String>", "[]", "closed", "freed")]),
+        S(18, [M("run", 18, [v("rx", "Receiver<String>", "moved", "consumed by for")]), T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<String>", "[]", "closed · no senders, no receiver", "freed")],
+          { o: "channel closed", n: "The queue is empty and there are no senders, so `recv` returns `Err` and the `for` loop ends. The loop took `rx` by value, so the receiver is dropped with it, and with no senders either the channel is freed." }),
+        S(19, [M("done", null, [v("rx", "Receiver<String>", "moved", "consumed by for")]), T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<String>", "[]", "closed", "freed")]),
       ],
     },
     {
@@ -340,7 +340,7 @@ fn main() {
         S(8, [M("block", 8, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
           T(1, "run", 8, [v("tx", "Sender<i32>", "rc", null, "h1")])], [hp("h1", "channel<i32>", "[]", "senders 2 · receiver 1")],
           { n: "Each worker gets a clone of `tx`. The original stays in `main`. `join` waits for the worker to send and exit, so the messages arrive in order: 0, then 1." }),
-        S(10, [M("block", 10, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
+        S(10, [M("run", 10, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]),
           T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<i32>", "[0, 1]", "senders 1 · receiver 1")],
           { n: "Both workers sent and exited, dropping their clones. One sender is still alive." }),
         S(11, [M("run", 11, [v("tx", "Sender<i32>", "rc", null, "h1"), v("rx", "Receiver<i32>", "own", null, "h1")]), T(1, "done", null), T(2, "done", null)], [hp("h1", "channel<i32>", "[]", "senders 1 · receiver 1")],
@@ -356,7 +356,9 @@ fn main() {
 const mtx = (id, name, val, lock, strong = 2, s = "live") => hp(id, `ArcInner<Mutex<&str>> ${name}`, val, `strong ${strong} · ${lock}`, s);
 // thread #1 holds the clones a2 and b2 until its closure returns
 const dlT = (st, l, extra = []) => T(1, st, l, st === "done" ? [] : [v("a2", "Arc<Mutex>", "rc", null, "h1"), v("b2", "Arc<Mutex>", "rc", null, "h2"), ...extra]);
-const dlMain = (st, l, p, q) => M(st, l, [v("a", "Arc<Mutex>", "rc", null, "h1"), v("b", "Arc<Mutex>", "rc", null, "h2"), v("_p", "MutexGuard", p ? "mut" : "uninit", null, p ? "h1" : null), v("_q", "MutexGuard", q ? "mut" : "uninit", null, q ? "h2" : null)]);
+// guard p / q: falsy = not taken yet, true = held, "moved" = handed to drop((_p, _q))
+const dlGuard = (name, g, to) => g === "moved" ? v(name, "MutexGuard", "moved", "moved → drop") : v(name, "MutexGuard", g ? "mut" : "uninit", null, g ? to : null);
+const dlMain = (st, l, p, q) => M(st, l, [v("a", "Arc<Mutex>", "rc", null, "h1"), v("b", "Arc<Mutex>", "rc", null, "h2"), v("t", "JoinHandle<()>", "own", "thread #1"), dlGuard("_p", p, "h1"), dlGuard("_q", q, "h2")]);
 RF.lab({
   id: "deadlock", cat: "threads", kind: "threads", title: "Deadlock",
   q: "Does the borrow checker stop two threads from deadlocking on two mutexes?",
@@ -399,11 +401,11 @@ fn main() {
         S(17, [dlMain("run", 17, true, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")],
           { n: "B is free, because nobody can hold B without first holding A." }),
         S(18, [dlMain("run", 18, true, true), dlT("block", 10)], [mtx("h1", "A", '"A"', "locked by main"), mtx("h2", "B", '"B"', "locked by main")], { o: "main got both" }),
-        S(19, [dlMain("run", 19), dlT("run", 10, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")],
+        S(19, [dlMain("run", 19, "moved", "moved"), dlT("run", 10, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")],
           { n: "`main` drops both guards. `#1` wakes up and takes A." }),
-        S(20, [dlMain("block", 20), dlT("sleep", 11, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")]),
-        S(13, [dlMain("block", 20), dlT("run", 13, [v("_x", "MutexGuard", "mut", null, "h1"), v("_y", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "locked by #1")], { o: "thread got both" }),
-        S(21, [M("done", null, [v("a", "Arc<Mutex>", "dropped"), v("b", "Arc<Mutex>", "dropped")]), dlT("done", null)], [mtx("h1", "A", '"A"', "unlocked", 0, "freed"), mtx("h2", "B", '"B"', "unlocked", 0, "freed")],
+        S(20, [dlMain("block", 20, "moved", "moved"), dlT("sleep", 11, [v("_x", "MutexGuard", "mut", null, "h1")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "unlocked")]),
+        S(13, [dlMain("block", 20, "moved", "moved"), dlT("run", 13, [v("_x", "MutexGuard", "mut", null, "h1"), v("_y", "MutexGuard", "mut", null, "h2")])], [mtx("h1", "A", '"A"', "locked by #1"), mtx("h2", "B", '"B"', "locked by #1")], { o: "thread got both" }),
+        S(21, [M("done", null, [v("a", "Arc<Mutex>", "dropped"), v("b", "Arc<Mutex>", "dropped"), v("t", "JoinHandle<()>", "moved", "joined")]), dlT("done", null)], [mtx("h1", "A", '"A"', "unlocked", 0, "freed"), mtx("h2", "B", '"B"', "unlocked", 0, "freed")],
           { n: "`#1` dropped its clones when its closure returned. Now `main` returns too: both counts reach 0 and both mutexes are freed." }),
       ],
     },
@@ -480,12 +482,12 @@ fn main() {
       steps: [
         S(5, [M("run", 5, [v("data", "Arc<Vec<i32>>", "rc", null, "h1")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 1 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")]),
         S(6, [M("run", 6, [v("data", "Arc<Vec<i32>>", "rc", null, "h1"), v("d", "Arc<Vec<i32>>", "rc", null, "h1")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 2 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")]),
-        S(8, [M("block", 10, [v("data", "Arc<Vec<i32>>", "rc", null, "h1"), v("d", "Arc<Vec<i32>>", "moved", "moved → #1")]), T(1, "run", 8, [v("d", "Arc<Vec<i32>>", "rc", null, "h1")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 2 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
+        S(8, [M("block", 10, [v("data", "Arc<Vec<i32>>", "rc", null, "h1"), v("d", "Arc<Vec<i32>>", "moved", "moved → #1"), v("t", "JoinHandle<()>", "own", "thread #1")]), T(1, "run", 8, [v("d", "Arc<Vec<i32>>", "rc", null, "h1")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 2 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
           { o: "[1, 2, 3]", n: "`Arc<Vec<i32>>` is `Send`, so the closure is `Send` and `spawn` accepts it." }),
-        S(9, [M("block", 10, [v("data", "Arc<Vec<i32>>", "rc", null, "h1")]), T(1, "done", null, [v("d", "Arc<Vec<i32>>", "dropped")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 1 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
+        S(9, [M("block", 10, [v("data", "Arc<Vec<i32>>", "rc", null, "h1"), v("d", "Arc<Vec<i32>>", "moved", "moved → #1"), v("t", "JoinHandle<()>", "own", "thread #1")]), T(1, "done", null, [v("d", "Arc<Vec<i32>>", "dropped")])], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 1 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")],
           { n: "`#1` drops `d` with an atomic decrement. That's safe even if `main` touches the count at the same moment." }),
-        S(11, [M("run", 11, [v("data", "Arc<Vec<i32>>", "rc", null, "h1")]), T(1, "done", null)], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 1 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")], { o: "1" }),
-        S(12, [M("done", null, [v("data", "Arc<Vec<i32>>", "dropped")]), T(1, "done", null)], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 0", "freed"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3", "freed")]),
+        S(11, [M("run", 11, [v("data", "Arc<Vec<i32>>", "rc", null, "h1"), v("d", "Arc<Vec<i32>>", "moved", "moved → #1"), v("t", "JoinHandle<()>", "moved", "joined")]), T(1, "done", null)], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 1 (atomic)", "live", "h2"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3")], { o: "1" }),
+        S(12, [M("done", null, [v("data", "Arc<Vec<i32>>", "dropped"), v("t", "JoinHandle<()>", "moved", "joined")]), T(1, "done", null)], [hp("h1", "ArcInner<Vec<i32>>", "Vec { len 3 }", "strong 0", "freed"), hp("h2", "[i32; 3]", "[1, 2, 3]", "len 3 · cap 3", "freed")]),
       ],
     },
     {
@@ -566,8 +568,8 @@ fn main() {
 }`,
       steps: [
         S(4, [M("run", 4, [v("nums", "Vec<i32>", "own", null, "h1")])], [numsHeap()]),
-        S(5, [M("run", 5, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "own", "0")])], [numsHeap()]),
-        S(7, [M("run", 7, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "own", "0")]), T(1, "ready", null, [v("nums", "&Vec<i32>", "ref", null, "@main.nums")])], [numsHeap()],
+        S(5, [M("run", 5, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "val", "0")])], [numsHeap()]),
+        S(7, [M("run", 7, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "val", "0")]), T(1, "ready", null, [v("nums", "&Vec<i32>", "ref", null, "@main.nums")])], [numsHeap()],
           { n: "No `move`: the closure captures `&nums`, a pointer into `main`'s stack. `s.spawn` accepts it because the scope will join this thread." }),
         S(8, [M("run", 10, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "mut", "0")]),
           T(1, "run", 8, [v("nums", "&Vec<i32>", "ref", null, "@main.nums")]),
@@ -577,9 +579,9 @@ fn main() {
           T(1, "done", null),
           T(2, "run", 11, [v("nums", "&Vec<i32>", "ref", null, "@main.nums"), v("total", "&mut i32", "mut", null, "@main.total")])], [numsHeap()],
           { n: "`#2` writes 6 straight into `main`'s `total`. `main` is blocked at the end of the scope, waiting for both threads." }),
-        S(14, [M("run", 14, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "own", "6")]), T(1, "done", null), T(2, "done", null)], [numsHeap()],
+        S(14, [M("run", 14, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "val", "6")]), T(1, "done", null), T(2, "done", null)], [numsHeap()],
           { o: "total = 6", n: "`scope` returned, so every thread is joined and every borrow has ended. `main` can use `total` again." }),
-        S(15, [M("run", 15, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "own", "6")]), T(1, "done", null), T(2, "done", null)], [numsHeap()],
+        S(15, [M("run", 15, [v("nums", "Vec<i32>", "own", null, "h1"), v("total", "i32", "val", "6")]), T(1, "done", null), T(2, "done", null)], [numsHeap()],
           { o: "[1, 2, 3]", n: "`nums` never moved. It was only lent out." }),
         S(16, [M("done", null, [v("nums", "Vec<i32>", "dropped"), v("total", "i32", "dropped")]), T(1, "done", null), T(2, "done", null)], [numsHeap("freed")]),
       ],
@@ -691,7 +693,8 @@ fn main() {
 /* ------------------------------------------------------------------ atomics */
 const hitsBox = (val, strong) => hp("h1", "ArcInner<AtomicUsize>", val, `strong ${strong}`);
 const hArc = () => v("h", "Arc<AtomicUsize>", "rc", null, "h1");
-const atMain = (st, l, handles, extra = []) => M(st, l, [v("hits", "Arc<AtomicUsize>", "rc", null, "h1"), v("handles", "Vec<JoinHandle>", handles === "joined" ? "moved" : "val", handles), ...extra]);
+// handles: "[#1, ...]" while filling, "loop" once `for t in handles` has moved it, "joined" after the loop
+const atMain = (st, l, handles, extra = []) => M(st, l, [v("hits", "Arc<AtomicUsize>", "rc", null, "h1"), handles === "loop" ? v("handles", "Vec<JoinHandle>", "moved", "moved → for loop") : v("handles", "Vec<JoinHandle>", handles === "joined" ? "moved" : "val", handles), ...extra]);
 RF.lab({
   id: "atomics", cat: "threads", kind: "threads", title: "Atomics without a lock",
   q: "Three threads each call `fetch_add(1)` 1000 times on a shared `AtomicUsize`. What's the total?",
@@ -727,9 +730,9 @@ fn main() {
         S(6, [M("run", 6, [v("hits", "Arc<AtomicUsize>", "rc", null, "h1")])], [hitsBox("0", 1)]),
         S(10, [atMain("run", 10, "[#1, #2, #3]"), T(1, "ready", null, [hArc()]), T(2, "ready", null, [hArc()]), T(3, "ready", null, [hArc()])], [hitsBox("0", 4)],
           { n: "Each thread gets its own `Arc` clone pointing at one shared `AtomicUsize`." }),
-        S(12, [atMain("block", 16, "[#1, #2, #3]"), T(1, "run", 12, [hArc()]), T(2, "run", 12, [hArc()]), T(3, "run", 12, [hArc()])], [hitsBox("1187", 4)],
+        S(12, [atMain("block", 16, "loop"), T(1, "run", 12, [hArc()]), T(2, "run", 12, [hArc()]), T(3, "run", 12, [hArc()])], [hitsBox("1187", 4)],
           { n: "All three threads add at the same time. Nobody blocks: each `fetch_add` reads, adds and writes in one atomic step." }),
-        S(12, [atMain("block", 16, "[#1, #2, #3]"), T(1, "done", null), T(2, "run", 12, [hArc()]), T(3, "run", 12, [hArc()])], [hitsBox("2410", 3)],
+        S(12, [atMain("block", 16, "loop"), T(1, "done", null), T(2, "run", 12, [hArc()]), T(3, "run", 12, [hArc()])], [hitsBox("2410", 3)],
           { n: "`#1` finishes its 1000 and drops its `Arc`." }),
         S(16, [atMain("run", 16, "joined"), T(1, "done", null), T(2, "done", null), T(3, "done", null)], [hitsBox("3000", 1)],
           { n: "After every `join()`, all 3000 increments are visible." }),
@@ -774,7 +777,7 @@ fn main() {
    | |______________- argument requires that \`count\` is borrowed for \`'1\``,
       },
       steps: [
-        S(4, [M("run", 4, [v("count", "i32", "own", "0")])], []),
+        S(4, [M("run", 4, [v("count", "i32", "val", "0")])], []),
         S(9, [M("block", 13, [v("count", "i32", "bad", "0 → ?")]),
           T(1, "run", 9, [v("count", "&mut i32", "bad", "+= 1", "@main.count")]),
           T(2, "run", 9, [v("count", "&mut i32", "bad", "+= 1", "@main.count")]),
@@ -790,14 +793,14 @@ fn main() {
 const cvBox = (flag, strong, lock, s = "live") => hp("h1", "ArcInner<(Mutex<bool>, Condvar)>", `ready = ${flag}`, `strong ${strong} · ${lock}`, s);
 const cvPair = () => v("pair", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1");
 const cvMoved = () => v("pair2", "Arc<(Mutex<bool>, Condvar)>", "moved", "moved → #1");
-const cvHandle = () => v("worker", "JoinHandle<()>", "own", "thread #1");
+const cvHandle = (joined) => joined ? v("worker", "JoinHandle<()>", "moved", "joined") : v("worker", "JoinHandle<()>", "own", "thread #1");
 const cvWorker = (guard) => [
   v("pair2", "Arc<(Mutex<bool>, Condvar)>", "rc", null, "h1"),
   v("lock", "&Mutex<bool>", "ref", null, "h1"),
   v("cv", "&Condvar", "ref", null, "h1"),
   guard === "held" ? v("ready", "MutexGuard<bool>", "mut", null, "h1") : v("ready", "MutexGuard<bool>", "moved", "inside wait(): lock released"),
 ];
-const cvMain = (st, l, extra = []) => M(st, l, [cvPair(), cvMoved(), cvHandle(), ...extra]);
+const cvMain = (st, l, extra = [], joined = false) => M(st, l, [cvPair(), cvMoved(), cvHandle(joined), ...extra]);
 const cvRefs = (guard) => [
   v("lock", "&Mutex<bool>", "ref", null, "h1"),
   v("cv", "&Condvar", "ref", null, "h1"),
@@ -865,9 +868,9 @@ fn main() {
         S(12, [cvMain("block", 24, cvRefs("dropped")), T(1, "run", 12, cvWorker("held"))], [cvBox(true, 2, "locked by #1")],
           { n: "The `while` checks the flag again. It's `true`, so the loop ends. After a spurious wakeup the flag would still be `false`, and the loop would simply wait again." }),
         S(15, [cvMain("block", 24, cvRefs("dropped")), T(1, "run", 15, cvWorker("held"))], [cvBox(true, 2, "locked by #1")], { o: "worker: woke up, ready = true" }),
-        S(24, [cvMain("run", 24, cvRefs("dropped")), T(1, "done", null)], [cvBox(true, 1, "unlocked")],
+        S(24, [cvMain("run", 24, cvRefs("dropped"), true), T(1, "done", null)], [cvBox(true, 1, "unlocked")],
           { n: "The worker's closure ends: its guard unlocks the mutex and its `Arc` is dropped. `join` returns." }),
-        S(25, [cvMain("run", 25, cvRefs("dropped")), T(1, "done", null)], [cvBox(true, 1, "unlocked")], { o: "main: done" }),
+        S(25, [cvMain("run", 25, cvRefs("dropped"), true), T(1, "done", null)], [cvBox(true, 1, "unlocked")], { o: "main: done" }),
         S(26, [M("done", null, [v("pair", "Arc<(Mutex<bool>, Condvar)>", "dropped")]), T(1, "done", null)], [cvBox(true, 0, "unlocked", "freed")]),
       ],
     },
@@ -1346,7 +1349,9 @@ fn main() {
 }`;
 const brBar = (n, waiting, strong, s = "live") => hp("h1", "ArcInner<Barrier>", waiting, `need ${n} · strong ${strong}`, s);
 const brLog = (val, strong, lock = "unlocked", s = "live") => hp("h2", "ArcInner<Mutex<Vec<i32>>>", val, `strong ${strong} · ${lock}`, s);
-const brMainVars = (handles) => [v("barrier", "Arc<Barrier>", "rc", null, "h1"), v("log", "Arc<Mutex<Vec<i32>>>", "rc", null, "h2"), v("handles", "Vec<JoinHandle>", "val", handles)];
+// handles: "[#1, ...]" while main owns it, "loop" once `for h in handles` has moved it, "joined" after the loop
+const brHandles = (h) => h === "loop" ? v("handles", "Vec<JoinHandle>", "moved", "moved → for loop") : v("handles", "Vec<JoinHandle>", h === "joined" ? "moved" : "val", h);
+const brMainVars = (handles) => [v("barrier", "Arc<Barrier>", "rc", null, "h1"), v("log", "Arc<Mutex<Vec<i32>>>", "rc", null, "h2"), brHandles(handles)];
 const brW = () => [v("b", "Arc<Barrier>", "rc", null, "h1"), v("log", "Arc<Mutex<Vec<i32>>>", "rc", null, "h2")];
 const brSpawned = (n) => [
   S(5, [M("run", 5, [v("barrier", "Arc<Barrier>", "rc", null, "h1")])], [brBar(n, "0 waiting", 1)],
@@ -1354,13 +1359,13 @@ const brSpawned = (n) => [
   S(10, [M("run", 10, brMainVars("[#1, #2, #3]")), T(1, "ready", null, brW()), T(2, "ready", null, brW()), T(3, "ready", null, brW())],
     [brBar(n, "0 waiting", 4), brLog("[]", 4)],
     { n: "Each thread gets its own `Arc` clone of the barrier and of the log. Both strong counts are 4." }),
-  S(11, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 11, brW()), T(2, "ready", null, brW()), T(3, "ready", null, brW())],
+  S(11, [M("block", 16, brMainVars("loop")), T(1, "run", 11, brW()), T(2, "ready", null, brW()), T(3, "ready", null, brW())],
     [brBar(n, "0 waiting", 4), brLog("[1]", 4)],
     { n: "`#1` does its phase 1 work and records a `1`. `main` blocks in `join`." }),
-  S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "run", 11, brW()), T(3, "ready", null, brW())],
+  S(12, [M("block", 16, brMainVars("loop")), T(1, "wait", 12, brW()), T(2, "run", 11, brW()), T(3, "ready", null, brW())],
     [brBar(n, "1 waiting: #1", 4), brLog("[1, 1]", 4)],
     { n: `\`#1\` reaches \`b.wait()\`. Only 1 of ${n} has arrived, so it goes to sleep. Meanwhile \`#2\` finishes phase 1.` }),
-  S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "run", 11, brW())],
+  S(12, [M("block", 16, brMainVars("loop")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "run", 11, brW())],
     [brBar(n, "2 waiting: #1 #2", 4), brLog("[1, 1, 1]", 4)],
     { n: "`#2` waits too. `#3` is the last one still in phase 1." }),
 ];
@@ -1382,10 +1387,10 @@ RF.lab({
       code: brCode(3),
       steps: [
         ...brSpawned(3),
-        S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 12, brW()), T(2, "run", 12, brW()), T(3, "run", 12, brW())],
+        S(12, [M("block", 16, brMainVars("loop")), T(1, "run", 12, brW()), T(2, "run", 12, brW()), T(3, "run", 12, brW())],
           [brBar(3, "0 waiting (released)", 4), brLog("[1, 1, 1]", 4)],
           { n: "`#3` calls `wait` and is the 3rd to arrive. The barrier wakes all three and resets to 0. One of them, chosen by the barrier, gets `is_leader() == true`." }),
-        S(13, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "run", 13, brW()), T(2, "run", 13, brW()), T(3, "run", 13, brW())],
+        S(13, [M("block", 16, brMainVars("loop")), T(1, "run", 13, brW()), T(2, "run", 13, brW()), T(3, "run", 13, brW())],
           [brBar(3, "0 waiting", 4), brLog("[1, 1, 1, 2, 2, 2]", 4)],
           { n: "Now phase 2 runs. The threads take turns on the mutex in whatever order the scheduler picks, but every `2` lands after all the `1`s." }),
         S(17, [M("run", 17, brMainVars("joined")), T(1, "done", null), T(2, "done", null), T(3, "done", null)],
@@ -1407,10 +1412,10 @@ RF.lab({
       },
       steps: [
         ...brSpawned(4),
-        S(12, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
+        S(12, [M("block", 16, brMainVars("loop")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
           [brBar(4, "3 waiting: #1 #2 #3", 4), brLog("[1, 1, 1]", 4)],
           { n: "`#3` arrives: 3 of 4. The barrier only releases on the 4th call, so `#3` goes to sleep too." }),
-        S(16, [M("block", 16, brMainVars("[#1, #2, #3]")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
+        S(16, [M("block", 16, brMainVars("loop")), T(1, "wait", 12, brW()), T(2, "wait", 12, brW()), T(3, "wait", 12, brW())],
           [brBar(4, "3 waiting: #1 #2 #3", 4), brLog("[1, 1, 1]", 4)],
           { n: "`main` waits for the threads, the threads wait for a 4th thread that doesn't exist. Nothing prints, and it compiles without a warning: the count is only checked at runtime." }),
       ],
@@ -1461,7 +1466,9 @@ const tpJobs = (q, senders) => hp("h1", "channel<Job>", q, `senders ${senders} �
 const tpRx = (strong, lock) => hp("h2", "ArcInner<Mutex<Receiver<Job>>>", lock, `strong ${strong}`, "live", "h1");
 const tpRes = (q, senders) => hp("h3", "channel<u32>", q, `senders ${senders} · receiver 1`);
 const tpTx = (s = "rc") => s === "rc" ? v("tx", "Sender<Job>", "rc", null, "h1") : v("tx", "Sender<Job>", s, s === "bad" ? "still alive" : null, s === "bad" ? "h1" : undefined);
-const tpMain = (st, l, txs, extra = []) => M(st, l, [tpTx(txs), v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), v("workers", "Vec<JoinHandle>", "val", "[#1, #2]"), ...extra]);
+// ws: undefined while main still owns `workers`, "loop" once `for w in workers` has moved it, "joined" after that loop
+const tpWorkers = (ws) => ws ? v("workers", "Vec<JoinHandle>", "moved", ws === "loop" ? "moved → for loop" : "joined") : v("workers", "Vec<JoinHandle>", "val", "[#1, #2]");
+const tpMain = (st, l, txs, extra = [], ws) => M(st, l, [tpTx(txs), v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), tpWorkers(ws), ...extra]);
 // a finished worker's closure has returned, so its Arc clone of the receiver is dropped
 const tpW = (i, st, l, extra = []) => T(i, st, l, [st === "done" ? v("rx", "Arc<Mutex<Receiver>>", "dropped") : v("rx", "Arc<Mutex<Receiver>>", "rc", null, "h2"), ...extra]);
 const tpGuard = () => v("(guard)", "MutexGuard<Receiver>", "mut", null, "h2");
@@ -1494,24 +1501,24 @@ RF.lab({
         S(13, [tpMain("run", 18), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)], [tpJobs("[]", 1), tpRx(3, "locked by #1")],
           { n: "`#1` takes the lock, then waits in `recv` because the queue is empty. `#2` blocks on the lock. It doesn't matter yet: there is no work." }),
         S(21, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 14, [tpJob(1)]), tpW(2, "wait", 13, [tpGuard()])],
-          [tpJobs("[]", 1), tpRx(3, "locked by #2"), tpRes("[]", 3)],
+          [tpJobs("[]", 1), tpRx(3, "locked by #2"), tpRes("[]", 2)],
           { n: "`main` sends the first job, which carries its own clone of `res_tx`. `#1`'s `recv` returns it, and the guard is dropped at the end of line 13. `#2` gets the lock right away and waits for the next job." }),
         S(15, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(1)]), tpW(2, "run", 15, [tpJob(2)])],
-          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[1]", 4)],
+          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[1]", 3)],
           { n: "Job 2 arrives and `#2` takes it. Both workers run a job at the same time, because neither is holding the lock. Running a job sends `n * n` back and drops that job's `res_tx` clone." }),
         S(23, [tpMain("run", 23, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(3)]), tpW(2, "run", 15, [tpJob(4)])],
           [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[1, 4]", 3)],
           { n: "Jobs 3 and 4 go out the same way. `main` has sent everything and reaches `drop(tx)`." }),
-        S(25, [tpMain("block", 25, "dropped", [tpResTx("dropped")]), tpW(1, "run", 13), tpW(2, "block", 13)],
+        S(25, [tpMain("block", 25, "dropped", [tpResTx("dropped")], "loop"), tpW(1, "run", 13, [tpGuard()]), tpW(2, "block", 13)],
           [tpJobs("[] (closed)", 0), tpRx(3, "locked by #1"), tpRes("[1, 4, 16, 9]", 0)],
           { n: "Both senders are gone: `tx` on line 23, `res_tx` on line 24. The last jobs finished in some order and dropped their result senders. `main` blocks in `join`." }),
-        S(14, [tpMain("block", 25, "dropped"), tpW(1, "done", null), tpW(2, "run", 14)],
+        S(14, [tpMain("block", 25, "dropped", [], "loop"), tpW(1, "done", null), tpW(2, "run", 14)],
           [tpJobs("[] (closed)", 0), tpRx(2, "unlocked"), tpRes("[1, 4, 16, 9]", 0)],
           { n: "The queue is empty and no `Sender` is left, so `recv` returns `Err`. `let Ok(job) = msg else { break }` leaves the loop and `#1` exits. `#2` gets the same `Err` next." }),
-        S(26, [tpMain("run", 26, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 16, 9]")]), tpW(1, "done", null), tpW(2, "done", null)],
+        S(26, [tpMain("run", 26, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 16, 9]")], "joined"), tpW(1, "done", null), tpW(2, "done", null)],
           [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
           { n: "`res_rx.iter()` drains the results and stops because the result channel is closed too. They arrive in finishing order, which changes from run to run." }),
-        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")]), tpW(1, "done", null), tpW(2, "done", null)],
+        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")], "joined"), tpW(1, "done", null), tpW(2, "done", null)],
           [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
           { o: "results: [1, 4, 9, 16]", n: "Sorting makes the output the same on every run." }),
         S(29, [M("done", null), tpW(1, "done", null), tpW(2, "done", null)],
@@ -1532,18 +1539,18 @@ RF.lab({
       steps: [
         ...tpStart(),
         S(14, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 14, [tpGuard(), tpJob(1)]), tpW(2, "block", 13)],
-          [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[]", 3)],
+          [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[]", 2)],
           { n: "`#1` gets job 1, but the guard created on line 13 is still alive inside the loop body. `#2` is blocked on the lock." }),
         S(14, [tpMain("run", 23, "rc", [tpResTx()]), tpW(1, "run", 14, [tpGuard(), tpJob(2)]), tpW(2, "block", 13)],
           [tpJobs("[job 3, job 4]", 1), tpRx(3, "locked by #1"), tpRes("[1]", 4)],
           { n: "After job 1 the guard is dropped, but `#1` loops back and may well take the lock again before `#2` wakes. Jobs 3 and 4 sit in the queue. At most one job runs at any moment." }),
-        S(14, [tpMain("block", 25, "dropped", [tpResTx("dropped")]), tpW(1, "block", 13), tpW(2, "run", 14, [tpGuard(), tpJob(3)])],
+        S(14, [tpMain("block", 25, "dropped", [tpResTx("dropped")], "loop"), tpW(1, "block", 13), tpW(2, "run", 14, [tpGuard(), tpJob(3)])],
           [tpJobs("[job 4] (no senders)", 0), tpRx(3, "locked by #2"), tpRes("[1, 4]", 2)],
           { n: "`#2` finally gets a turn, and now `#1` is the one blocked. The workers take turns instead of working side by side." }),
-        S(13, [tpMain("block", 25, "dropped"), tpW(1, "done", null), tpW(2, "done", null)],
+        S(13, [tpMain("block", 25, "dropped", [], "loop"), tpW(1, "done", null), tpW(2, "done", null)],
           [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[1, 4, 9, 16]", 0)],
           { n: "Job 4 runs the same way. Then `recv` returns `Err`, the `while let` stops matching, and both workers exit." }),
-        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")]), tpW(1, "done", null), tpW(2, "done", null)],
+        S(28, [tpMain("run", 28, "dropped", [v("results", "Vec<u32>", "own", "[1, 4, 9, 16]")], "joined"), tpW(1, "done", null), tpW(2, "done", null)],
           [tpJobs("[] (closed)", 0), tpRx(1, "unlocked"), tpRes("[] (closed)", 0)],
           { o: "results: [1, 4, 9, 16]", n: "Same output as before. The only difference is time: with jobs that take a while, this pool is no faster than a single thread." }),
       ],
@@ -1562,12 +1569,12 @@ RF.lab({
       steps: [
         ...tpStart(),
         S(15, [tpMain("run", 21, "rc", [tpResTx()]), tpW(1, "run", 15, [tpJob(1)]), tpW(2, "run", 15, [tpJob(2)])],
-          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[]", 4)],
+          [tpJobs("[]", 1), tpRx(3, "unlocked"), tpRes("[]", 3)],
           { n: "Same as before: jobs go out and both workers run them in parallel." }),
-        S(24, [tpMain("block", 24, "bad", [tpResTx("dropped")]), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
+        S(24, [tpMain("block", 24, "bad", [tpResTx("dropped")], "loop"), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
           [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[1, 4, 9, 16]", 0)],
           { n: "All 4 jobs ran. `#1` holds the lock and waits in `recv`, `#2` waits for the lock. `main` dropped `res_tx` but not `tx`, and blocks in `join`." }),
-        S(24, [tpMain("block", 24, "bad"), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
+        S(24, [tpMain("block", 24, "bad", [], "loop"), tpW(1, "wait", 13, [tpGuard()]), tpW(2, "block", 13)],
           [tpJobs("[]", 1), tpRx(3, "locked by #1"), tpRes("[1, 4, 9, 16]", 0)],
           { n: "`recv` can't return `Err` while a `Sender` exists, and that sender is `main`'s own `tx`. `main` waits for the workers, the workers wait for `main`. Nothing prints." }),
       ],
@@ -1584,7 +1591,8 @@ const auBox = (val, strong, lock = "unlocked", s = "live") => hp("h1", "ArcInner
 const auCounter = (s = "rc") => v("counter", "Arc<Mutex<i32>>", s, null, s === "rc" ? "h1" : undefined);
 const auC = () => v("c", "Arc<Mutex<i32>>", "rc", null, "h1");
 const auWatcher = () => v("watcher", "Arc<Mutex<i32>>", "rc", null, "h1");
-const auH = (val) => v("handles", "Vec<JoinHandle<()>>", "val", val);
+// once `for h in handles` starts, the Vec has moved into the loop
+const auH = (val) => val.startsWith("[") ? v("handles", "Vec<JoinHandle<()>>", "val", val) : v("handles", "Vec<JoinHandle<()>>", "moved", val);
 RF.lab({
   id: "arc-unwrap", cat: "threads", kind: "threads", title: "Getting the value back: Arc::try_unwrap and into_inner",
   q: "All three threads have been joined. `Arc::try_unwrap(counter)` is called while `main` still holds a second clone, `watcher`. What does it return?",
@@ -1624,9 +1632,9 @@ fn main() {
           { n: "One allocation holds the strong count and the `Mutex<i32>`. `counter` is its only owner." }),
         S(9, [auM("run", 9, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "ready", null, [auC()]), auT(2, "ready", null, [auC()]), auT(3, "ready", null, [auC()])],
           [auBox("0", 4)], { n: "Each loop iteration clones the `Arc` and moves the clone into a thread. Four owners now: `counter` and three `c`s." }),
-        S(10, [auM("block", 14, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "run", 10, [auC()]), auT(2, "block", 10, [auC()]), auT(3, "block", 10, [auC()])],
+        S(10, [auM("block", 14, [auCounter(), auH("moved → for loop")]), auT(1, "run", 10, [auC()]), auT(2, "block", 10, [auC()]), auT(3, "block", 10, [auC()])],
           [auBox("1", 4, "locked by #1")], { n: "The threads take turns on the lock. `main` waits in `join()`." }),
-        S(11, [auM("block", 14, [auCounter(), auH("[#1, #2, #3]")]), auT(1, "done", null), auT(2, "run", 10, [auC()]), auT(3, "block", 10, [auC()])],
+        S(11, [auM("block", 14, [auCounter(), auH("moved → for loop")]), auT(1, "done", null), auT(2, "run", 10, [auC()]), auT(3, "block", 10, [auC()])],
           [auBox("2", 3, "locked by #2")], { n: "When a closure ends, its `c` is dropped and the strong count goes down by one." }),
         S(14, [auM("run", 14, [auCounter(), auH("all joined")]), auT(1, "done", null), auT(2, "done", null), auT(3, "done", null)],
           [auBox("3", 1)], { n: "Every thread has finished and dropped its clone. `join` returning means that drop already happened." }),
@@ -1829,12 +1837,12 @@ fn main() {
           { n: "`lock()` returns a `MutexGuard` that no variable owns: a temporary. `pop()` goes through it and returns `Some(3)`." }),
         S(5, [gtM("run", 5, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)")])], [gtBuf("[1, 2]", 2)],
           { n: "The statement ends at the `;`, so the temporary guard is dropped and the mutex unlocks. `next` is a plain `Option<i32>` that doesn't borrow anything." }),
-        S(8, [gtM("run", 8, [gtJobs("unlocked"), v("next", "Option<i32>", "moved", "matched"), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
-          { o: "got job 3", n: "The `match` only looks at `next`. No lock is held inside the arm." }),
-        S(9, [gtM("run", 9, [gtJobs("unlocked"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)],
+        S(8, [gtM("run", 8, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)"), v("job", "i32", "val", "3")])], [gtBuf("[1, 2]", 2)],
+          { o: "got job 3", n: "The `match` only looks at `next`. `Option<i32>` is `Copy`, so `job` is a copy and `next` keeps its value. No lock is held inside the arm." }),
+        S(9, [gtM("run", 9, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)],
           { n: "The second `lock()` finds the mutex free. Its guard is again a temporary, dropped at this line's `;`." }),
-        S(10, [gtM("run", 10, [gtJobs("unlocked"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)], { o: "2 jobs left" }),
-        S(14, [gtM("run", 14, [gtJobs("unlocked")])], [gtBuf("[1, 2]", 2)], { o: "main done" }),
+        S(10, [gtM("run", 10, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)"), v("job", "i32", "val", "3"), v("left", "usize", "val", "2")])], [gtBuf("[1, 2]", 2)], { o: "2 jobs left" }),
+        S(14, [gtM("run", 14, [gtJobs("unlocked"), v("next", "Option<i32>", "val", "Some(3)")])], [gtBuf("[1, 2]", 2)], { o: "main done" }),
         S(15, [gtM("done", null, [gtJobs("dropped", "dropped")])], [hp("h1", "Vec<i32> buffer", "[1, 2]", "len 2 · cap 3", "freed")]),
       ],
     },

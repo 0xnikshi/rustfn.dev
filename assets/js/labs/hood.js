@@ -214,7 +214,7 @@ fn main() {
         S(11, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
           [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
           { o: "world has len 5", n: "`word.len()` reads the length straight out of the fat pointer. No scanning for a terminator like C's `strlen`." }),
-        S(12, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "ref", "ptr → byte 6 · len 5", "h1"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
+        S(12, [f("main", [v("s", "String", "own", "ptr · cap 11 · len 11", "h1"), v("word", "&str", "end", "borrow over"), v("v", "Vec<i32>", "own", "ptr · cap 4 · len 4", "h2"), v("mid", "&[i32]", "ref", "ptr → index 1 · len 2", "h2")])],
           [hp("h1", "heap bytes", '"hello world"', "len 11 · cap 11"), hp("h2", "[i32; 4]", "[10, 20, 30, 40]", "len 4 · cap 4")],
           { o: "[20, 30] has len 2" }),
         S(13, [f("main", [v("s", "String", "dropped"), v("word", "&str", "end", "borrow over"), v("v", "Vec<i32>", "dropped"), v("mid", "&[i32]", "end", "borrow over")])],
@@ -258,20 +258,20 @@ help: consider borrowing here
 {
   const vec = (val, to) => v("v", "Vec<i32>", "own", val, to);
   const x = (n) => v("x", "i32", "val", String(n));
-  const b4 = (val, s = "live") => hp("h1", "[i32; 4]", val, s === "freed" ? "old buffer · 16 bytes" : "16 bytes", s);
+  const b4 = (val, s = "live") => hp("h1", "[i32; 4]", val, s === "freed" ? "old buffer, if it moved · 16 bytes" : "16 bytes", s);
   const b8 = (val, len) => hp("h2", "[i32; 8]", val, `len ${len} · cap 8 · 32 bytes`);
   const c5 = (val, len, s = "live") => hp("h1", "[i32; 5]", val, `len ${len} · cap 5 · 20 bytes`, s);
 
   RF.lab({
     id: "vec-growth", cat: "hood", title: "How a Vec grows",
     q: "You push 5 numbers into `Vec::new()`. How many times does the `Vec` ask the allocator for memory?",
-    opts: ["5 times, once per `push`", "2 times: a buffer of 4, then a buffer of 8", "Once, the first `push` reserves plenty"],
+    opts: ["5 times, once per `push`", "2 times: a buffer of 4, then a request to grow it to 8", "Once, the first `push` reserves plenty"],
     ans: 1,
-    why: "`Vec::new()` allocates nothing. The first `push` allocates room for 4 `i32`s. Pushes 2 to 4 fit. The 5th push finds the buffer full, so the `Vec` doubles its capacity: a new buffer of 8, the 4 elements copied over, the old buffer freed.",
+    why: "`Vec::new()` allocates nothing. The first `push` allocates room for 4 `i32`s. Pushes 2 to 4 fit. The 5th push finds the buffer full, so the `Vec` doubles its capacity: it asks the allocator to `realloc` the block to 8. The allocator may grow it in place or move it (allocate, copy, free), but either way that is the second request.",
     key: "A `Vec` grows by doubling, so most pushes are cheap. If you know the size up front, `Vec::with_capacity` makes it one allocation.",
     explain: `<p>A <code>Vec&lt;T&gt;</code> is three words on the stack: a pointer to a heap buffer, a <b>length</b> (elements in use) and a <b>capacity</b> (elements the buffer can hold). <code>push</code> writes into the next free slot. Only when <code>len == capacity</code> does it need a bigger buffer.</p>
-<p>Growing means: allocate a buffer twice as big, copy the elements, free the old one. Because capacity doubles (4, 8, 16, 32, ...), pushing <i>n</i> elements copies fewer than 2<i>n</i> elements in total. That's why <code>push</code> is cheap on average even though a single push can be slow.</p>
-<p>The move to a new buffer is also why the borrow checker rejects a reference into a <code>Vec</code> held across a <code>push</code>: the reference would point into the freed buffer. The <b>Borrowing into a Vec</b> lab (<code>vec-push</code>) shows that error.</p>
+<p>Growing means asking the allocator to <code>realloc</code> the buffer to twice the capacity. If there is free space right after the block, the allocator can grow it in place and nothing is copied. If not, it moves it: allocate a bigger block, copy the elements, free the old one. Because capacity doubles (4, 8, 16, 32, ...), even if every growth moves, pushing <i>n</i> elements copies fewer than 2<i>n</i> elements in total. That's why <code>push</code> is cheap on average even though a single push can be slow.</p>
+<p>You can't know in advance which one happens, so the borrow checker must assume a move. That is why it rejects a reference into a <code>Vec</code> held across a <code>push</code>: the reference could point into a freed buffer. The <b>Borrowing into a Vec</b> lab (<code>vec-push</code>) shows that error.</p>
 <p>The exact growth rule is a detail of the standard library, not a language guarantee. What is guaranteed: <code>Vec::with_capacity(n)</code> gives room for at least <code>n</code> elements, so the first <code>n</code> pushes never reallocate.</p>`,
     variants: [
       {
@@ -297,11 +297,11 @@ help: consider borrowing here
           S(6, [f("main", [vec("len 4 · cap 4", "h1"), x(4)])], [b4("[1, 2, 3, 4]")],
             { o: "len 4 cap 4", n: "The buffer is now full: `len == cap`." }),
           S(5, [f("main", [vec("len 5 · cap 8", "h2"), x(5)])], [b4("[1, 2, 3, 4]", "freed"), b8("[1, 2, 3, 4, 5, _, _, _]", 5)],
-            { n: "No room for 5. The `Vec` allocates a buffer of 8 (double), copies the 4 elements, frees the old buffer, then writes `5`. Any reference into the old buffer would now dangle." }),
+            { n: "No room for 5. The `Vec` asks the allocator to `realloc` the buffer to 8 (double), then writes `5`. The allocator may grow the block in place, or move it: allocate 8, copy the 4 elements, free the old block. This picture shows the move case. You can't know which happened, so references into the old buffer are invalid either way." }),
           S(6, [f("main", [vec("len 5 · cap 8", "h2"), x(5)])], [b8("[1, 2, 3, 4, 5, _, _, _]", 5)],
             { o: "len 5 cap 8", n: "Three more pushes would fit before the next growth, to 16." }),
           S(8, [f("main", [v("v", "Vec<i32>", "dropped")])], [hp("h2", "[i32; 8]", "[1, 2, 3, 4, 5, _, _, _]", "len 5 · cap 8 · 32 bytes", "freed")],
-            { n: "Two allocations in total, one copy of 4 elements." }),
+            { n: "Two requests to the allocator in total: one allocation and one `realloc`. Whether the `realloc` copied the 4 elements was up to the allocator." }),
         ],
       },
       {
@@ -902,7 +902,7 @@ fn main() {
 
 {
 /* ------------------------------------------------------------------ enum layout */
-const elShapes = "Circle: tag 0 ·· ×7 · r 1.0 · unused ×8 | Rect: tag 1 ·· ×7 · w 2.0 · h 3.0";
+const elShapes = "Circle: tag 0 (8 bytes) · r 1.0 · unused ×8 | Rect: tag 1 (8 bytes) · w 2.0 · h 3.0";
 const elMain = (extra = []) => f("main", [v("shapes", "[Shape; 2]", "val", elShapes), ...extra]);
 const elMsgs = "Quit: tag 0 · unused ×1024 | Data: tag 1 · 7 7 7 … ×1024";
 const elBox = (st = "live") => hp("el1", "[u8; 1024]", "[7, 7, 7, …]", "1024 bytes", st);
@@ -1005,8 +1005,8 @@ fn main() {
           { n: "The 1024 bytes now live on the heap, and `Data` holds only a pointer to them. A `Box` is never null, so `Quit` is stored as the null pointer. No separate tag." }),
         S(10, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1")])], [elBox()],
           { o: "Msg: 8, two of them: 16", n: "From 1025 bytes down to 8. A `Quit` costs 8 bytes, and only a real `Data` pays for its 1024 bytes, once, on the heap." }),
-        S(12, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1"), v("bytes", "&Box<[u8; 1024]>", "ref", null, "el1")])], [elBox()],
-          { o: "data len: 1024", n: "Reading the data costs one pointer hop. That's the trade: a heap allocation per `Data`, in exchange for small, cheap-to-move values." }),
+        S(12, [f("main", [v("msgs", "[Msg; 2]", "own", "Quit: null | Data: ptr ●", "el1"), v("bytes", "&Box<[u8; 1024]>", "ref", null, "@main.msgs")])], [elBox()],
+          { o: "data len: 1024", n: "`bytes` points at the `Box` inside `msgs[1]`, on the stack, and the `Box` points at the heap. Reading the data goes ref → `Box` → heap. That's the trade: a heap allocation per `Data`, in exchange for small, cheap-to-move values." }),
         S(14, [f("main", [v("msgs", "[Msg; 2]", "dropped")])], [elBox("freed")],
           { n: "Dropping `msgs` drops the `Box` inside `Data`, which frees the heap buffer. `Quit` had nothing to free." }),
       ],
@@ -1020,8 +1020,8 @@ fn main() {
 const stM = (vars, l) => f("main", vars);
 const stS = (val, s = "own") => v("s", "String", s, val, s === "own" ? "h1" : undefined);
 const stB = (s = "own") => v("b", "Box<str>", s, s === "own" ? "ptr · len 5" : s === "moved" ? "moved → Rc::from" : null, s === "own" ? "h1" : undefined);
-const stRcBox = (strong, s = "live") => hp("h2", "RcBox<str>", '"hello"', `strong ${strong} · weak 0 · 16-byte header + 5 bytes`, s);
-const stArcBox = (s = "live") => hp("h3", "ArcInner<str>", '"hello"', "strong 1 · weak 0 (atomic) · 16 + 5 bytes", s);
+const stRcBox = (strong, s = "live") => hp("h2", "RcBox<str>", '"hello"', `strong ${strong} · weak 0 · 24 bytes: 16-byte header + 5 bytes + 3 padding`, s);
+const stArcBox = (s = "live") => hp("h3", "ArcInner<str>", '"hello"', "strong 1 · weak 0 (atomic) · 24 bytes: 16 + 5 + 3 padding", s);
 const stR = (n, s = "rc") => v(n, "Rc<str>", s, s === "rc" ? "ptr · len 5" : null, s === "rc" ? "h2" : undefined);
 RF.lab({
   id: "str-types", cat: "hood", title: "String, &str, Box<str>, Rc<str> and Arc<str>",
@@ -1077,7 +1077,7 @@ fn main() {
           { n: "`into_boxed_str()` consumes `s`. A `Box<str>` has nowhere to record a capacity, so the buffer is reallocated to exactly 5 bytes first. The allocator may move it while shrinking." }),
         S(16, [stM([stS(null, "moved"), stB()])], [hp("h1", "heap bytes", '"hello"', "5 bytes")], { o: "Box<str>: len 5" }),
         S(17, [stM([stS(null, "moved"), stB("moved"), stR("r")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(1)],
-          { n: "An `Rc<str>` needs its counts directly in front of the bytes, in one block. So `Rc::from` allocates a new 16 + 5 byte block, copies the 5 bytes in and frees the `Box`'s buffer." }),
+          { n: "An `Rc<str>` needs its counts directly in front of the bytes, in one block. So `Rc::from` allocates a new block, copies the 5 bytes in and frees the `Box`'s buffer. The block is 16 bytes of counts plus 5 bytes of text, rounded up to 24 so its size is a multiple of its alignment, 8: 3 bytes of padding at the end." }),
         S(18, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2)],
           { n: "Cloning copies the 16-byte handle and adds 1 to the strong count. The text isn't copied." }),
         S(19, [stM([stS(null, "moved"), stB("moved"), stR("r"), stR("r2")])], [hp("h1", "heap bytes", '"hello"', "5 bytes", "freed"), stRcBox(2)],
@@ -1824,7 +1824,7 @@ fn main() {
         S(19, [f("main", [rlA(), v("b", "Rc<u64>", "moved", "moved → drop()"), rlW(), v("r", "Rc<u64>", "dropped")])], [rlBox(1, 1)],
           { n: "`r` is dropped at the end of the `if let` block. Strong goes back to 1." }),
         S(20, [f("main", [v("a", "Rc<u64>", "dropped"), v("b", "Rc<u64>", "moved", "moved → drop()"), v("w", "Weak<u64>", "dropped")])], [rlBox(0, 0, "freed")],
-          { n: "`w` is dropped first (weak 0), then `a` (strong 0). Both counts are 0, so the value is dropped and the 24-byte block is freed." }),
+          { n: "`w` is dropped first, so weak is already 0. Then `a` takes strong to 0, which drops the value. Weak is 0 too, so the 24-byte block is freed straight after." }),
       ],
     },
     {
