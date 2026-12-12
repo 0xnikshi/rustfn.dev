@@ -593,9 +593,9 @@ RF.lab({
   q: "`std::mem::forget(a)` takes a `Box` whose type has a `Drop` impl. What happens to it?",
   opts: ["It's dropped right away, like `drop(a)`", "Its destructor never runs and the heap allocation is never freed", "It doesn't compile outside an `unsafe` block"],
   ans: 1,
-  why: "`forget` takes ownership and then does nothing with it. `drop` is never called, so nothing prints and the 16-byte allocation stays allocated until the process exits. It's a safe function, because leaking memory can't cause undefined behavior.",
+  why: "`forget` takes ownership and then does nothing with it. `drop` is never called, so nothing prints and the 16-byte allocation stays allocated until the process exits. It's a safe function, because leaking memory can't cause undefined behaviour.",
   key: "Leaking is safe in Rust. Destructors usually run, but nothing guarantees they will.",
-  explain: `<p>Rust promises memory safety: no use after free, no double free, no data races. It does not promise that every value gets dropped. A leak just keeps memory allocated. Nothing reads freed memory, so it's not undefined behavior.</p>
+  explain: `<p>Rust promises memory safety: no use after free, no double free, no data races. It does not promise that every value gets dropped. A leak just keeps memory allocated. Nothing reads freed memory, so it's not undefined behaviour.</p>
 <ul><li><code>std::mem::forget(x)</code> takes ownership of <code>x</code> and skips its destructor.</li><li><code>Box::leak(b)</code> gives up the box on purpose and returns a <code>&amp;'static mut T</code>. The value lives for the rest of the program. It's handy for data you set up once and read everywhere, like a parsed config.</li><li>Safe code can also leak by accident: two <code>Rc</code>s that point to each other keep both counts above zero forever.</li></ul>
 <p>That's why <code>unsafe</code> code must never rely on a destructor running for soundness. The standard library learned this the hard way: an early API for scoped threads was unsound because <code>forget</code> could skip the guard that joined the threads.</p>`,
   variants: [
@@ -637,7 +637,7 @@ fn main() {
         kind: "note", lines: [12],
         text: `note: "drop a" is never printed.
       mem::forget skipped the destructor, and the 16-byte allocation is never freed.
-      This compiles without unsafe and without a warning: leaking is not undefined behavior.`,
+      This compiles without unsafe and without a warning: leaking is not undefined behaviour.`,
       },
       steps: [
         S(10, [f("main", [v("a", "Box<Noisy>", "own", null, "h1")])], [nA()]),
@@ -1576,6 +1576,114 @@ fn main() {
           { n: "`c2` has the same text and the same field, but it's a different closure expression, so it gets a different struct type, `{closure#1}`. Each has its own `call` method." }),
         S(5, [f("main", [v("k", "i32", "val", "1"), v("c1", "{closure#0}", "ref", "{ k: &i32 }  · 8 bytes", "@main.k"), v("c2", "{closure#1}", "bad", "not {closure#0}", "@main.k")])], [],
           { n: "`vec![c1, c2]` needs one element type. The first element fixes it as `{closure#0}`, and `c2` is a different type (E0308). Use `Vec<Box<dyn Fn(i32) -> i32>>` to mix them." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ nested-vec */
+const nvRow = (id, val, s = "live") => hp(id, "[u8] row buffer", val, "4 bytes", s);
+const nvOuter = (to, s = "live") => hp("h1", "[Vec<u8>] buffer", "[row 0, row 1, row 2]", "72 bytes: 3 headers × 24", s, to);
+const nvZero = "[0, 0, 0, 0]";
+RF.lab({
+  id: "nested-vec", cat: "hood", title: "Vec<Vec<T>> vs one flat Vec: where the rows live",
+  q: "A 3 × 4 grid of `u8` is built as `vec![vec![0; 4]; 3]`. How many heap allocations does it use?",
+  opts: ["1: Rust packs the 12 bytes into one block", "4: one buffer of 3 row headers, plus one buffer per row", "3: one per row, and the outer `Vec` lives on the stack"],
+  ans: 1,
+  why: "The outer `Vec` owns a heap buffer of 3 `Vec<u8>` headers (24 bytes each: pointer, length, capacity). Each of those headers owns its own 4-byte buffer somewhere else on the heap. That's 1 + 3 = 4 allocations. A flat `Vec<u8>` of 12 is one allocation.",
+  key: "`Vec<Vec<T>>` is a buffer of pointers to separate row buffers. A flat `Vec<T>` indexed with `row * width + col` keeps the whole grid in one block.",
+  explain: `<p>A <code>Vec&lt;u8&gt;</code> value is a 24-byte header: a pointer, a length and a capacity. The bytes themselves are in a heap buffer the header points to. Nest them, and the outer <code>Vec</code>'s buffer holds 3 headers (72 bytes), each pointing to its own 4-byte buffer. Rows can sit anywhere on the heap, far from each other.</p>
+<ul><li><code>grid[1][2]</code> follows two pointers: outer buffer, then row 1's buffer.</li>
+<li><code>flat[1 * 4 + 2]</code> follows one: the 12 bytes are in a single block, row after row.</li></ul>
+<p>The flat layout means one allocation instead of 4, less memory for headers, and neighbouring rows next to each other in memory, which helps the CPU cache when you walk the grid. Image buffers, matrices and game boards are usually stored this way. <code>Vec&lt;Vec&lt;T&gt;&gt;</code> is still the right choice when rows have different lengths, or when you want to add and remove whole rows.</p>
+<p><code>vec![row; 3]</code> clones <code>row</code>, so every row is its own buffer (<b>Cloned rows</b> variant). <code>Clone</code> only promises the same <i>contents</i>, not the same spare capacity: rows built from <code>vec![Vec::with_capacity(4); 3]</code> may have to grow when you push. Call <code>reserve</code> on each row after building it if that matters. See <b>How a Vec grows</b> for capacity.</p>`,
+  variants: [
+    {
+      id: "works", name: "Nested vs flat",
+      code: `fn main() {
+    let (rows, cols) = (3, 4);
+    let (r, c) = (1, 2);
+    let mut grid: Vec<Vec<u8>> = vec![vec![0; cols]; rows];
+    grid[r][c] = 7;
+    let mut flat: Vec<u8> = vec![0; rows * cols];
+    flat[r * cols + c] = 7;
+    println!("row buffers: {}", grid.len());
+    println!("header bytes per row: {}", std::mem::size_of::<Vec<u8>>());
+    println!("flat len: {}", flat.len());
+    println!("same cell: {}", grid[r][c] == flat[r * cols + c]);
+}`,
+      steps: [
+        S(3, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2")])], [],
+          { n: "A 3 × 4 grid. We'll set the cell at row 1, column 2 in both layouts." }),
+        S(4, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", nvZero), nvRow("h4", nvZero)],
+          { n: "`grid` on the stack is one 24-byte header. It points to a heap buffer of 3 more headers, 72 bytes, and each of those points to its own 4-byte row. 4 allocations for 12 bytes of data." }),
+        S(5, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero)],
+          { n: "`grid[1][2]` is two hops: index the outer buffer to get row 1's header, then follow its pointer and index that buffer." }),
+        S(6, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,0,0 | 0,0,0,0]", "12 bytes")],
+          { n: "The flat version is one header and one 12-byte buffer. Row 0 is bytes 0..4, row 1 is bytes 4..8, row 2 is bytes 8..12." }),
+        S(7, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes")],
+          { n: "Row 1, column 2 is index `1 * 4 + 2 = 6`. One multiply, one add, one hop. You do the arithmetic that the nested version does with pointers." }),
+        S(8, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes")],
+          { o: "row buffers: 3", n: "`grid.len()` is 3: the outer `Vec` holds 3 rows, and each row is a separate buffer." }),
+        S(9, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes")],
+          { o: "header bytes per row: 24", n: "Each row costs a 24-byte header (pointer, length, capacity) on top of its 4 bytes of data. Here the headers are 6 times bigger than the data." }),
+        S(10, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes")],
+          { o: "flat len: 12" }),
+        S(11, [f("main", [v("rows", "usize", "val", "3"), v("cols", "usize", "val", "4"), v("r", "usize", "val", "1"), v("c", "usize", "val", "2"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1"), v("flat", "Vec<u8>", "own", "ptr · len 12 · cap 12", "h5")])],
+          [nvOuter("h2 h3 h4"), nvRow("h2", nvZero), nvRow("h3", "[0, 0, 7, 0]"), nvRow("h4", nvZero), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes")],
+          { o: "same cell: true", n: "Same grid, same answer. Only where the bytes live is different." }),
+        S(12, [f("main", [v("rows", "usize", "dropped"), v("cols", "usize", "dropped"), v("r", "usize", "dropped"), v("c", "usize", "dropped"), v("grid", "Vec<Vec<u8>>", "dropped"), v("flat", "Vec<u8>", "dropped")])],
+          [nvOuter("h2 h3 h4", "freed"), nvRow("h2", nvZero, "freed"), nvRow("h3", "[0, 0, 7, 0]", "freed"), nvRow("h4", nvZero, "freed"), hp("h5", "[u8] buffer", "[0,0,0,0 | 0,0,7,0 | 0,0,0,0]", "12 bytes", "freed")],
+          { n: "`flat` is dropped first, then `grid` (reverse order). Dropping `grid` drops each row, freeing 3 buffers, then frees its own: 4 frees against 1." }),
+      ],
+    },
+    {
+      id: "clone", name: "Cloned rows",
+      code: `fn main() {
+    let row: Vec<u8> = vec![0; 4];
+    let mut grid = vec![row; 3];
+    grid[0][0] = 9;
+    println!("row 0: {:?}", grid[0]);
+    println!("row 1: {:?}", grid[1]);
+    println!("row 2: {:?}", grid[2]);
+}`,
+      err: {
+        kind: "note", lines: [3, 4],
+        text: `note: only row 0 changes.
+      vec![row; 3] clones row, so each of the 3 rows has its own heap buffer.
+      If you know Python, [[0] * 4] * 3 makes 3 references to one list, and
+      changing one row changes all three. Rust's vec! never shares rows that way.`,
+      },
+      steps: [
+        S(2, [f("main", [v("row", "Vec<u8>", "own", "ptr · len 4 · cap 4", "h2")])], [nvRow("h2", nvZero)],
+          { n: "One row, one 4-byte buffer." }),
+        S(3, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h3 h4 h2"), nvRow("h2", nvZero), nvRow("h3", nvZero), nvRow("h4", nvZero)],
+          { n: "`vec![row; 3]` needs `Vec<u8>: Clone`. The standard library clones `row` for the first two slots, each clone allocating its own buffer, and moves `row` itself into the last slot. `row` can't be used after this line." }),
+        S(4, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h3 h4 h2"), nvRow("h2", nvZero), nvRow("h3", "[9, 0, 0, 0]"), nvRow("h4", nvZero)],
+          { n: "Writing through `grid[0]` touches only row 0's buffer. The other two headers point elsewhere." }),
+        S(5, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h3 h4 h2"), nvRow("h2", nvZero), nvRow("h3", "[9, 0, 0, 0]"), nvRow("h4", nvZero)],
+          { o: "row 0: [9, 0, 0, 0]" }),
+        S(6, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h3 h4 h2"), nvRow("h2", nvZero), nvRow("h3", "[9, 0, 0, 0]"), nvRow("h4", nvZero)],
+          { o: "row 1: [0, 0, 0, 0]", n: "Row 1 is unchanged. In Python, `[[0] * 4] * 3` would print `[9, 0, 0, 0]` here, because all three rows are one list." }),
+        S(7, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "own", "ptr · len 3 · cap 3", "h1")])],
+          [nvOuter("h3 h4 h2"), nvRow("h2", nvZero), nvRow("h3", "[9, 0, 0, 0]"), nvRow("h4", nvZero)],
+          { o: "row 2: [0, 0, 0, 0]", n: "Each `Vec` owns its buffer, and two owners of one buffer would free it twice. So sharing rows would need `Rc<RefCell<Vec<u8>>>`, which you'd have to write on purpose." }),
+        S(8, [f("main", [v("row", "Vec<u8>", "moved", "→ grid[2]"), v("grid", "Vec<Vec<u8>>", "dropped")])],
+          [nvOuter("h3 h4 h2", "freed"), nvRow("h2", nvZero, "freed"), nvRow("h3", "[9, 0, 0, 0]", "freed"), nvRow("h4", nvZero, "freed")],
+          { n: "`grid` frees all 4 buffers. `row` was moved, so it frees nothing." }),
       ],
     },
   ],

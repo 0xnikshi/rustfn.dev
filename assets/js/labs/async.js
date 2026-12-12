@@ -1573,3 +1573,135 @@ async fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ semaphore */
+const smT = (name, st, l, vars = []) => f(name, vars, { st, l });
+const smSem = (val, meta, s = "live") => hp("h1", "Arc<Semaphore>", val, meta, s);
+const smStats = (busy, max) => [
+  hp("s1", "static BUSY: AtomicUsize", `${busy}`, "static memory · tasks inside now"),
+  hp("s2", "static MAX: AtomicUsize", `${max}`, "static memory · most seen at once"),
+];
+const smSemVar = (s = "rc") => v("sem", "Arc<Semaphore>", s, null, s === "rc" ? "h1" : undefined);
+const smHeld = () => v("permit", "SemaphorePermit", "own", "1 of 2", "h1");
+const smWaiting = () => v("permit", "SemaphorePermit", "uninit", "waiting");
+const smTask = (id, st, l, permit) => smT(`task ${id}`, st, l, st === "done" ? [] : (permit ? [smSemVar(), permit] : [smSemVar()]));
+const smMain = (st, l, vars) => smT("main task", st, l, vars);
+RF.lab({
+  id: "semaphore", cat: "async", kind: "async", title: "tokio::sync::Semaphore: at most N at a time",
+  q: "Four tasks share an `Arc<Semaphore::new(2)>`. Each one does `sem.acquire().await`, sleeps 20 ms, then drops the permit. How many tasks are past `acquire` at the same time, at most?",
+  opts: ["4: `acquire` only counts, it never makes anyone wait", "2: the other two wait at `acquire().await` until a permit is dropped", "1: a semaphore is a mutex with a different name"],
+  ans: 1,
+  why: "The semaphore starts with 2 permits. The first two `acquire` calls take them. The next two find 0 left, so `acquire().await` returns `Pending` and those tasks queue up. Dropping a `SemaphorePermit` puts the permit back and wakes the first waiter.",
+  key: "A `Semaphore` limits how many tasks are inside a section at once. `acquire().await` waits for a free permit, and dropping the permit hands it to the next waiter.",
+  explain: `<p>A mutex lets one task in. A <code>tokio::sync::Semaphore</code> lets <i>N</i> in. It's a counter of permits: <code>acquire().await</code> takes one, or waits if none are left, and returns a <code>SemaphorePermit</code>. The permit is a guard: dropping it gives the permit back and wakes the next waiter. Waiters are served in the order they asked (first in, first out).</p>
+<p>The usual use is a limit on work in flight: at most 10 HTTP requests at once, at most 4 files open, at most 2 database connections. You spawn as many tasks as you like, and the semaphore keeps the busy part down to N. Waiting at <code>acquire().await</code> frees the worker thread, the same way waiting for a <b>tokio::sync::Mutex</b> does.</p>
+<p>The program counts how many tasks are inside at once in two <code>static</code> atomics (see <b>Atomics without a lock</b>), and prints the maximum, not timings, so the output is the same on every run. <code>acquire</code> borrows the semaphore. For a permit that must outlive the borrow, such as one moved into another task, use <code>acquire_owned</code> on an <code>Arc&lt;Semaphore&gt;</code>: it returns an <code>OwnedSemaphorePermit</code>.</p>
+<p>A permit you never give back is gone for good. In the <b>Hangs</b> variant, <code>main</code> keeps every permit in a <code>Vec</code>, and the third <code>acquire</code> waits forever. If you mean to shrink the semaphore on purpose, <code>permit.forget()</code> says so.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, Duration};
+
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+static MAX: AtomicUsize = AtomicUsize::new(0);
+
+#[tokio::main]
+async fn main() {
+    let sem = Arc::new(Semaphore::new(2));
+    let mut handles = Vec::new();
+    for id in 1..=4 {
+        let sem = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let permit = sem.acquire().await.unwrap();
+            let now = BUSY.fetch_add(1, SeqCst) + 1;
+            MAX.fetch_max(now, SeqCst);
+            sleep(Duration::from_millis(20)).await;
+            BUSY.fetch_sub(1, SeqCst);
+            drop(permit);
+            id
+        }));
+    }
+    for h in handles {
+        let id = h.await.unwrap();
+        println!("task {id} done");
+    }
+    println!("max at once: {}", MAX.load(SeqCst));
+    println!("permits free: {}", sem.available_permits());
+}`,
+      steps: [
+        S(11, [smMain("run", 11, [smSemVar()])], [smSem("2 free", "strong 1"), ...smStats(0, 0)],
+          { n: "One semaphore with 2 permits, shared through an `Arc`. Two `static` atomics will count how many tasks are inside at once." }),
+        S(15, [smMain("run", 15, [smSemVar(), v("handles", "Vec<JoinHandle<i32>>", "own", "1 handle")]), smTask(1, "ready", null)], [smSem("2 free", "strong 2"), ...smStats(0, 0)],
+          { n: "Each task gets its own `Arc` clone of the semaphore, moved into its `async move` block. `spawn` queues the task and returns a handle." }),
+        S(25, [smMain("run", 25, [smSemVar(), v("handles", "Vec<JoinHandle<i32>>", "own", "4 handles")]), smTask(1, "ready", null), smTask(2, "ready", null), smTask(3, "ready", null), smTask(4, "ready", null)], [smSem("2 free", "strong 5"), ...smStats(0, 0)],
+          { n: "Four tasks are queued. Nothing has asked for a permit yet." }),
+        S(16, [smMain("wait", 26, [smSemVar(), v("h", "JoinHandle<i32>", "own", "task 1")]), smTask(1, "run", 16, smHeld()), smTask(2, "ready", null), smTask(3, "ready", null), smTask(4, "ready", null)], [smSem("1 free", "strong 5"), ...smStats(0, 0)],
+          { time: "t = 0 ms", n: "`main` waits on task 1's handle. Say task 1 runs first: a permit is free, so `acquire().await` completes at once. The permit borrows `sem`." }),
+        S(19, [smMain("wait", 26, [smSemVar(), v("h", "JoinHandle<i32>", "own", "task 1")]), smTask(1, "sleep", 19, smHeld()), smTask(2, "sleep", 19, smHeld()), smTask(3, "ready", null), smTask(4, "ready", null)], [smSem("0 free", "strong 5"), ...smStats(2, 2)],
+          { time: "t = 0 ms", n: "Task 2 takes the second permit. Both are inside, so `BUSY` is 2 and `MAX` records 2. They sleep holding their permits." }),
+        S(16, [smMain("wait", 26, [smSemVar(), v("h", "JoinHandle<i32>", "own", "task 1")]), smTask(1, "sleep", 19, smHeld()), smTask(2, "sleep", 19, smHeld()), smTask(3, "wait", 16, smWaiting()), smTask(4, "wait", 16, smWaiting())], [smSem("0 free · 2 waiting", "strong 5"), ...smStats(2, 2)],
+          { time: "t = 0 ms", n: "Tasks 3 and 4 find 0 permits. `acquire().await` returns `Pending` and puts them in the queue. Their worker threads are free to do other work." }),
+        S(21, [smMain("wait", 26, [smSemVar(), v("h", "JoinHandle<i32>", "own", "task 1")]), smTask(1, "run", 21, v("permit", "SemaphorePermit", "dropped")), smTask(2, "run", 21, v("permit", "SemaphorePermit", "dropped")), smTask(3, "ready", 16, smWaiting()), smTask(4, "ready", 16, smWaiting())], [smSem("0 free · handed to 3 and 4", "strong 5"), ...smStats(0, 2)],
+          { time: "t = 20 ms", n: "Tasks 1 and 2 wake, decrease `BUSY`, and drop their permits. Each dropped permit goes straight to the next waiter in line, and wakes it." }),
+        S(27, [smMain("run", 27, [smSemVar(), v("id", "i32", "val", "1")]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "sleep", 19, smHeld()), smTask(4, "sleep", 19, smHeld())], [smSem("0 free", "strong 3"), ...smStats(2, 2)],
+          { time: "t = 20 ms", o: "task 1 done", n: "Tasks 3 and 4 are inside now, holding the two permits. Again only 2 at once. Finished tasks dropped their `Arc` clones, so the strong count fell to 3." }),
+        S(27, [smMain("run", 27, [smSemVar(), v("id", "i32", "val", "2")]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "sleep", 19, smHeld()), smTask(4, "sleep", 19, smHeld())], [smSem("0 free", "strong 3"), ...smStats(2, 2)],
+          { time: "t = 20 ms", o: "task 2 done", n: "`main` awaits the handles in spawn order, so the lines come out 1, 2, 3, 4 on every run." }),
+        S(27, [smMain("run", 27, [smSemVar(), v("id", "i32", "val", "3")]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "done", null), smTask(4, "done", null)], [smSem("2 free", "strong 1"), ...smStats(0, 2)],
+          { time: "t = 40 ms", o: "task 3 done", n: "Tasks 3 and 4 finish and give their permits back. No one is waiting, so both go back to the pool." }),
+        S(27, [smMain("run", 27, [smSemVar(), v("id", "i32", "val", "4")]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "done", null), smTask(4, "done", null)], [smSem("2 free", "strong 1"), ...smStats(0, 2)],
+          { time: "t = 40 ms", o: "task 4 done" }),
+        S(29, [smMain("run", 29, [smSemVar()]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "done", null), smTask(4, "done", null)], [smSem("2 free", "strong 1"), ...smStats(0, 2)],
+          { time: "t = 40 ms", o: "max at once: 2", n: "Four tasks ran, but never more than 2 at once. Total time is about 40 ms: two rounds of two." }),
+        S(30, [smMain("run", 30, [smSemVar()]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "done", null), smTask(4, "done", null)], [smSem("2 free", "strong 1"), ...smStats(0, 2)],
+          { time: "t = 40 ms", o: "permits free: 2", n: "Every permit came back, because every task dropped its permit." }),
+        S(31, [smMain("done", null, [smSemVar("dropped")]), smTask(1, "done", null), smTask(2, "done", null), smTask(3, "done", null), smTask(4, "done", null)], [smSem("2 free", "strong 0", "freed"), ...smStats(0, 2)]),
+      ],
+    },
+    {
+      id: "hang", name: "Hangs",
+      code: `use tokio::sync::Semaphore;
+
+#[tokio::main]
+async fn main() {
+    let sem = Semaphore::new(2);
+    let mut held = Vec::new();
+    for job in 1..=3 {
+        let permit = sem.acquire().await.unwrap();
+        println!("job {job}: permits free = {}", sem.available_permits());
+        held.push(permit);
+    }
+    println!("all jobs started");
+}`,
+      err: {
+        kind: "hang", lines: [8, 10],
+        text: `⏳ the program never exits.
+   held.push(permit) on line 10 keeps every permit alive in a Vec.
+   Jobs 1 and 2 take both permits and never give them back, so the
+   third sem.acquire().await on line 8 waits for a permit that never comes.
+   fix: drop each permit when its job is done, or drop(held) before acquiring again.`,
+      },
+      steps: [
+        S(5, [smMain("run", 5, [v("sem", "Semaphore", "own", "2 free")])], [],
+          { n: "A plain `Semaphore` on `main`'s stack this time: there are no tasks, so no `Arc` is needed." }),
+        S(8, [smMain("run", 8, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "own", "job 1", "@sem")])], [],
+          { n: "Job 1 takes a permit. `acquire` completes at once." }),
+        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[]"), v("permit", "SemaphorePermit", "own", "job 1", "@sem")])], [],
+          { o: "job 1: permits free = 1" }),
+        S(10, [smMain("run", 10, [v("sem", "Semaphore", "own", "1 free"), v("held", "Vec<SemaphorePermit>", "own", "[job 1]", "@sem"), v("permit", "SemaphorePermit", "moved", "→ held")])], [],
+          { n: "The permit moves into `held`. Moving a guard doesn't release it: the permit is still taken, it just lives in the `Vec` now." }),
+        S(9, [smMain("run", 9, [v("sem", "Semaphore", "own", "0 free"), v("held", "Vec<SemaphorePermit>", "own", "[job 1]", "@sem"), v("permit", "SemaphorePermit", "own", "job 2", "@sem")])], [],
+          { o: "job 2: permits free = 0", n: "Job 2 takes the last permit." }),
+        S(8, [smMain("wait", 8, [v("sem", "Semaphore", "own", "0 free · 1 waiting"), v("held", "Vec<SemaphorePermit>", "bad", "[job 1, job 2]", "@sem"), v("permit", "SemaphorePermit", "uninit", "waiting")])], [],
+          { n: "Job 3 finds 0 permits, so `acquire().await` returns `Pending` and `main` is queued as a waiter." }),
+        S(8, [smMain("wait", 8, [v("sem", "Semaphore", "own", "0 free · 1 waiting"), v("held", "Vec<SemaphorePermit>", "bad", "[job 1, job 2]", "@sem"), v("permit", "SemaphorePermit", "uninit", "waiting")])], [],
+          { n: "Only dropping a permit in `held` would wake it, and `held` belongs to the very task that is waiting. Nothing else is running, so the runtime sits idle and line 12 never runs." }),
+      ],
+    },
+  ],
+});
+}

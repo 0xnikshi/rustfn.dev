@@ -645,3 +645,106 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ into-raw */
+const irNoisy = `struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+`;
+const irA = (val, owner, s = "live") => hp("h1", "Noisy", val, `16 bytes · owner: ${owner}`, s);
+const irB = (s = "live") => hp("h2", "Noisy", 'Noisy("b")', "16 bytes · owner: b", s);
+const irP = (s = "mut") => v("p", "*mut Noisy", s, "raw", s === "mut" ? "h1" : undefined);
+RF.lab({
+  id: "into-raw", cat: "unsafe", title: "Box::into_raw and from_raw: handing ownership to a raw pointer",
+  q: "`let p = Box::into_raw(b);` turns a `Box<Noisy>` into a `*mut Noisy`. `Noisy` prints in `Drop`. If the program never calls `Box::from_raw(p)`, when does \"drop\" print?",
+  opts: ["When `p` goes out of scope at the end of `main`", "Never: a raw pointer owns nothing, so no one drops the value", "Right away, at `into_raw`, because the `Box` is gone"],
+  ans: 1,
+  why: "`into_raw` consumes the `Box` without running its destructor and returns the bare address. A raw pointer has no `Drop`: when `p` goes out of scope, nothing happens. Only `Box::from_raw(p)` makes a `Box` that owns the value again, and that `Box` drops it.",
+  key: "`Box::into_raw` moves ownership out to you: the value lives on until you hand the pointer back with `Box::from_raw`, exactly once.",
+  explain: `<p><code>Box::into_raw(b)</code> takes the box by value and returns a <code>*mut T</code> to the same heap allocation. Nothing is freed and no destructor runs. From then on, the allocation has no owner the compiler knows about: you are the owner, by hand. The call itself is safe. Using the pointer is not.</p>
+<ul><li>Reading or writing through <code>p</code> needs <code>unsafe</code>, like any raw pointer (see <b>Raw pointers: *const T and *mut T</b>).</li>
+<li><code>unsafe { Box::from_raw(p) }</code> builds a <code>Box</code> that owns the allocation again. When it's dropped, <code>Drop</code> runs and the memory is freed.</li></ul>
+<p>This is how Rust hands a heap value to C code and takes it back later: pass <code>p</code> out through <code>extern "C"</code>, and when C is done, call <code>from_raw</code> in a "free" function you export. The rule is <b>exactly once</b>. Calling <code>from_raw</code> twice on the same pointer makes two <code>Box</code>es that each free the allocation: a double free, which is undefined behaviour. Using <code>p</code> after <code>from_raw</code> is a use after free. Neither is shown running here.</p>
+<p>Never calling <code>from_raw</code> is safe but leaks (<b>Leak</b> variant), the same as <code>Box::leak</code> in <b>Leaking is safe: mem::forget and Box::leak</b>, except you get a raw pointer instead of a <code>&amp;'static mut</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: irNoisy + `
+fn main() {
+    let b = Box::new(Noisy("a"));
+    let p: *mut Noisy = Box::into_raw(b);
+    println!("box given up, nothing dropped");
+    // SAFETY: p came from Box::into_raw, so it points at a live Noisy and nothing else uses it.
+    unsafe { (*p).0 = "a (edited)" };
+    // SAFETY: p came from Box::into_raw and is turned back into a Box only once.
+    let back = unsafe { Box::from_raw(p) };
+    println!("owned again: {}", back.0);
+    drop(back);
+    println!("end of main");
+}`,
+      steps: [
+        S(10, [f("main", [v("b", "Box<Noisy>", "own", null, "h1")])], [irA('Noisy("a")', "b")],
+          { n: "A normal `Box`. `b` owns the 16-byte allocation, so it will drop and free it." }),
+        S(11, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), irP()])], [irA('Noisy("a")', "nobody (raw p)")],
+          { n: "`Box::into_raw` consumes `b` and returns its address. No `Drop` runs and nothing is freed. `p` points at the value but doesn't own it: the compiler no longer tracks who frees this memory. You do." }),
+        S(12, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), irP()])], [irA('Noisy("a")', "nobody (raw p)")],
+          { o: "box given up, nothing dropped", n: "No \"drop a\" line: giving up the `Box` is not dropping the value." }),
+        S(14, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), irP()])], [irA('Noisy("a (edited)")', "nobody (raw p)")],
+          { n: "Writing through `p` needs `unsafe`. It's sound: the allocation is alive, and no reference to it exists while we write." }),
+        S(16, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), v("p", "*mut Noisy", "end", "handed back"), v("back", "Box<Noisy>", "own", null, "h1")])], [irA('Noisy("a (edited)")', "back")],
+          { n: "`Box::from_raw(p)` builds a `Box` around the same allocation. `back` owns it now, so it will run `Drop` and free it. `p` still holds the address, but we promise not to use it again." }),
+        S(17, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), v("p", "*mut Noisy", "end", "handed back"), v("back", "Box<Noisy>", "own", null, "h1")])], [irA('Noisy("a (edited)")', "back")],
+          { o: "owned again: a (edited)", n: "Same allocation, so the edit made through `p` is there." }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h1")]), f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), v("p", "*mut Noisy", "end", "handed back"), v("back", "Box<Noisy>", "moved", "→ drop()")])], [irA('Noisy("a (edited)")', "back")],
+          { o: "drop a (edited)", n: "`drop(back)` drops the `Box`, which runs `Noisy::drop`..." }),
+        S(19, [f("main", [v("b", "Box<Noisy>", "moved", "→ into_raw"), v("p", "*mut Noisy", "bad", "dangling"), v("back", "Box<Noisy>", "moved", "→ drop()")])], [irA('Noisy("a (edited)")', "none", "freed")],
+          { o: "end of main", n: "...then frees the memory. `Drop` ran exactly once. `p` now dangles: reading through it, or calling `from_raw(p)` a second time, would be undefined behaviour." }),
+        S(20, [f("main", [v("b", "Box<Noisy>", "moved"), v("p", "*mut Noisy", "end"), v("back", "Box<Noisy>", "moved")])], [irA('Noisy("a (edited)")', "none", "freed")],
+          { n: "Popping `p` does nothing: raw pointers have no destructor." }),
+      ],
+    },
+    {
+      id: "leak", name: "Leak",
+      code: irNoisy + `
+fn main() {
+    let a = Box::new(Noisy("a"));
+    let b = Box::new(Noisy("b"));
+    let p: *mut Noisy = Box::into_raw(a);
+    // SAFETY: p came from Box::into_raw, so it points at a live Noisy and nothing else uses it.
+    let name = unsafe { (*p).0 };
+    println!("{name} is still on the heap");
+    println!("end of main, {} still owned", b.0);
+}`,
+      err: {
+        kind: "note", lines: [12],
+        text: `note: "drop a" is never printed.
+      into_raw on line 12 gave up the Box, and nothing ever calls Box::from_raw(p).
+      When p goes out of scope, nothing happens: a raw pointer owns nothing.
+      The 16 bytes leak. That's safe, but it's almost always a bug.`,
+      },
+      steps: [
+        S(10, [f("main", [v("a", "Box<Noisy>", "own", null, "h1")])], [irA('Noisy("a")', "a")]),
+        S(11, [f("main", [v("a", "Box<Noisy>", "own", null, "h1"), v("b", "Box<Noisy>", "own", null, "h2")])], [irA('Noisy("a")', "a"), irB()],
+          { n: "Two boxes. `b` stays a normal `Box` for comparison." }),
+        S(12, [f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "own", null, "h2"), irP()])], [irA('Noisy("a")', "nobody (raw p)"), irB()],
+          { n: "`a` is turned into a raw pointer. Its allocation now has no owner that will drop it." }),
+        S(14, [f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "own", null, "h2"), irP(), v("name", "&str", "ref", '"a"')])], [irA('Noisy("a")', "nobody (raw p)"), irB()],
+          { n: "Reading through `p` is fine: the value is alive, because nothing freed it." }),
+        S(15, [f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "own", null, "h2"), irP(), v("name", "&str", "ref", '"a"')])], [irA('Noisy("a")', "nobody (raw p)"), irB()],
+          { o: "a is still on the heap" }),
+        S(16, [f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "own", null, "h2"), irP(), v("name", "&str", "ref", '"a"')])], [irA('Noisy("a")', "nobody (raw p)"), irB()],
+          { o: "end of main, b still owned" }),
+        S(5, [f("Noisy::drop", [v("self", "&mut Noisy", "mut", null, "h2")]), f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "own", null, "h2"), irP(), v("name", "&str", "ref", '"a"')])], [irA('Noisy("a")', "nobody (raw p)"), irB()],
+          { o: "drop b", n: "At the closing brace, `b` is dropped as usual. `p` goes out of scope too, and that does nothing at all." }),
+        S(17, [f("main", [v("a", "Box<Noisy>", "moved", "→ into_raw"), v("b", "Box<Noisy>", "dropped"), irP("end"), v("name", "&str", "end")])], [irA('Noisy("a")', "nobody", "leak"), irB("freed")],
+          { n: "\"drop a\" never prints and the 16 bytes are never freed. To fix it, call `unsafe { drop(Box::from_raw(p)) }` once you're done with `p`." }),
+      ],
+    },
+  ],
+});
+}

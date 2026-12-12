@@ -1176,3 +1176,116 @@ RF.lab({
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ partition-unzip */
+const puWords = (s = "own", to = "h1") => v("words", "Vec<String>", s, null, to);
+const puWBuf = (st = "live") => hp("h1", "[String; 3]", "[● fig, ● banana, ● kiwi]", "len 3 · three 24-byte String headers", st, "h2 h3 h4");
+const puStrs = () => [hp("h2", "heap bytes", '"fig"', "len 3"), hp("h3", "heap bytes", '"banana"', "len 6"), hp("h4", "heap bytes", '"kiwi"', "len 4")];
+const puRefShort = (st = "live") => hp("h5", "[&String; 2]", "[● words[0], ● words[2]]", "len 2", st, "h1");
+const puRefLong = (st = "live") => hp("h6", "[&String; 1]", "[● words[1]]", "len 1", st, "h1");
+const puOwnShort = (st = "live") => hp("h7", "[String; 2]", "[● fig, ● kiwi]", "len 2", st, "h2 h4");
+const puOwnLong = (st = "live") => hp("h8", "[String; 1]", "[● banana]", "len 1", st, "h3");
+const puOwned = () => [v("short", "Vec<String>", "own", null, "h7"), v("long", "Vec<String>", "own", null, "h8")];
+const puPairs = (st = "live") => hp("h9", "[(&str, u32); 3]", '[("ann", 90), ("bob", 72), ("cy", 85)]', "len 3", st);
+const puNames = (st = "live") => hp("h10", "[&str; 3]", '["ann", "bob", "cy"]', "len 3", st);
+const puScores = (st = "live") => hp("h11", "[u32; 3]", "[90, 72, 85]", "len 3", st);
+const puUnz = () => [v("names", "Vec<&str>", "own", null, "h10"), v("scores", "Vec<u32>", "own", null, "h11")];
+const puAfter = () => [...puStrs(), puOwnShort(), puOwnLong()];
+
+RF.lab({
+  id: "partition-unzip", cat: "closures", title: "partition, unzip and collecting into two",
+  q: "`words` is a `Vec<String>`. After `let (short, long): (Vec<&String>, Vec<&String>) = words.iter().partition(|w| w.len() < 5);`, what do `short` and `long` hold?",
+  opts: ["Clones of the matching Strings", "References into `words`, which is still usable afterwards", "The Strings themselves, moved out of `words`"],
+  ans: 1,
+  why: "`iter()` yields `&String`, so `partition` pushes references into two new buffers. The Strings stay in `words`. With `into_iter()` the items are the Strings themselves: they move into the new Vecs and `words` is consumed.",
+  key: "`partition` and `unzip` build two collections in one pass. Their element type follows the iterator: `iter()` gives references, `into_iter()` moves the values.",
+  explain: `<p><code>collect()</code> builds one collection. Three tools build two, or a map, in a single pass:</p>
+<ul><li><code>partition(pred)</code> sends each item to the first collection if <code>pred</code> is true, otherwise to the second.</li><li><code>unzip()</code> takes an iterator of pairs <code>(A, B)</code> and returns <code>(Vec&lt;A&gt;, Vec&lt;B&gt;)</code>.</li><li><code>collect::&lt;HashMap&lt;K, V&gt;&gt;()</code> takes the same pairs and builds a map. A <code>HashMap</code>'s order is unspecified, so the program sorts the entries before printing.</li></ul>
+<p>Watch the Memory view at lines 7 and 11. With <code>iter()</code> the new buffers hold pointers back into <code>words</code>. With <code>into_iter()</code> the 24-byte String headers move into the new buffers, the old buffer is freed, and the text bytes never move at all.</p>
+<p>The <b>Wrong type</b> variant asks for <code>Vec&lt;String&gt;</code> from <code>iter()</code>. That fails with <code>String: Copy</code>: <code>Vec&lt;T&gt;</code> can only be extended from <code>&amp;T</code> by copying, which needs <code>T: Copy</code>. (So the same code with <code>Vec&lt;i32&gt;</code> would quietly compile.) Use <code>into_iter()</code>, or <code>.cloned()</code> if you need to keep <code>words</code>.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `use std::collections::HashMap;
+
+fn main() {
+    let words = vec![String::from("fig"), String::from("banana"), String::from("kiwi")];
+    {
+        let (short, long): (Vec<&String>, Vec<&String>) =
+            words.iter().partition(|w| w.len() < 5);
+        println!("borrowed: {short:?} {long:?}");
+    }
+    let (short, long): (Vec<String>, Vec<String>) =
+        words.into_iter().partition(|w| w.len() < 5);
+    println!("owned: {short:?} {long:?}");
+
+    let pairs = vec![("ann", 90), ("bob", 72), ("cy", 85)];
+    let (names, scores): (Vec<&str>, Vec<u32>) = pairs.iter().copied().unzip();
+    println!("{names:?} {scores:?}");
+    let map: HashMap<&str, u32> = pairs.into_iter().collect();
+    let mut sorted: Vec<(&str, u32)> = map.into_iter().collect();
+    sorted.sort();
+    println!("{sorted:?}");
+}`,
+      steps: [
+        S(4, [f("main", [puWords()])], [puWBuf(), ...puStrs()],
+          { n: "One buffer holds three String headers (pointer, length, capacity). Each header points at its own text on the heap." }),
+        S(7, [f("main", [puWords(), v("short", "Vec<&String>", "own", null, "h5"), v("long", "Vec<&String>", "own", null, "h6")])], [puWBuf(), ...puStrs(), puRefShort(), puRefLong()],
+          { n: "`iter()` yields `&String`. `partition` makes two new Vecs and pushes each reference into one of them: `fig` and `kiwi` are shorter than 5, `banana` isn't. Nothing is copied or moved out of `words`." }),
+        S(8, [f("main", [puWords(), v("short", "Vec<&String>", "own", null, "h5"), v("long", "Vec<&String>", "own", null, "h6")])], [puWBuf(), ...puStrs(), puRefShort(), puRefLong()],
+          { o: 'borrowed: ["fig", "kiwi"] ["banana"]' }),
+        S(9, [f("main", [puWords(), v("short", "Vec<&String>", "dropped"), v("long", "Vec<&String>", "dropped")])], [puWBuf(), ...puStrs(), puRefShort("freed"), puRefLong("freed")],
+          { n: "The block ends. The two buffers of references are freed. The Strings belong to `words`, so they stay." }),
+        S(11, [f("main", [puWords("moved", null), ...puOwned()])], [puWBuf("freed"), ...puAfter()],
+          { n: "`into_iter()` yields each `String` by value. `partition` moves the headers into two new buffers and frees `words`' old buffer. The text bytes (`h2`, `h3`, `h4`) don't move: only their owners changed." }),
+        S(12, [f("main", [puWords("moved", null), ...puOwned()])], puAfter(),
+          { o: 'owned: ["fig", "kiwi"] ["banana"]' }),
+        S(14, [f("main", [...puOwned(), v("pairs", "Vec<(&str, u32)>", "own", null, "h9")])], [...puAfter(), puPairs()],
+          { n: "A Vec of pairs. The `&str`s point at string literals in the program's read-only data, not the heap." }),
+        S(15, [f("main", [...puOwned(), v("pairs", "Vec<(&str, u32)>", "own", null, "h9"), ...puUnz()])], [...puAfter(), puPairs(), puNames(), puScores()],
+          { n: "`iter().copied()` yields copies of each `(&str, u32)` pair. `unzip` pushes the left halves into one Vec and the right halves into another. `pairs` is untouched." }),
+        S(16, [f("main", [...puOwned(), v("pairs", "Vec<(&str, u32)>", "own", null, "h9"), ...puUnz()])], [...puAfter(), puPairs(), puNames(), puScores()],
+          { o: '["ann", "bob", "cy"] [90, 72, 85]' }),
+        S(17, [f("main", [...puOwned(), v("pairs", "Vec<(&str, u32)>", "moved"), ...puUnz(), v("map", "HashMap<&str, u32>", "own", null, "h12")])], [...puAfter(), puPairs("freed"), puNames(), puScores(), hp("h12", "hash table", "ann→90 · bob→72 · cy→85", "3 entries · order unspecified")],
+          { n: "Collecting pairs into a `HashMap` makes each pair a key and a value. `into_iter()` consumes `pairs`, so its buffer is freed." }),
+        S(18, [f("main", [...puOwned(), ...puUnz(), v("map", "HashMap<&str, u32>", "moved"), v("sorted", "Vec<(&str, u32)>", "own", null, "h13")])], [...puAfter(), puNames(), puScores(), hp("h12", "hash table", "", "consumed", "freed"), hp("h13", "[(&str, u32); 3]", "3 pairs, in hash order", "len 3")],
+          { n: "Iterating a `HashMap` gives its entries in an order that can change from run to run. Printing `map` directly would not be stable." }),
+        S(19, [f("main", [...puOwned(), ...puUnz(), v("sorted", "Vec<(&str, u32)>", "own", null, "h13")])], [...puAfter(), puNames(), puScores(), hp("h13", "[(&str, u32); 3]", '[("ann", 90), ("bob", 72), ("cy", 85)]', "len 3 · sorted")],
+          { n: "Sorting the pairs (by name, then score) fixes the order." }),
+        S(20, [f("main", [...puOwned(), ...puUnz(), v("sorted", "Vec<(&str, u32)>", "own", null, "h13")])], [...puAfter(), puNames(), puScores(), hp("h13", "[(&str, u32); 3]", '[("ann", 90), ("bob", 72), ("cy", 85)]', "len 3 · sorted")],
+          { o: '[("ann", 90), ("bob", 72), ("cy", 85)]' }),
+        S(21, [f("main", [v("short", "Vec<String>", "dropped"), v("long", "Vec<String>", "dropped"), v("names", "Vec<&str>", "dropped"), v("scores", "Vec<u32>", "dropped"), v("sorted", "Vec<(&str, u32)>", "dropped")])],
+          [hp("h2", "heap bytes", '"fig"', "len 3", "freed"), hp("h3", "heap bytes", '"banana"', "len 6", "freed"), hp("h4", "heap bytes", '"kiwi"', "len 4", "freed"), puOwnShort("freed"), puOwnLong("freed"), puNames("freed"), puScores("freed"), hp("h13", "[(&str, u32); 3]", '[("ann", 90), ("bob", 72), ("cy", 85)]', "len 3 · sorted", "freed")],
+          { n: "Everything is dropped. `short` and `long` free their Strings, then their own buffers." }),
+      ],
+    },
+    {
+      id: "broken", name: "Wrong type",
+      code: `fn main() {
+    let words = vec![String::from("fig"), String::from("banana"), String::from("kiwi")];
+    let (short, long): (Vec<String>, Vec<String>) =
+        words.iter().partition(|w| w.len() < 5);
+    println!("{short:?} {long:?}");
+}`,
+      err: {
+        kind: "compile", lines: [4],
+        text: `error[E0277]: the trait bound \`String: Copy\` is not satisfied
+ --> src/main.rs:4:22
+  |
+4 |         words.iter().partition(|w| w.len() < 5);
+  |                      ^^^^^^^^^ the trait \`Copy\` is not implemented for \`String\`
+  |
+  = note: required for \`Vec<String>\` to implement \`Extend<&String>\``,
+      },
+      steps: [
+        S(2, [f("main", [puWords()])], [puWBuf(), ...puStrs()]),
+        S(4, [f("main", [puWords(), v("short", "Vec<String>", "bad", "wants owned Strings"), v("long", "Vec<String>", "bad", "wants owned Strings")])], [puWBuf(), ...puStrs()],
+          { n: "`iter()` yields `&String`, but the annotation asks for `Vec<String>`. `partition` needs `Vec<String>: Extend<&String>`. That impl exists only for `Copy` types: it would copy each value out of the reference. A `String` owns heap memory, so a bitwise copy would mean two owners of one buffer." }),
+        S(4, [f("main", [puWords(), v("short", "Vec<String>", "bad", "wants owned Strings"), v("long", "Vec<String>", "bad", "wants owned Strings")])], [puWBuf(), ...puStrs()],
+          { n: "Fixes: annotate `Vec<&String>` to borrow, call `into_iter()` to move the Strings out, or add `.cloned()` before `partition` to make new copies on purpose." }),
+      ],
+    },
+  ],
+});
+}

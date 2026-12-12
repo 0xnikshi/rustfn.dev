@@ -1329,3 +1329,121 @@ note: no panic. main returned Err(..), and the runtime printed it with {:?}, not
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ error-source */
+const esHead = `use std::error::Error;
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum ConfigError {
+    BadPort(ParseIntError),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::BadPort(_) => write!(f, "bad port in config"),
+        }
+    }
+}
+`;
+const esTail = `
+fn read_port(s: &str) -> Result<u16, ConfigError> {
+    s.parse().map_err(ConfigError::BadPort)
+}
+
+fn main() {
+    let err = read_port("80x").unwrap_err();
+    println!("error: {err}");
+    let mut cur: &dyn Error = &err;
+    while let Some(e) = cur.source() {
+        println!("caused by: {e}");
+        cur = e;
+    }
+}`;
+const esErr = (s = "own") => v("err", "ConfigError", s, "BadPort(ParseIntError { kind: InvalidDigit })");
+const esCur = (val, s = "ref") => v("cur", "&dyn Error", s, val, "@err");
+const esE = (s = "ref") => v("e", "&dyn Error", s, "● → err.0 · vtable ParseIntError", "@err");
+const esRead = (main) => [f("read_port", [v("s", "&str", "ref", '"80x"')]), f("main", main, { st: "wait" })];
+
+RF.lab({
+  id: "error-source", cat: "patterns", title: "Error chains: wrapping an error and source()",
+  q: "`ConfigError::BadPort` wraps a `ParseIntError`. Its `Display` prints only `bad port in config`. How can the caller still print the inner message, `invalid digit found in string`?",
+  opts: ["It can't: once wrapped, the inner error is gone", "Through `Error::source()`, which returns a reference to the wrapped error", "`Display` automatically appends the inner error after a colon"],
+  ans: 1,
+  why: "Wrapping moves the `ParseIntError` into the enum variant, where it stays. `source()` hands out a `&dyn Error` pointing at that field, and the caller can ask that error for *its* source, and so on. Each layer's `Display` describes only itself.",
+  key: "Wrap the cause inside your error and return it from `source()`. Callers walk the chain with `while let Some(e) = cur.source()`.",
+  explain: `<p>An error usually has a cause: the config is bad <i>because</i> the port isn't a number. Rust keeps the two apart. Your error owns the cause (here inside <code>ConfigError::BadPort</code>), its <code>Display</code> says what went wrong at <b>this</b> level, and <code>Error::source()</code> returns <code>Some(&amp;inner)</code> so the next level can be found.</p>
+<ul><li>No heap is involved. The <code>ParseIntError</code> is moved into the enum, which sits on <code>main</code>'s stack. <code>source()</code> only borrows it.</li><li><code>source()</code> returns <code>Option&lt;&amp;(dyn Error + 'static)&gt;</code>. Writing <code>Some(inner)</code> coerces <code>&amp;ParseIntError</code> into that fat pointer.</li><li>The walk stops when some error returns <code>None</code>. <code>ParseIntError</code> has no cause, so the chain is two links long.</li></ul>
+<p>Convention: don't print the cause in <code>Display</code> as well, or reports that walk the chain show it twice. This complements <b>How ? converts errors: From</b> (getting into the wrapper) and <b>Box&lt;dyn Error&gt;: one error type for many</b> (erasing the type).</p>
+<p>The <b>No source()</b> variant leaves <code>impl Error</code> empty. It still compiles, because <code>source()</code> has a default that returns <code>None</code>. The cause is still stored, but nobody can reach it through <code>dyn Error</code>, and the report loses it.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `${esHead}
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            ConfigError::BadPort(inner) => Some(inner),
+        }
+    }
+}
+${esTail}`,
+      steps: [
+        S(27, esRead([v("err", "ConfigError", "uninit")]), [],
+          { n: "`\"80x\".parse::<u16>()` fails with a `ParseIntError`, a 1-byte value. `map_err(ConfigError::BadPort)` moves it into the `BadPort` variant. Nothing is boxed: the enum has a fixed size and simply contains the inner error." }),
+        S(31, [f("main", [esErr()])], [],
+          { n: "`unwrap_err` takes the `ConfigError` out of the `Err`. `err` owns it, and so it owns the `ParseIntError` inside it too." }),
+        S(32, [f("main", [esErr()])], [],
+          { o: "error: bad port in config", n: "`Display` describes only the top layer. It ignores the field (`BadPort(_)`) on purpose: the cause is reported separately." }),
+        S(33, [f("main", [esErr(), esCur("● → err · vtable ConfigError")])], [],
+          { n: "`cur` is a `&dyn Error`: a fat pointer to `err` plus the vtable for `ConfigError`'s `Error` methods." }),
+        S(34, [f("main", [esErr(), esCur("● → err · vtable ConfigError"), esE()])], [],
+          { n: "`cur.source()` runs your `source()`. It returns `Some(inner)`: a reference to the field inside `err`, with `ParseIntError`'s vtable. The error is borrowed, not moved, and `err` still owns it." }),
+        S(35, [f("main", [esErr(), esCur("● → err · vtable ConfigError"), esE()])], [],
+          { o: "caused by: invalid digit found in string", n: "`{e}` calls `ParseIntError`'s `Display` through the vtable." }),
+        S(36, [f("main", [esErr(), esCur("● → err.0 · vtable ParseIntError"), esE("end")])], [],
+          { n: "Step down one link: `cur` now points at the inner error." }),
+        S(34, [f("main", [esErr(), esCur("● → err.0 · vtable ParseIntError")])], [],
+          { n: "`ParseIntError` doesn't override `source()`, so it returns `None`. `while let` stops: the chain had two links." }),
+        S(38, [f("main", [esErr("dropped"), esCur("● → err.0", "end")])], [],
+          { n: "`err` is dropped, and the `ParseIntError` inside it goes with it. The references ended earlier, so nothing points at freed data." }),
+      ],
+    },
+    {
+      id: "no-source", name: "No source()",
+      code: `${esHead}
+impl Error for ConfigError {}
+${esTail}`,
+      err: {
+        kind: "note", lines: [18],
+        text: `warning: field \`0\` is never read
+ --> src/main.rs:7:13
+  |
+7 |     BadPort(ParseIntError),
+  |     ------- ^^^^^^^^^^^^^
+  |     |
+  |     field in this variant
+
+note: it compiles and runs, but prints only "error: bad port in config".
+The default source() returns None, so "invalid digit found in string" never reaches the report.`,
+      },
+      steps: [
+        S(21, esRead([v("err", "ConfigError", "uninit")]), [],
+          { n: "Same as before: the `ParseIntError` is moved into `BadPort`." }),
+        S(25, [f("main", [esErr()])], [],
+          { n: "`err` still contains the cause. The data isn't lost yet." }),
+        S(26, [f("main", [esErr()])], [],
+          { o: "error: bad port in config" }),
+        S(27, [f("main", [esErr(), esCur("● → err · vtable ConfigError")])], []),
+        S(28, [f("main", [esErr(), esCur("● → err · vtable ConfigError")])], [],
+          { n: "`impl Error for ConfigError {}` uses the default `source()`, which returns `None`. The loop body never runs. The inner error sits in `err`, but `dyn Error` offers no way to reach it." }),
+        S(32, [f("main", [esErr("dropped"), esCur("● → err", "end")])], [],
+          { n: "The report ends after one line, and the useful detail (the digit was invalid) is dropped unseen. rustc's only hint is the warning that field `0` is never read." }),
+      ],
+    },
+  ],
+});
+}

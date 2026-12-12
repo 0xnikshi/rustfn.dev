@@ -1496,3 +1496,105 @@ fn main() {
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ option-as-mut */
+const OA_T = (val, s = "live") => hp("h1", "heap bytes", val, `len ${val.length - 2}`, s);
+const OA_N = (val, s = "live") => hp("h2", "heap bytes", val, `len ${val.length - 2}`, s);
+const OA_TV = () => v("title", "Option<String>", "own", "Some(ptr)", "h1");
+RF.lab({
+  id: "option-as-mut", cat: "borrowing", title: "Changing what's inside an Option: as_mut, if let Some(x) = &mut, get_or_insert_with",
+  q: "`title` is `Some(String::from(\"draft\"))`. After `if let Some(s) = title.as_mut() { s.push_str(\" v2\"); }`, what does `title` hold?",
+  opts: ["`Some(\"draft v2\")`", "`Some(\"draft\")`: `s` was a copy", "Nothing: the `String` moved into `s`, so `title` can't be used"],
+  ans: 0,
+  why: "`as_mut` turns `&mut Option<String>` into `Option<&mut String>`. `s` is a mutable reference to the `String` that stays inside `title`, so `push_str` edits it in place. Nothing moves and nothing is copied.",
+  key: "To edit the value inside an `Option` without taking it out, borrow it: `opt.as_mut()` or `if let Some(x) = &mut opt`. `get_or_insert_with` fills a `None` first.",
+  explain: `<p>Matching <code>if let Some(s) = opt</code> on the <code>Option</code> itself binds by value: the <code>String</code> moves out into <code>s</code>, and it's dropped when the block ends. Your edit is lost and <code>opt</code> is left partly moved. To edit in place, match on a mutable borrow instead:</p>
+<ul><li><code>opt.as_mut()</code> gives <code>Option&lt;&amp;mut String&gt;</code>. It also chains: <code>opt.as_mut().map(|s| s.push('!'))</code>.</li>
+<li><code>if let Some(s) = &amp;mut opt</code> does the same through binding modes (see <b>Matching by reference</b>).</li>
+<li><code>opt.get_or_insert_with(|| ...)</code> returns <code>&amp;mut T</code>. If <code>opt</code> is <code>None</code>, it first runs the closure and stores the result. If it's already <code>Some</code>, the closure never runs.</li></ul>
+<p><code>opt.unwrap().push_str(..)</code> has the same problem as the broken variant: <code>unwrap</code> takes <code>self</code>, so it consumes the <code>Option</code>, and the edited <code>String</code> is a temporary that's dropped at the end of the statement. Use <code>opt.as_mut().unwrap()</code> if you really want to unwrap.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let mut title = Some(String::from("draft"));
+    if let Some(s) = title.as_mut() {
+        s.push_str(" v2");
+    }
+    if let Some(s) = &mut title {
+        s.push('!');
+    }
+    println!("{title:?}");
+    let mut note: Option<String> = None;
+    let n = note.get_or_insert_with(|| String::from("new"));
+    n.push_str(" note");
+    println!("{note:?}");
+    let again = note.get_or_insert_with(|| String::from("unused"));
+    println!("{again}");
+}`,
+      steps: [
+        S(2, [f("main", [OA_TV()])], [OA_T('"draft"')],
+          { n: "The `String`'s bytes are on the heap. `title` is `Some` around the `String`'s pointer, length and capacity." }),
+        S(3, [f("main", [OA_TV(), v("s", "&mut String", "mut", null, "@title")])], [OA_T('"draft"')],
+          { n: "`as_mut()` borrows `title` mutably and returns `Option<&mut String>`. `s` points at the `String` that is still inside `title`." }),
+        S(4, [f("main", [OA_TV(), v("s", "&mut String", "mut", null, "@title")])], [OA_T('"draft v2"')],
+          { n: "`push_str` writes through `s`. The `String` it changes is the one `title` owns." }),
+        S(6, [f("main", [OA_TV(), v("s", "&mut String", "mut", null, "@title")])], [OA_T('"draft v2"')],
+          { n: "Same thing, different spelling: matching on `&mut title` makes `s` a `&mut String` too. The first `s` ended with its block." }),
+        S(7, [f("main", [OA_TV(), v("s", "&mut String", "mut", null, "@title")])], [OA_T('"draft v2!"')]),
+        S(9, [f("main", [OA_TV()])], [OA_T('"draft v2!"')],
+          { o: "Some(\"draft v2!\")", n: "Both edits landed in `title`. Nothing was moved out." }),
+        S(10, [f("main", [OA_TV(), v("note", "Option<String>", "val", "None")])], [OA_T('"draft v2!"')],
+          { n: "`None` owns nothing, so there's no heap buffer yet." }),
+        S(11, [f("main", [OA_TV(), v("note", "Option<String>", "own", "Some(ptr)", "h2"), v("n", "&mut String", "mut", null, "@note")])], [OA_T('"draft v2!"'), OA_N('"new"')],
+          { n: "`note` was `None`, so `get_or_insert_with` runs the closure, stores `Some(\"new\")` in `note`, and returns a `&mut String` to it." }),
+        S(12, [f("main", [OA_TV(), v("note", "Option<String>", "own", "Some(ptr)", "h2"), v("n", "&mut String", "mut", null, "@note")])], [OA_T('"draft v2!"'), OA_N('"new note"')],
+          { n: "The edit goes into the `String` inside `note`. This is `n`'s last use, so its borrow ends here." }),
+        S(13, [f("main", [OA_TV(), v("note", "Option<String>", "own", "Some(ptr)", "h2"), v("n", "&mut String", "end", "borrow over")])], [OA_T('"draft v2!"'), OA_N('"new note"')],
+          { o: "Some(\"new note\")" }),
+        S(14, [f("main", [OA_TV(), v("note", "Option<String>", "own", "Some(ptr)", "h2"), v("n", "&mut String", "end", "borrow over"), v("again", "&mut String", "mut", null, "@note")])], [OA_T('"draft v2!"'), OA_N('"new note"')],
+          { n: "`note` is already `Some`, so the closure never runs: `\"unused\"` is never allocated. `again` borrows the existing `String`." }),
+        S(15, [f("main", [OA_TV(), v("note", "Option<String>", "own", "Some(ptr)", "h2"), v("n", "&mut String", "end", "borrow over"), v("again", "&mut String", "mut", null, "@note")])], [OA_T('"draft v2!"'), OA_N('"new note"')],
+          { o: "new note" }),
+        S(16, [f("main", [v("title", "Option<String>", "dropped"), v("note", "Option<String>", "dropped"), v("n", "&mut String", "end", "borrow over"), v("again", "&mut String", "end", "borrow over")])], [OA_T('"draft v2!"', "freed"), OA_N('"new note"', "freed")],
+          { n: "Both `Option`s still own their `String`s, so dropping them frees both buffers." }),
+      ],
+    },
+    {
+      id: "moved-out", name: "if let Some(s) = opt",
+      code: `fn main() {
+    let title = Some(String::from("draft"));
+    if let Some(mut s) = title {
+        s.push_str(" v2");
+    }
+    println!("{title:?}");
+}`,
+      err: {
+        kind: "compile", lines: [6],
+        text: `error[E0382]: borrow of partially moved value: \`title\`
+ --> src/main.rs:6:16
+  |
+3 |     if let Some(mut s) = title {
+  |                 ----- value partially moved here
+...
+6 |     println!("{title:?}");
+  |                ^^^^^ value borrowed here after partial move
+  |
+  = note: partial move occurs because value has type \`String\`, which does not implement the \`Copy\` trait`,
+      },
+      steps: [
+        S(2, [f("main", [OA_TV()])], [OA_T('"draft"')]),
+        S(3, [f("main", [v("title", "Option<String>", "moved", "Some(moved → s)"), v("s", "String", "own", "ptr · len 5", "h1")])], [OA_T('"draft"')],
+          { n: "No `&mut`, no `as_mut()`: the pattern binds by value, so the `String` moves out of `title` into `s`." }),
+        S(4, [f("main", [v("title", "Option<String>", "moved", "Some(moved → s)"), v("s", "String", "own", "ptr · len 8", "h1")])], [OA_T('"draft v2"')],
+          { n: "The edit happens, but to `s`'s `String`, which `title` no longer owns." }),
+        S(5, [f("main", [v("title", "Option<String>", "moved", "Some(moved → s)"), v("s", "String", "dropped")])], [OA_T('"draft v2"', "freed")],
+          { n: "`s` goes out of scope at the end of the block, and the edited `String` is freed. The edit is lost." }),
+        S(6, [f("main", [v("title", "Option<String>", "bad", "Some(<moved>)")])], [OA_T('"draft v2"', "freed")],
+          { n: "Printing `title` would read a `String` that was moved out and freed, so rustc rejects the program. Fix: `let mut title` and `if let Some(s) = title.as_mut()`." }),
+      ],
+    },
+  ],
+});
+}

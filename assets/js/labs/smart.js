@@ -879,3 +879,125 @@ error[E0502]: cannot borrow \`log\` as immutable because it is also borrowed as 
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ index-graph */
+const igHead = `struct Node {
+    name: &'static str,
+    parent: Option<usize>,
+    children: Vec<usize>,
+}
+
+fn add(nodes: &mut Vec<Node>, name: &'static str, parent: Option<usize>) -> usize {
+    let id = nodes.len();
+    nodes.push(Node { name, parent, children: Vec::new() });
+    if let Some(p) = parent {
+        nodes[p].children.push(id);
+    }
+    id
+}
+
+fn main() {
+    let mut nodes = Vec::with_capacity(3);
+    let root = add(&mut nodes, "root", None);
+    let a = add(&mut nodes, "a", Some(root));
+    let b = add(&mut nodes, "b", Some(root));
+    // move b under a
+`;
+const igLoop = `    for n in &nodes {
+        println!("{}: parent {:?}, children {:?}", n.name, n.parent, n.children);
+    }
+}`;
+const igBuf = (val, st = "live", to) => hp("h1", "[Node; 3]", val, "one buffer for every node · cap 3", st, to);
+const igKids = (id, list, st = "live") => hp(id, "[usize]", list, `len ${list === "[]" ? 0 : list.split(",").length}`, st);
+const igNodes = (to = "h1") => v("nodes", "Vec<Node>", "own", null, to);
+const igIds = (n) => [v("root", "usize", "val", "0"), v("a", "usize", "val", "1"), v("b", "usize", "val", "2")].slice(0, n);
+const igV3 = "0 root ↑None ↓[1, 2] | 1 a ↑0 ↓[] | 2 b ↑0 ↓[]";
+const igV4 = "0 root ↑None ↓[1] | 1 a ↑0 ↓[] | 2 b ↑0 ↓[]";
+const igV5 = "0 root ↑None ↓[1] | 1 a ↑0 ↓[2] | 2 b ↑0 ↓[]";
+const igV6 = "0 root ↑None ↓[1] | 1 a ↑0 ↓[2] | 2 b ↑1 ↓[]";
+
+RF.lab({
+  id: "index-graph", cat: "smart", title: "Graphs without Rc: indices into a Vec",
+  q: "Every node lives in one `Vec<Node>`. Each node stores `parent: Option<usize>` and `children: Vec<usize>`. What does a child need in order to point back at its parent?",
+  opts: ["A `Weak<RefCell<Node>>`, like in the Rc version", "Nothing special: the parent's index is a plain number", "A raw pointer and an `unsafe` block"],
+  ans: 1,
+  why: "An index is just a `usize`. It doesn't own or borrow anything, so links can point up, down or in circles without reference counts, `Weak`, or `RefCell`. The `Vec` owns all the nodes, and you reach one with `nodes[i]` whenever you need it.",
+  key: "Store nodes in one `Vec` and link them by index. The `Vec` is the only owner, so there are no cycles to leak and no runtime borrow flags. Borrow one node at a time.",
+  explain: `<p>Trees with parent links and general graphs are awkward with references: a node would have to be owned by its parent and also pointed at by its children. The <b>Reference cycles and Weak</b> lab solves it with <code>Rc&lt;RefCell&lt;Node&gt;&gt;</code> for children and <code>Weak</code> for parents. That works, but every node is its own heap allocation with two counters, every access goes through <code>borrow()</code>/<code>borrow_mut()</code>, and a wrong <code>Rc</code> leaks.</p>
+<p>Here the <code>Vec</code> owns every node in <b>one buffer</b> (see the Memory view: <code>h1</code>), and links are plain indices. Changing a node is <code>nodes[i].field = ...</code>, checked at compile time. Dropping the <code>Vec</code> drops every node, whatever the links look like.</p>
+<p>The cost: the compiler can't check an index. A stale or wrong one reads the wrong node or panics out of bounds, and removing a node means fixing the indices that pointed at it. Crates like <code>slotmap</code> and <code>petgraph</code> build on this idea.</p>
+<p>Indexing borrows the whole <code>Vec</code>, so you can't hold <code>&amp;mut nodes[a]</code> and read <code>nodes[b]</code> at the same time (the <b>Two borrows</b> variant). Finish one access before starting the next, or use <code>split_at_mut</code> (see <b>split_at_mut: two &amp;mut from one slice</b>) when you really need two nodes at once.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `${igHead}    let old = nodes[b].parent.unwrap();
+    nodes[old].children.retain(|&c| c != b);
+    let a_node = &mut nodes[a];
+    a_node.children.push(b);
+    nodes[b].parent = Some(a);
+${igLoop}`,
+      steps: [
+        S(17, [f("main", [igNodes()])], [igBuf("empty")],
+          { n: "One allocation with room for 3 nodes. Every node will live in this buffer." }),
+        S(9, [f("add", [v("nodes", "&mut Vec<Node>", "mut", null, "@main.nodes"), v("name", "&str", "ref", '"root"'), v("parent", "Option<usize>", "val", "None"), v("id", "usize", "val", "0")]), f("main", [igNodes()], { st: "wait" })], [igBuf("0 root ↑None ↓[]")],
+          { n: "`push` writes the node into slot 0. Its id is just its position. `Vec::new()` for `children` doesn't allocate yet." }),
+        S(11, [f("add", [v("nodes", "&mut Vec<Node>", "mut", null, "@main.nodes"), v("name", "&str", "ref", '"a"'), v("parent", "Option<usize>", "val", "Some(0)"), v("id", "usize", "val", "1"), v("p", "usize", "val", "0")]), f("main", [igNodes(), ...igIds(1)], { st: "wait" })], [igBuf("0 root ↑None ↓● | 1 a ↑0 ↓[]", "live", "h2"), igKids("h2", "[1]")],
+          { n: "`nodes[p].children.push(id)` mutates the parent in place through the `&mut Vec`. The borrow of `nodes[p]` lasts only for this statement. Root's children list allocates its own small buffer." }),
+        S(20, [f("main", [igNodes(), ...igIds(3)])], [igBuf("0 root ↑None ↓● | 1 a ↑0 ↓[] | 2 b ↑0 ↓[]", "live", "h2"), igKids("h2", "[1, 2]")],
+          { n: "Three nodes, links in both directions, and no `Rc`, `Weak` or `RefCell` anywhere. Root holds `[1, 2]`, and `a` and `b` hold `0` as their parent." }),
+        S(22, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0")])], [igBuf("0 root ↑None ↓● | 1 a ↑0 ↓[] | 2 b ↑0 ↓[]", "live", "h2"), igKids("h2", "[1, 2]")],
+          { n: "Now move `b` under `a`. First read `b`'s parent. `old` is a copied number, so the shared borrow of `nodes` ends right away." }),
+        S(23, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0")])], [igBuf(igV4.replace("↓[1]", "↓●"), "live", "h2"), igKids("h2", "[1]")],
+          { n: "Remove `2` from the old parent's children. One `&mut` access, finished at the semicolon." }),
+        S(24, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("a_node", "&mut Node", "mut", "● → nodes[1]", "h1")])], [igBuf(igV4.replace("↓[1]", "↓●"), "live", "h2"), igKids("h2", "[1]")],
+          { n: "`a_node` points into slot 1 of the buffer. To get it, `IndexMut` borrows the **whole** `nodes` mutably, so no other access to `nodes` is allowed while `a_node` is in use." }),
+        S(25, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("a_node", "&mut Node", "mut", "● → nodes[1]", "h1")])], [igBuf(igV5.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+          { n: "`a` gets its first child, so its children list allocates. This is `a_node`'s last use: the exclusive borrow ends here." }),
+        S(26, [f("main", [igNodes(), ...igIds(3), v("old", "usize", "val", "0"), v("a_node", "&mut Node", "end", "borrow over")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+          { n: "With `a_node` finished, writing `nodes[b]` is fine. `b`'s parent is now 1." }),
+        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[0]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+          { o: "root: parent None, children [1]" }),
+        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[1]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+          { o: "a: parent Some(0), children [2]" }),
+        S(28, [f("main", [igNodes(), ...igIds(3), v("n", "&Node", "ref", "● → nodes[2]", "h1")])], [igBuf(igV6.replace("↓[1] |", "↓● |").replace("↓[2]", "↓●"), "live", "h2 h3"), igKids("h2", "[1]"), igKids("h3", "[2]")],
+          { o: "b: parent Some(1), children []", n: "The tree is now root → a → b, and the parent links agree." }),
+        S(30, [f("main", [v("nodes", "Vec<Node>", "dropped"), ...igIds(3)])], [igBuf(igV6, "freed"), igKids("h2", "[1]", "freed"), igKids("h3", "[2]", "freed")],
+          { n: "Dropping `nodes` drops each `Node` (freeing its children list) and then the one buffer. The links are only numbers, so a cycle couldn't keep anything alive." }),
+      ],
+    },
+    {
+      id: "broken", name: "Two borrows",
+      code: `${igHead}    let a_node = &mut nodes[a];
+    let old = nodes[b].parent.unwrap();
+    a_node.children.push(b);
+    nodes[old].children.retain(|&c| c != b);
+    nodes[b].parent = Some(a);
+${igLoop}`,
+      err: {
+        kind: "compile", lines: [23],
+        text: `error[E0502]: cannot borrow \`nodes\` as immutable because it is also borrowed as mutable
+  --> src/main.rs:23:15
+   |
+22 |     let a_node = &mut nodes[a];
+   |                       ----- mutable borrow occurs here
+23 |     let old = nodes[b].parent.unwrap();
+   |               ^^^^^ immutable borrow occurs here
+24 |     a_node.children.push(b);
+   |     --------------- mutable borrow later used here
+   |
+   = help: use \`.split_at_mut(position)\` to obtain two mutable non-overlapping sub-slices`,
+      },
+      steps: [
+        S(20, [f("main", [igNodes(), ...igIds(3)])], [igBuf(igV3.replace("↓[1, 2]", "↓●"), "live", "h2"), igKids("h2", "[1, 2]")]),
+        S(22, [f("main", [igNodes(), ...igIds(3), v("a_node", "&mut Node", "mut", "● → nodes[1]", "h1")])], [igBuf(igV3.replace("↓[1, 2]", "↓●"), "live", "h2"), igKids("h2", "[1, 2]")],
+          { n: "`&mut nodes[a]` calls `IndexMut::index_mut(&mut nodes, 1)`. The borrow checker doesn't know which slot you took: it sees an exclusive borrow of all of `nodes`." }),
+        S(23, [f("main", [v("nodes", "Vec<Node>", "bad", null, "h1"), ...igIds(3), v("a_node", "&mut Node", "bad", "● → nodes[1]", "h1")])], [igBuf(igV3.replace("↓[1, 2]", "↓●"), "live", "h2"), igKids("h2", "[1, 2]")],
+          { n: "Reading `nodes[b]` needs `&nodes` while `a_node` is still live (it's used on line 24). Slots 1 and 2 never overlap, but indices are runtime values, so rustc can't prove that." }),
+        S(24, [f("main", [igNodes(), ...igIds(3), v("a_node", "&mut Node", "bad", "● → nodes[1]", "h1")])], [igBuf(igV3.replace("↓[1, 2]", "↓●"), "live", "h2"), igKids("h2", "[1, 2]")],
+          { n: "Fix: read `nodes[b]` first and only then take `&mut nodes[a]`, as the Works variant does. If you truly need two nodes at once, `split_at_mut` gives two non-overlapping `&mut` slices." }),
+      ],
+    },
+  ],
+});
+}

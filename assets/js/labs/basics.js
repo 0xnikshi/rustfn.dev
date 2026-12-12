@@ -806,3 +806,237 @@ note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace`
   ],
 });
 }
+
+{
+/* ------------------------------------------------------------------ loop-labels */
+const LL_G = () => v("grid", "[[i32; 3]; 3]", "val", "1 0 9 | 4 7 2 | 7 3 5");
+const LL_M = (checked, found, extra = []) => f("main", [LL_G(), v("target", "i32", "val", "7"), v("checked", "i32", "val", checked), v("found", "Option<(usize, usize)>", "val", found), ...extra]);
+const LL_ROW = (r, row) => [v("r", "usize", "val", r), v("row", "&[i32; 3]", "ref", row, "@grid")];
+const LL_T = (tries, roll, extra = []) => f("main", [LL_G(), v("target", "i32", "val", "7"), v("checked", "i32", "val", "3"), v("found", "Option<(usize, usize)>", "val", "Some((1, 1))"), v("tries", "i32", "val", tries), v("roll", "i32", roll === null ? "uninit" : "val", roll === null ? "not yet" : roll), ...extra]);
+RF.lab({
+  id: "loop-labels", cat: "basics", title: "loop, break values and labels",
+  q: "Inside two nested `for` loops, the inner one runs `break;` when it finds the target. What happens next?",
+  opts: ["Both loops stop", "Only the inner loop stops: the outer loop moves on to its next item", "It's a compile error: `break` needs a label inside nested loops"],
+  ans: 1,
+  why: "A plain `break` or `continue` always applies to the innermost loop. To leave the outer loop from inside the inner one, give the outer loop a label like `'rows:` and write `break 'rows;`.",
+  key: "Label a loop with `'name:` and use `break 'name` / `continue 'name` to target it. Only `loop` can `break` with a value.",
+  explain: `<p>A <b>label</b> is a name with a leading apostrophe, written before a loop: <code>'rows: for ...</code>. Inside it, <code>break 'rows;</code> leaves that loop from any depth, and <code>continue 'rows;</code> skips straight to its next iteration. Without a label, <code>break</code> and <code>continue</code> only affect the innermost loop.</p>
+<p><code>loop</code> is an expression. <code>break x</code> ends it and makes <code>x</code> the value of the whole <code>loop</code>, so <code>let roll = loop { ... };</code> works. Every <code>break</code> in that loop must carry a value of the same type.</p>
+<p><code>for</code> and <code>while</code> can't do this: they may finish without ever reaching a <code>break</code>, and then there would be no value. So they always evaluate to <code>()</code>, and <code>break value</code> inside them is error E0571. For a search, put the loops in a function and <code>return Some((r, c))</code>, or set an <code>Option</code> before breaking as the Works variant does.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `fn main() {
+    let grid = [[1, 0, 9], [4, 7, 2], [7, 3, 5]];
+    let target = 7;
+    let mut checked = 0;
+    let mut found = None;
+    'rows: for (r, row) in grid.iter().enumerate() {
+        for (c, &cell) in row.iter().enumerate() {
+            if cell == 0 {
+                continue 'rows;
+            }
+            checked += 1;
+            if cell == target {
+                found = Some((r, c));
+                break 'rows;
+            }
+        }
+    }
+    println!("found {found:?} after {checked} cells");
+    let mut tries = 0;
+    let roll = loop {
+        tries += 1;
+        let x = tries * 3 % 10;
+        if x > 5 {
+            break x;
+        }
+    };
+    println!("loop gave {roll} on try {tries}");
+}`,
+      steps: [
+        S(2, [f("main", [LL_G()])], [],
+          { n: "Nine `i32`s, 36 bytes, stored inline in `main`'s frame. A `0` in a row means the rest of that row is empty." }),
+        S(5, [LL_M("0", "None")], [],
+          { n: "`found` starts as `None`. It gets set only if the search succeeds." }),
+        S(6, [LL_M("0", "None", LL_ROW("0", "[1, 0, 9]"))], [],
+          { n: "The outer loop has the label `'rows`. `row` borrows the first row of `grid`." }),
+        S(7, [LL_M("0", "None", [...LL_ROW("0", "[1, 0, 9]"), v("c", "usize", "val", "0"), v("cell", "i32", "val", "1")])], []),
+        S(11, [LL_M("1", "None", [...LL_ROW("0", "[1, 0, 9]"), v("c", "usize", "val", "0"), v("cell", "i32", "val", "1")])], [],
+          { n: "`1` isn't `0` and isn't the target. Count it and move on." }),
+        S(7, [LL_M("1", "None", [...LL_ROW("0", "[1, 0, 9]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "0")])], []),
+        S(9, [LL_M("1", "None", [...LL_ROW("0", "[1, 0, 9]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "0")])], [],
+          { n: "A plain `continue` would only go on to `c = 2` and check the `9`. `continue 'rows` abandons the rest of this row and jumps to the next `r`." }),
+        S(6, [LL_M("1", "None", LL_ROW("1", "[4, 7, 2]"))], [],
+          { n: "Next row. The inner loop starts over at `c = 0`. The `9` was never checked." }),
+        S(7, [LL_M("1", "None", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "0"), v("cell", "i32", "val", "4")])], []),
+        S(11, [LL_M("2", "None", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "0"), v("cell", "i32", "val", "4")])], []),
+        S(7, [LL_M("2", "None", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "7")])], []),
+        S(11, [LL_M("3", "None", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "7")])], []),
+        S(13, [LL_M("3", "Some((1, 1))", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "7")])], [],
+          { n: "Found it at row 1, column 1. Record the position before leaving." }),
+        S(14, [LL_M("3", "Some((1, 1))", [...LL_ROW("1", "[4, 7, 2]"), v("c", "usize", "val", "1"), v("cell", "i32", "val", "7")])], [],
+          { n: "`break 'rows` leaves both loops at once. A plain `break` would only end the inner loop: the outer one would go on to row 2, find another `7` and overwrite `found` with `Some((2, 0))`." }),
+        S(18, [LL_M("3", "Some((1, 1))")], [],
+          { o: "found Some((1, 1)) after 3 cells", n: "`r`, `row`, `c` and `cell` belonged to the loops and are gone. Row 2 was never visited." }),
+        S(19, [LL_T("0", null)], []),
+        S(20, [LL_T("0", null)], [],
+          { n: "`loop` is an expression. Whatever a `break` inside it carries becomes the value assigned to `roll`." }),
+        S(21, [LL_T("1", null)], []),
+        S(22, [LL_T("1", null, [v("x", "i32", "val", "3")])], []),
+        S(23, [LL_T("1", null, [v("x", "i32", "val", "3")])], [],
+          { n: "`3 > 5` is false. No `break`, so the loop goes around again." }),
+        S(21, [LL_T("2", null)], []),
+        S(22, [LL_T("2", null, [v("x", "i32", "val", "6")])], []),
+        S(24, [LL_T("2", null, [v("x", "i32", "val", "6")])], [],
+          { n: "`break x` ends the loop and hands out `6`." }),
+        S(26, [LL_T("2", "6")], [],
+          { n: "The whole `loop { ... }` evaluated to `6`, so `roll = 6`. `roll` never needed `mut` or a placeholder value." }),
+        S(27, [LL_T("2", "6")], [], { o: "loop gave 6 on try 2" }),
+      ],
+    },
+    {
+      id: "for-break-value", name: "break value in for",
+      code: `fn main() {
+    let grid = [[1, 0, 9], [4, 7, 2], [7, 3, 5]];
+    let target = 7;
+    let found = 'rows: for (r, row) in grid.iter().enumerate() {
+        for (c, &cell) in row.iter().enumerate() {
+            if cell == target {
+                break 'rows (r, c);
+            }
+        }
+    };
+    println!("found {found:?}");
+}`,
+      err: {
+        kind: "compile", lines: [7],
+        text: `error[E0571]: \`break\` with value from a \`for\` loop
+ --> src/main.rs:7:17
+  |
+4 |     let found = 'rows: for (r, row) in grid.iter().enumerate() {
+  |                 ---------------------------------------------- you can't \`break\` with a value in a \`for\` loop
+...
+7 |                 break 'rows (r, c);
+  |                 ^^^^^^^^^^^^^^^^^^ can only break with a value inside \`loop\` or breakable block`,
+      },
+      steps: [
+        S(4, [f("main", [LL_G(), v("target", "i32", "val", "7"), v("found", "?", "uninit", "value of a for loop")])], [],
+          { n: "This tries to use the `for` loop as an expression that produces the position." }),
+        S(7, [f("main", [LL_G(), v("target", "i32", "val", "7"), v("found", "?", "bad", "no value if 7 is missing"), v("r", "usize", "val", "1"), v("c", "usize", "val", "1")])], [],
+          { n: "If the grid had no `7`, the `for` loop would just run out of items and never reach this `break`. Then `found` would have no value. So a `for` loop always evaluates to `()`, and rustc rejects `break` with a value inside it. Use `loop`, or a function that returns `Option<(usize, usize)>`." }),
+      ],
+    },
+  ],
+});
+}
+
+{
+/* ------------------------------------------------------------------ tuples-destructuring */
+const TD_S = (s = "live", val = '"Ada"') => hp("h1", "heap bytes", val, "len 3 · cap 3", s);
+const TD_P = () => v("p", "Point", "val", "x 3 · y -4 · z 9");
+const TD_XY = () => [v("x", "i32", "val", "3"), v("y", "i32", "val", "-4")];
+const TD_BASE = () => [v("tens", "i32", "val", "4"), v("ones", "i32", "val", "7"), TD_P(), ...TD_XY()];
+RF.lab({
+  id: "tuples-destructuring", cat: "basics", title: "Tuples and destructuring: let, function parameters and structs",
+  q: "`pair` is `(String::from(\"Ada\"), 36)`. After `let (_, age) = pair;`, can you still print the whole `pair`?",
+  opts: ["No: `pair` was moved into the pattern", "Yes: `_` binds nothing, so the `String` stays in `pair`", "Only `pair.1`: the `String` was dropped by `_`"],
+  ans: 1,
+  why: "A pattern only moves the parts it binds to a name. `_` is not a variable: it matches anything and binds nothing, so the `String` never leaves `pair`. `age` gets a copy of the `i32`. Writing `let (name, _) = pair;` instead moves the `String` out.",
+  key: "Destructuring moves exactly the fields you bind. `Copy` fields are copied, other fields move out and leave the original partly moved.",
+  explain: `<p>A pattern on the left of <code>let</code> takes a value apart: <code>let (a, b) = pair;</code> for a tuple, <code>let Point { x, y, .. } = p;</code> for a struct. <code>_</code> skips one part and <code>..</code> skips the rest. A function can return several values as one tuple, and the caller splits it with a pattern.</p>
+<p>Function parameters are patterns too. <code>fn dist(&amp;(x, y): &amp;(i32, i32))</code> takes a reference to a tuple and, in the parameter itself, matches the <code>&amp;</code> and the tuple, so the body gets two plain <code>i32</code>s.</p>
+<p>Each bound part is copied or moved on its own. In <code>(String, i32)</code>, binding the <code>i32</code> copies it, and binding the <code>String</code> moves it out. After that the tuple is <b>partially moved</b>: you can still use <code>pair.1</code>, but not <code>pair</code> as a whole or <code>pair.0</code>. To keep the tuple intact, destructure a reference: <code>let (name, age) = &amp;pair;</code> gives <code>name: &amp;String</code>. <b>Moving out of structs and Options</b> covers the same rule for struct fields.</p>`,
+  variants: [
+    {
+      id: "works", name: "Works",
+      code: `struct Point {
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+fn split(n: i32) -> (i32, i32) {
+    (n / 10, n % 10)
+}
+
+fn dist(&(x, y): &(i32, i32)) -> i32 {
+    x.abs() + y.abs()
+}
+
+fn main() {
+    let (tens, ones) = split(47);
+    println!("tens {tens}, ones {ones}");
+    let p = Point { x: 3, y: -4, z: 9 };
+    let Point { x, y, .. } = p;
+    println!("x {x}, y {y}, p.z {}", p.z);
+    println!("dist {}", dist(&(x, y)));
+    let pair = (String::from("Ada"), 36);
+    let (_, age) = pair;
+    println!("age {age}, pair {pair:?}");
+    let (name, _) = pair;
+    println!("{name}, pair.1 {}", pair.1);
+}`,
+      steps: [
+        S(8, [f("split", [v("n", "i32", "val", "47")]), f("main", [v("tens", "i32", "uninit"), v("ones", "i32", "uninit")])], [],
+          { n: "A function returns one value, but that value can be a tuple. `(4, 7)` is 8 bytes on the stack, no heap." }),
+        S(16, [f("main", [v("tens", "i32", "val", "4"), v("ones", "i32", "val", "7")])], [],
+          { n: "The pattern `(tens, ones)` splits the returned tuple into two variables in one step." }),
+        S(17, [f("main", [v("tens", "i32", "val", "4"), v("ones", "i32", "val", "7")])], [], { o: "tens 4, ones 7" }),
+        S(18, [f("main", [v("tens", "i32", "val", "4"), v("ones", "i32", "val", "7"), TD_P()])], []),
+        S(19, [f("main", TD_BASE())], [],
+          { n: "Struct pattern: `x` and `y` take the fields of the same names, and `..` ignores `z`. All fields are `i32`, so they are copied and `p` stays whole." }),
+        S(20, [f("main", TD_BASE())], [], { o: "x 3, y -4, p.z 9" }),
+        S(12, [f("dist", [v("x", "i32", "val", "3"), v("y", "i32", "val", "-4")]), f("main", TD_BASE())], [],
+          { n: "`dist` receives `&(3, -4)`. The parameter pattern `&(x, y)` matches the reference and then the tuple, so the body sees two `i32`s, copied out." }),
+        S(21, [f("main", TD_BASE())], [], { o: "dist 7" }),
+        S(22, [f("main", [...TD_BASE(), v("pair", "(String, i32)", "own", ".0 ptr · .1 36", "h1")])], [TD_S()],
+          { n: "Now a tuple with one heap-owning part. `.0` is a `String` (pointer, length, capacity), `.1` is a plain `i32`." }),
+        S(23, [f("main", [...TD_BASE(), v("pair", "(String, i32)", "own", ".0 ptr · .1 36", "h1"), v("age", "i32", "val", "36")])], [TD_S()],
+          { n: "`_` binds nothing, so the `String` doesn't move. Only `36` is copied into `age`." }),
+        S(24, [f("main", [...TD_BASE(), v("pair", "(String, i32)", "own", ".0 ptr · .1 36", "h1"), v("age", "i32", "val", "36")])], [TD_S()],
+          { o: "age 36, pair (\"Ada\", 36)", n: "`pair` is still whole, so printing all of it is fine." }),
+        S(25, [f("main", [...TD_BASE(), v("pair", "(String, i32)", "moved", ".0 moved → name · .1 36"), v("age", "i32", "val", "36"), v("name", "String", "own", "ptr · len 3 · cap 3", "h1")])], [TD_S()],
+          { n: "Binding `name` moves the `String` out: its pointer, length and capacity are copied into `name`, and `pair.0` counts as moved. `pair` is now **partially moved**." }),
+        S(26, [f("main", [...TD_BASE(), v("pair", "(String, i32)", "moved", ".0 moved → name · .1 36"), v("age", "i32", "val", "36"), v("name", "String", "own", "ptr · len 3 · cap 3", "h1")])], [TD_S()],
+          { o: "Ada, pair.1 36", n: "`pair.1` was never moved, so reading it is allowed. Using `pair` as a whole, or `pair.0`, is not." }),
+        S(27, [f("main", [...TD_BASE().map((x) => v(x.n, x.t, "dropped")), v("pair", "(String, i32)", "dropped"), v("age", "i32", "dropped"), v("name", "String", "dropped")])], [TD_S("freed")],
+          { n: "`name` frees the `String`. `pair` drops only what it still owns, an `i32`, which needs no cleanup. The heap buffer is freed exactly once." }),
+      ],
+    },
+    {
+      id: "partial", name: "Use after partial move",
+      code: `fn describe(p: (String, i32)) -> String {
+    format!("{} ({})", p.0, p.1)
+}
+
+fn main() {
+    let pair = (String::from("Ada"), 36);
+    let (name, age) = pair;
+    println!("{name} is {age}");
+    println!("{}", describe(pair));
+}`,
+      err: {
+        kind: "compile", lines: [9],
+        text: `error[E0382]: use of partially moved value: \`pair\`
+ --> src/main.rs:9:29
+  |
+7 |     let (name, age) = pair;
+  |          ---- value partially moved here
+8 |     println!("{name} is {age}");
+9 |     println!("{}", describe(pair));
+  |                             ^^^^ value used here after partial move
+  |
+  = note: partial move occurs because \`pair.0\` has type \`String\`, which does not implement the \`Copy\` trait`,
+      },
+      steps: [
+        S(6, [f("main", [v("pair", "(String, i32)", "own", ".0 ptr · .1 36", "h1")])], [TD_S()]),
+        S(7, [f("main", [v("pair", "(String, i32)", "moved", ".0 moved → name · .1 36"), v("name", "String", "own", "ptr · len 3 · cap 3", "h1"), v("age", "i32", "val", "36")])], [TD_S()],
+          { n: "`name` takes the `String`, `age` copies the `i32`. `pair.0` is now moved." }),
+        S(9, [f("main", [v("pair", "(String, i32)", "bad", ".0 missing · .1 36"), v("name", "String", "own", "ptr · len 3 · cap 3", "h1"), v("age", "i32", "val", "36")])], [TD_S()],
+          { n: "`describe` wants the whole tuple by value, but `pair.0` already belongs to `name`. Two owners of one heap buffer would mean a double free, so rustc rejects it. Fixes: `let (name, age) = &pair;` to borrow, or call `describe((name, age))` to rebuild the tuple." }),
+      ],
+    },
+  ],
+});
+}
